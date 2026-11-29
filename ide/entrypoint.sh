@@ -4,6 +4,19 @@ set -e
 mkdir -p /home/coder/.local/share/opencode /home/coder/.local/share/code-server /workspace
 chown -R coder:coder /home/coder/.local/share/opencode /home/coder/.local/share/code-server /workspace
 
+SETTINGS=/home/coder/.local/share/code-server/User/settings.json
+if [ ! -f "$SETTINGS" ]; then
+  mkdir -p /home/coder/.local/share/code-server/User
+  cat > "$SETTINGS" <<'EOF'
+{
+  "workbench.colorTheme": "Default High Contrast",
+  "window.menuBarVisibility": "visible",
+  "terminal.integrated.gpuAcceleration": "off"
+}
+EOF
+  chown coder:coder "$SETTINGS"
+fi
+
 run_as_coder() {
   runuser -u coder -- env HOME=/home/coder PATH="/home/coder/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$@"
 }

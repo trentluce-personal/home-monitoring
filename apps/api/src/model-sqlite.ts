@@ -5,12 +5,11 @@ import { decodeGraph, graphId } from './model-store.ts';
 import { HttpError } from './validation.ts';
 
 export interface ModelDocument { id: string; document: string }
-export interface ModelBatch { named: ModelDocument[]; legacy?: ModelDocument; erds: ModelDocument[] }
+export interface ModelBatch { named: ModelDocument[]; legacy?: ModelDocument }
 type ImportSource = 'files' | 'named-v1';
 export class ImportDestinationError extends Error {}
 const namedTable = 'named_graph_documents';
 const legacyTable = 'legacy_graph_document';
-const erdTable = 'erd_documents';
 // Keep the original marker name: older file runtimes refuse its presence,
 // and the named-only runtime requires a row with version = 1.
 const marker = 'named_graph_cutover';
@@ -68,15 +67,15 @@ function transaction<T>(db: DatabaseSync, work: () => T): T {
 
 function modelSchema(db: DatabaseSync) {
   return db.prepare(`SELECT type, name, sql FROM sqlite_schema
-    WHERE name COLLATE NOCASE IN (?, ?, ?, ?)
-      OR (type IN ('trigger', 'index') AND sql IS NOT NULL AND tbl_name COLLATE NOCASE IN (?, ?, ?, ?))`)
-    .all(namedTable, legacyTable, erdTable, marker, namedTable, legacyTable, erdTable, marker);
+    WHERE name COLLATE NOCASE IN (?, ?, ?)
+      OR (type IN ('trigger', 'index') AND sql IS NOT NULL AND tbl_name COLLATE NOCASE IN (?, ?, ?))`)
+    .all(namedTable, legacyTable, marker, namedTable, legacyTable, marker);
 }
 
 function hasCutover(db: DatabaseSync, schema: ReturnType<typeof modelSchema>, version: 1 | 2) {
   // Accept schema installed by the importer, not a partial or hand-built
   // substitute that happens to expose the same columns and marker value.
-  const tables = version === 1 ? [namedTable] : [namedTable, legacyTable, erdTable];
+  const tables = version === 1 ? [namedTable] : [namedTable, legacyTable];
   const expected = [...tables.map(documentTable), markerTable(version)];
   const normalize = (sql: string) => sql.trim().replace(/\s+/g, ' ');
   if (schema.length !== expected.length || !expected.every(sql => schema.some(row =>
@@ -87,7 +86,7 @@ function hasCutover(db: DatabaseSync, schema: ReturnType<typeof modelSchema>, ve
 
 function isBacklogDatabase(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version;
-  if (version !== 1 && version !== 2 && version !== 3) return false;
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) return false;
   try {
     const tables = db.prepare('PRAGMA main.table_list').all();
     if (!['projects', 'tasks'].every(name => tables.some(table => table.name === name && table.type === 'table'))) return false;
@@ -100,11 +99,16 @@ function isBacklogDatabase(db: DatabaseSync) {
     // Even a generated or differently cased column would collide with the v1 ALTER TABLE.
     if (version === 1) return !tasks.some(column => String(column.name).toLowerCase() === 'duetime');
     if (!hasColumns(tasks, ['dueTime'])) return false;
-    if (version === 3) {
+    if (version === 3 || version === 4) {
       if (!['tags', 'task_tags'].every(name => tables.some(table => table.name === name && table.type === 'table'))) return false;
       const tags = db.prepare('PRAGMA main.table_xinfo(tags)').all();
       const links = db.prepare('PRAGMA main.table_xinfo(task_tags)').all();
       if (!hasColumns(tags, ['id', 'name', 'color', 'createdAt']) || !hasColumns(links, ['taskId', 'tagId'])) return false;
+    }
+    if (version === 4) {
+      if (!tables.some(table => table.name === 'task_todos' && table.type === 'table')) return false;
+      const todos = db.prepare('PRAGMA main.table_xinfo(task_todos)').all();
+      if (!hasColumns(todos, ['id', 'taskId', 'text', 'done', 'position', 'createdAt', 'updatedAt'])) return false;
     }
     return true;
   } catch {
@@ -151,9 +155,8 @@ export function importModelDocuments(db: DatabaseSync, source: ImportSource, bat
       db.exec(documentTable(namedTable));
       insert(namedTable, batch.named);
     } else if (batch.named.length) throw new Error('Named files cannot be imported into a v1 database.');
-    db.exec(`${documentTable(legacyTable)}; ${documentTable(erdTable)};`);
+    db.exec(documentTable(legacyTable));
     if (batch.legacy) insert(legacyTable, [batch.legacy]);
-    insert(erdTable, batch.erds);
     if (source === 'named-v1') db.exec(`DROP TABLE ${marker}`);
     db.exec(`${markerTable(2)}; INSERT INTO ${marker} (version) VALUES (2);`);
   });
@@ -174,7 +177,7 @@ export function checkSqliteModelStartup(db: DatabaseSync, checkIntegrity = true)
 
 export function openModelDocuments(db: DatabaseSync) {
   checkSqliteModelStartup(db, false); // Recheck the mode against the live connection.
-  return { graphs: { named: openDocuments(db, namedTable), legacy: openDocuments(db, legacyTable) }, erds: openDocuments(db, erdTable) };
+  return { graphs: { named: openDocuments(db, namedTable), legacy: openDocuments(db, legacyTable) } };
 }
 
 function openDocuments(db: DatabaseSync, table: string) {

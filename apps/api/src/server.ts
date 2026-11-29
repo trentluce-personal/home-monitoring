@@ -2,17 +2,17 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openStore, type BackendSchemaResponse } from './store.ts';
+import { openStore } from './store.ts';
 import { openConfiguredBacklogStore } from './neo4j-store.ts';
 import type { BacklogStore } from './backlog-store.ts';
 import { body, json } from './http.ts';
+import { createGitHubService } from './github.ts';
+import { createCodespaceService } from './codespaces.ts';
+import { VaultService } from './vault.ts';
 import { openModelStore, openNamedModelStore } from './model-store.ts';
 import { MODEL_BODY_LIMIT } from './model-schema.ts';
 import { candidate, compose } from './model-validation.ts';
 import { exportModel } from './model-export.ts';
-import { ERD_BODY_LIMIT } from './erd-schema.ts';
-import { openErStore } from './erd-store.ts';
-import { exportErModel } from './erd-export.ts';
 import { HttpError, id, projectInput, tagInput, type TagInput, taskInput } from './validation.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -42,10 +42,14 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const modelPath = options.modelPath ?? resolve(root, 'data/models/model.json');
   const namedModelStore = openNamedModelStore(modelPath, { documents: store.modelDocuments?.graphs });
   const modelStore = openModelStore(modelPath, namedModelStore);
-  const erStore = openErStore(modelPath, { documents: store.modelDocuments?.erds });
-  const ideUrl = process.env.IDE_URL ?? 'http://127.0.0.1:8080';
-  const ideInternalUrl = process.env.IDE_INTERNAL_URL ?? ideUrl;
+  const github = createGitHubService();
+  const codespaces = createCodespaceService(backlog.codespaces, process.env, github.token);
+  const vault = backlog.vault ? new VaultService(backlog.vault) : undefined;
   const webRoot = resolve(options.webRoot ?? resolve(root, 'apps/web/dist'));
+  function requireVault() {
+    if (!vault) throw new HttpError(503, 'The password vault requires the Neo4j store.');
+    return vault;
+  }
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
@@ -53,79 +57,139 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       protect(request);
       const url = new URL(request.url || '/', 'http://localhost');
       const method = request.method;
-      if (url.pathname === '/api/ide' && method === 'GET') {
-        json(response, 200, {
-          url: ideUrl,
-          name: process.env.IDE_WORKSPACE_NAME ?? 'Forge IDE',
-          volume: process.env.IDE_VOLUME ?? 'forge-ide_workspace-data',
-          containerPath: '/workspace',
+      if (url.pathname === '/api/github/status' && method === 'GET') {
+        json(response, 200, await github.status());
+        return;
+      }
+      if (url.pathname === '/api/github/repos' && method === 'GET') {
+        const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+        const perPage = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('per_page') ?? '100', 10) || 100));
+        json(response, 200, { repos: await github.repos(page, perPage) });
+        return;
+      }
+      if (url.pathname === '/api/codespaces' && method === 'GET') {
+        json(response, 200, { codespaces: await codespaces.list() });
+        return;
+      }
+      if (url.pathname === '/api/codespaces' && method === 'POST') {
+        const input = await body(request) as {
+          name?: unknown;
+          description?: unknown;
+          repo?: { fullName?: unknown; branch?: unknown; defaultBranch?: unknown };
+        };
+        json(response, 201, {
+          codespace: await codespaces.create({
+            name: typeof input.name === 'string' ? input.name : '',
+            ...(typeof input.description === 'string' ? { description: input.description } : {}),
+            ...(input.repo && typeof input.repo.fullName === 'string' ? {
+              repo: {
+                fullName: input.repo.fullName,
+                ...(typeof input.repo.branch === 'string' ? { branch: input.repo.branch } : {}),
+                ...(typeof input.repo.defaultBranch === 'string' ? { defaultBranch: input.repo.defaultBranch } : {}),
+              },
+            } : {}),
+          }),
         });
         return;
       }
-      if (url.pathname === '/api/ide/workspace' && method === 'POST') {
-        const input = await body(request) as { name?: unknown; volume?: unknown; containerPath?: unknown };
-        if (typeof input.name !== 'string' || !input.name.trim() || typeof input.volume !== 'string' || !input.volume.trim()
-          || typeof input.containerPath !== 'string' || !input.containerPath.startsWith('/')) {
-          throw new HttpError(400, 'Invalid IDE workspace.');
+      const codespaceMatch = /^\/api\/codespaces\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname);
+      if (codespaceMatch) {
+        const codespaceId = codespaceMatch[1]!;
+        const action = codespaceMatch[2];
+        if (!action && method === 'GET') {
+          json(response, 200, { codespace: await codespaces.get(codespaceId) });
+          return;
         }
-        if (!backlog.registerWorkspace) throw new HttpError(503, 'The Neo4j backlog store is required to register the IDE workspace.');
-        await backlog.registerWorkspace({ name: input.name.trim(), volume: input.volume.trim(), containerPath: input.containerPath });
-        json(response, 204);
-        return;
-      }
-      if (url.pathname === '/api/ide/status' && method === 'GET') {
-        try {
-          const result = await fetch(`${ideInternalUrl.replace(/\/+$/, '')}/healthz`, { signal: AbortSignal.timeout(3000) });
-          if (!result.ok) throw new Error(`IDE health check failed (${result.status}).`);
-          json(response, 200, { available: true, url: ideUrl });
-        } catch (error) {
-          json(response, 503, { available: false, url: ideUrl, error: (error as Error).message });
+        if (!action && method === 'PATCH') {
+          const input = await body(request) as { name?: unknown; description?: unknown };
+          json(response, 200, {
+            codespace: await codespaces.update(codespaceId, {
+              ...(typeof input.name === 'string' ? { name: input.name } : {}),
+              ...(typeof input.description === 'string' ? { description: input.description } : {}),
+            }),
+          });
+          return;
         }
-        return;
+        if (!action && method === 'DELETE') {
+          await codespaces.remove(codespaceId);
+          json(response, 204);
+          return;
+        }
+        if (action === 'start' && method === 'POST') {
+          json(response, 200, { codespace: await codespaces.start(codespaceId) });
+          return;
+        }
+        if (action === 'stop' && method === 'POST') {
+          json(response, 200, { codespace: await codespaces.stop(codespaceId) });
+          return;
+        }
+        if (action === 'open' && method === 'POST') {
+          json(response, 200, { codespace: await codespaces.open(codespaceId) });
+          return;
+        }
       }
-      if (url.pathname === '/api/backend-schema' && method === 'GET') {
-        const metadata: BackendSchemaResponse = {
-          sqlite: store.backendSchema(),
-          jsonStorage: [
-            {
-              name: sqliteModels ? 'Graph model (named and singleton documents in SQLite)' : 'Graph model', schemaVersion: 3,
-              fields: ['schemaVersion', 'revision', 'name (named models only)', 'nodes', 'relationshipTypes', 'relationships', 'constraints', 'indexes'],
-              collections: [
-                { name: 'nodes', fields: ['definitions / references', 'placement', 'properties / target'] },
-                { name: 'relationshipTypes', fields: ['definitions / references', 'properties / target'] },
-                { name: 'relationships', fields: ['type', 'endpoints', 'cardinalities'] },
-                { name: 'constraints', fields: ['kind', 'target', 'properties'] },
-                { name: 'indexes', fields: ['kind', 'targets', 'properties', 'filterProperties', 'config'] },
-              ],
-            },
-            {
-              name: sqliteModels ? 'PostgreSQL ERD (SQLite documents)' : 'PostgreSQL ERD', schemaVersion: 1,
-              fields: ['kind: sql', 'schemaVersion', 'dialect: postgresql', 'revision', 'name', 'tables', 'foreignKeys'],
-              collections: [
-                { name: 'tables', fields: ['id', 'name', 'x', 'y', 'columns'] },
-                { name: 'columns', fields: ['id', 'name', 'dataType', 'nullable', 'primaryKey', 'unique'] },
-                { name: 'foreignKeys', fields: ['id', 'name', 'sourceTableId', 'sourceColumnId', 'targetTableId', 'targetColumnId'] },
-              ],
-            },
-          ],
-        };
-        return json(response, 200, metadata);
+      if (url.pathname === '/api/vault/status' && method === 'GET') {
+        if (!vault) return json(response, 200, { available: false, configured: false, unlocked: false, idleTimeoutMs: 0 });
+        return json(response, 200, await vault.status());
       }
-      if (url.pathname === '/api/erd-export' && method === 'POST') {
-        return json(response, 200, exportErModel(await body(request, ERD_BODY_LIMIT)));
+      if (url.pathname === '/api/vault/setup' && method === 'POST') {
+        return json(response, 201, await requireVault().setup(await body(request)));
       }
-      if (url.pathname === '/api/erd-models') {
-        if (method === 'GET') return json(response, 200, { models: await erStore.list() });
-        if (method === 'POST') return json(response, 201, await erStore.create(await body(request, ERD_BODY_LIMIT)));
+      if (url.pathname === '/api/vault/unlock' && method === 'POST') {
+        return json(response, 200, await requireVault().unlock(await body(request)));
       }
-      const erMatch = /^\/api\/erd-models\/([^/]+)$/.exec(url.pathname);
-      if (erMatch) {
-        const erId = erMatch[1]!;
-        if (method === 'GET') return json(response, 200, await erStore.read(erId));
-        if (method === 'PUT') return json(response, 200, await erStore.save(erId, await body(request, ERD_BODY_LIMIT)));
+      if (url.pathname === '/api/vault/lock' && method === 'POST') {
+        return json(response, 200, requireVault().lock());
+      }
+      if (url.pathname === '/api/vault/touch' && method === 'POST') {
+        return json(response, 200, requireVault().keepAlive());
+      }
+      if (url.pathname === '/api/vault/password' && method === 'POST') {
+        return json(response, 200, await requireVault().changePassword(await body(request)));
+      }
+      if (url.pathname === '/api/vault/entries') {
+        if (method === 'GET') return json(response, 200, { entries: await requireVault().entries() });
+        if (method === 'POST') return json(response, 201, { entry: await requireVault().create(await body(request)) });
+      }
+      const vaultMatch = /^\/api\/vault\/entries\/([^/]+)$/.exec(url.pathname);
+      if (vaultMatch) {
+        const entryId = vaultMatch[1]!;
+        if (method === 'PATCH') return json(response, 200, { entry: await requireVault().update(entryId, await body(request)) });
         if (method === 'DELETE') {
-          await erStore.delete(erId, await body(request));
+          await requireVault().remove(entryId);
           return json(response, 204);
+        }
+      }
+      if (url.pathname === '/api/status' && method === 'GET') {
+        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable' });
+        try {
+          const connected = await backlog.ping();
+          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected' });
+        } catch {
+          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected' });
+        }
+      }
+      if (url.pathname === '/api/graph/monitor' && method === 'GET') {
+        if (!backlog.monitor) return json(response, 200, { available: false, connected: false });
+        const requested = url.searchParams.get('database')?.trim() || undefined;
+        if (requested != null && requested.length > 63) throw new HttpError(400, 'Invalid database name.');
+        try {
+          const result = await backlog.monitor(requested);
+          if (result.error) return json(response, 200, {
+            available: true, connected: false, selectedDatabase: result.selectedDatabase,
+            databases: result.databases, checkedAt: new Date().toISOString(), error: result.error,
+          });
+          return json(response, 200, {
+            available: true, connected: true, selectedDatabase: result.selectedDatabase,
+            databases: result.databases, snapshot: result.snapshot,
+          });
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          console.error('Graph monitoring failed:', (error as Error)?.message ?? String(error));
+          return json(response, 200, {
+            available: true, connected: false, checkedAt: new Date().toISOString(),
+            error: 'Could not reach the graph database.',
+          });
         }
       }
       if (url.pathname === '/api/model-catalog' && method === 'GET') {

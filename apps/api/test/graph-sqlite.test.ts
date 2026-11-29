@@ -16,8 +16,6 @@ const a = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const b = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const c = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const d = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-const erd = { kind: 'sql', schemaVersion: 1, dialect: 'postgresql', tables: [{ id: 'table-1', name: 'people', x: 60, y: 60,
-  columns: [{ id: 'column-1', name: 'id', dataType: 'integer', primaryKey: true, nullable: false, unique: false }] }], foreignKeys: [] };
 const cli = fileURLToPath(new URL('../src/model-import.ts', import.meta.url));
 const serverEntry = fileURLToPath(new URL('../src/server.ts', import.meta.url));
 const node = { kind: 'definition', id: 'node-1', name: 'Person', x: 60, y: 60, classification: 'Transactional', draft: false, impliedLabels: [], properties: [] } as const;
@@ -58,7 +56,7 @@ async function fixture(t: TestContext, singleton = 'model.json') {
     // for offline checks, where there are no uncheckpointed writes to observe.
     if (mode === 'offline') url.search = '?immutable=1';
     const db = new DatabaseSync(url, { readOnly: true });
-    try { return db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND (name LIKE 'named_graph_%' OR name IN ('legacy_graph_document', 'erd_documents')) ORDER BY name").all().map(row => row.name); }
+    try { return db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND (name LIKE 'named_graph_%' OR name IN ('legacy_graph_document')) ORDER BY name").all().map(row => row.name); }
     finally { db.close(); }
   };
   const app = (namedModelStorage?: 'file' | 'sqlite') => createApp({ dbPath, modelPath, webRoot: directory, namedModelStorage });
@@ -86,7 +84,7 @@ async function fixture(t: TestContext, singleton = 'model.json') {
   return { directory, dbPath, models, modelPath, file: (id: string) => join(models, id + '.json'), command, run, ready, app, serve, stop, startWithoutStorageFlag };
 }
 
-test('fresh dry-run is read-only and apply preserves exact bytes of all model kinds, including shared UUIDs', async t => {
+test('fresh dry-run is read-only and apply preserves exact bytes of named and legacy models, including shared UUIDs', async t => {
   const f = await fixture(t, b + '.json');
   const old = { schemaVersion: 1, name: 'Same name', revision: 7, nodes: [{ id: node.id, name: node.name, x: 60, y: 60 }],
     relationships: [{ id: 'relationship-1', name: 'KNOWS', source: node.id, target: node.id }] };
@@ -94,11 +92,9 @@ test('fresh dry-run is read-only and apply preserves exact bytes of all model ki
   current.nodes.push({ ...node, id: 'node-3', name: 'Draft', x: 260, draft: true, impliedLabels: [], properties: [] });
   const source = new Map([[f.file(a), Buffer.from(JSON.stringify(old, null, 2) + '\r\n')],
     [f.file(c), Buffer.from(JSON.stringify(current))], [f.modelPath, Buffer.from(' ' + JSON.stringify({ ...emptyModel(), revision: 4 }) + '\n')],
-    [f.file(d.toUpperCase()), Buffer.from('wrong case')], [f.file('ERD-' + d), Buffer.from('wrong prefix')],
-    [f.file('erd-' + c.toUpperCase()), Buffer.from('wrong UUID case')], [f.file('erd-' + a), Buffer.from(JSON.stringify({ ...erd, name: 'People §', revision: 9 }, null, 2) + '\r\n')]]);
+    [f.file(d.toUpperCase()), Buffer.from('wrong case')]]);
   for (const [path, bytes] of source) await writeFile(path, bytes);
   await mkdir(f.file('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'));
-  await mkdir(f.file('erd-' + b));
   assert.equal(f.command('--apply').status, 1);
   const before = await readFile(f.dbPath);
   const entries = await readdir(f.directory);
@@ -109,7 +105,7 @@ test('fresh dry-run is read-only and apply preserves exact bytes of all model ki
   const dry = f.run('--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.deepEqual(dry.report, { mode: 'dry-run', source: 'files', imported: false,
-    eligibleIds: { named: [a, c], legacy: ['legacy'], erds: [a] }, failedIds: { named: [], legacy: [], erds: [] } });
+    eligibleIds: { named: [a, c], legacy: ['legacy'] }, failedIds: { named: [], legacy: [] } });
   assert.deepEqual(await readdir(f.directory), entries);
   assert.deepEqual(await readFile(f.dbPath), before);
   assert.deepEqual(f.ready(), []);
@@ -122,11 +118,8 @@ test('fresh dry-run is read-only and apply preserves exact bytes of all model ki
     assert.deepEqual(rows.map(r => r.id), [a, c]);
     assert.deepEqual(Buffer.from(rows[0]!.bytes as Uint8Array), source.get(f.file(a)));
     assert.deepEqual(Buffer.from(rows[1]!.bytes as Uint8Array), source.get(f.file(c)));
-    assert.deepEqual(db.prepare('SELECT id FROM erd_documents').get()?.id, a);
-    for (const [table, path] of [['legacy_graph_document', f.modelPath], ['erd_documents', f.file('erd-' + a)]]) {
-      assert.deepEqual(Buffer.from(db.prepare(`SELECT CAST(document AS BLOB) AS bytes FROM ${table}`).get()!.bytes as Uint8Array), source.get(path!));
-    }
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 3);
+    assert.deepEqual(Buffer.from(db.prepare('SELECT CAST(document AS BLOB) AS bytes FROM legacy_graph_document').get()!.bytes as Uint8Array), source.get(f.modelPath));
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4);
   } finally { db.close(); }
   for (const [path, bytes] of source) assert.deepEqual(await readFile(path), bytes);
   const api = await f.serve('sqlite');
@@ -137,25 +130,22 @@ test('eligible corrupt files and destination conflicts fail closed; an insert fa
   const f = await fixture(t);
   await writeFile(f.file(a), JSON.stringify({ ...emptyModel(), name: 'Valid', revision: 2 }));
   await writeFile(f.file(b), 'PRIVATE_CORRUPT_SOURCE');
-  await writeFile(f.file('erd-' + a), Buffer.from([0xff]));
   await mkdir(f.modelPath);
   const before = await readFile(f.dbPath);
   for (const action of ['--dry-run', '--apply'] as const) {
     const failed = f.run(action);
     assert.equal(failed.status, 1);
-    assert.deepEqual(failed.report.failedIds, { named: [b], legacy: ['legacy'], erds: [a] });
+    assert.deepEqual(failed.report.failedIds, { named: [b], legacy: ['legacy'] });
     assert.doesNotMatch(failed.stderr, /PRIVATE_CORRUPT_SOURCE|fixture\.sqlite/);
     assert.deepEqual(f.ready(), []);
     assert.deepEqual(await readFile(f.dbPath), before);
   }
   assert.equal(await readFile(f.file(b), 'utf8'), 'PRIVATE_CORRUPT_SOURCE');
-  assert.deepEqual(await readFile(f.file('erd-' + a)), Buffer.from([0xff]));
   assert.ok((await lstat(f.modelPath)).isDirectory());
   const db = new DatabaseSync(f.dbPath);
   try {
     const named = { id: a, document: JSON.stringify({ ...emptyModel(), name: 'Valid', revision: 2 }) };
-    const duplicate = { id: a, document: JSON.stringify({ ...erd, name: 'Duplicate', revision: 1 }) };
-    assert.throws(() => importModelDocuments(db, 'files', { named: [named], erds: [duplicate, duplicate] }), /UNIQUE/);
+    assert.throws(() => importModelDocuments(db, 'files', { named: [named, named] }), /UNIQUE/);
     assert.deepEqual(f.ready(), []);
     db.exec('CREATE TABLE named_graph_documents (id TEXT PRIMARY KEY);');
     db.prepare('INSERT INTO named_graph_documents VALUES (?)').run(a);
@@ -207,7 +197,7 @@ test('consistent backlog v1 can cut over and migrate dueTime on startup', async 
   const f = await fixture(t);
   {
     using db = new DatabaseSync(f.dbPath);
-    db.exec('DROP TABLE task_tags; DROP TABLE tags; ALTER TABLE tasks DROP COLUMN dueTime; PRAGMA user_version = 1');
+    db.exec('DROP TABLE task_todos; DROP TABLE task_tags; DROP TABLE tags; ALTER TABLE tasks DROP COLUMN dueTime; PRAGMA user_version = 1');
   }
   for (const action of ['--dry-run', '--apply'] as const) {
     const result = f.run(action);
@@ -220,7 +210,7 @@ test('consistent backlog v1 can cut over and migrate dueTime on startup', async 
   assert.equal(readVersion(), 1);
   const api = await f.serve('sqlite');
   assert.equal((await api('models')).status, 200);
-  assert.equal(readVersion(), 3);
+  assert.equal(readVersion(), 4);
 });
 
 test('unused index corruption blocks import preflight and the write transaction without changing bytes', async t => {
@@ -260,7 +250,7 @@ test('unused index corruption blocks import preflight and the write transaction 
     await writeFile(path, corrupted, { mode: 0o600 });
     {
       using db = new DatabaseSync(path);
-      assert.throws(() => importModelDocuments(db, 'files', { named: [], erds: [] }), /integrity check failed/);
+      assert.throws(() => importModelDocuments(db, 'files', { named: [] }), /integrity check failed/);
       assert.equal(db.isTransaction, false);
     }
     assert.ok((await readFile(path)).equals(corrupted), 'database bytes changed');
@@ -331,7 +321,6 @@ test('nonregular UUID entries are excluded and an explicit empty import enables 
   await writeFile(outside, JSON.stringify({ ...emptyModel(), name: 'Do not follow', revision: 1 }));
   try {
     await symlink(outside, f.file(a), 'file');
-    await symlink(outside, f.file('erd-' + a), 'file');
   }
   catch (error) {
     if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
@@ -339,12 +328,11 @@ test('nonregular UUID entries are excluded and an explicit empty import enables 
       const outsideDirectory = join(f.directory, 'outside');
       await mkdir(outsideDirectory);
       await symlink(outsideDirectory, f.file(a), 'junction');
-      await symlink(outsideDirectory, f.file('erd-' + a), 'junction');
     } else throw error;
   }
   const empty = f.run('--apply');
   assert.equal(empty.status, 0, empty.stderr);
-  assert.deepEqual(empty.report.eligibleIds, { named: [], legacy: [], erds: [] });
+  assert.deepEqual(empty.report.eligibleIds, { named: [], legacy: [] });
   const api = await f.serve('sqlite');
   assert.deepEqual((await api('models')).body, { models: [] });
   assert.equal((await api('models/' + a)).status, 404);
@@ -355,10 +343,8 @@ test('SQLite HTTP routes share the cutover store for revisions, catalogs, compos
   const graph = { ...emptyModel(), nodes: [node] };
   const original = JSON.stringify({ ...graph, name: 'Imported', revision: 7 });
   await writeFile(f.file(a), original);
-  const originalEr = JSON.stringify({ ...erd, revision: 3, name: 'ERD fixture' });
   const originalLegacy = JSON.stringify({ ...graph, revision: 4 });
   await writeFile(f.modelPath, originalLegacy);
-  await writeFile(f.file('erd-' + a), originalEr);
   const applied = f.run('--apply');
   assert.equal(applied.status, 0, applied.stderr);
   // Diverge the source directory after cutover: no named route can read this file.
@@ -366,16 +352,7 @@ test('SQLite HTTP routes share the cutover store for revisions, catalogs, compos
   const api = await f.serve('sqlite');
   const otherWriter = await f.serve('sqlite');
   assert.equal((await api('models/' + b)).status, 404);
-  assert.equal((await api('erd-models/' + a)).body.model.revision, 3);
   assert.equal((await api('model')).body.model.revision, 4);
-  const metadata = await api('backend-schema');
-  const table = metadata.body.sqlite.tables.find((row: { name: string }) => row.name === 'named_graph_documents');
-  assert.ok(table.indexes.some((index: { origin: string }) => index.origin === 'pk'));
-  assert.deepEqual(metadata.body.sqlite.tables.map((row: { name: string }) => row.name),
-    ['erd_documents', 'legacy_graph_document', 'named_graph_cutover', 'named_graph_documents', 'projects', 'tags', 'task_tags', 'tasks']);
-  assert.deepEqual(metadata.body.jsonStorage.map((row: { name: string }) => row.name),
-    ['Graph model (named and singleton documents in SQLite)', 'PostgreSQL ERD (SQLite documents)']);
-  assert.doesNotMatch(JSON.stringify(metadata.body), /fixture\.sqlite|Imported|ERD fixture/);
 
   const saves = await Promise.all([api, otherWriter].map((request, i) => request('models/' + a, 'PUT', {
     expectedRevision: 7, name: `Updated ${i}`, model: graph,
@@ -414,15 +391,6 @@ test('SQLite HTTP routes share the cutover store for revisions, catalogs, compos
   assert.equal((await api('models/legacy', 'DELETE', { expectedRevision: 4 })).status, 409);
   assert.equal((await api('models/legacy', 'DELETE', { expectedRevision: 5 })).status, 204);
   assert.equal((await api('models/legacy', 'DELETE', { expectedRevision: 0 })).status, 404);
-  assert.deepEqual((await api('erd-models')).body.models, [{ id: a, name: 'ERD fixture', revision: 3, available: true }]);
-  const erSaves = await Promise.all([api, otherWriter].map((request, i) => request('erd-models/' + a, 'PUT', {
-    expectedRevision: 3, name: `ERD updated ${i}`, model: erd,
-  })));
-  assert.deepEqual(erSaves.map(result => result.status).sort(), [200, 409]);
-  assert.equal((await api('erd-models/' + a)).body.model.revision, 4);
-  assert.equal((await api('erd-models/' + a, 'DELETE', { expectedRevision: 3 })).status, 409);
-  assert.equal((await api('erd-models/' + a, 'DELETE', { expectedRevision: 4 })).status, 204);
-  assert.equal((await api('erd-models/' + a, 'PUT', { name: 'Missing', model: erd, expectedRevision: 4 })).status, 404);
   const failedWhileOpen = f.run('--dry-run');
   assert.equal(failedWhileOpen.status, 1);
   assert.match(failedWhileOpen.stderr, /pending WAL or journal/);
@@ -436,18 +404,15 @@ test('SQLite HTTP routes share the cutover store for revisions, catalogs, compos
   assert.throws(() => f.app('file'), /BACKLOG_NAMED_MODEL_STORAGE=sqlite/);
   const reopened = await f.serve('sqlite');
   assert.equal((await reopened('models/' + a)).status, 404);
-  assert.equal((await reopened('erd-models/' + a)).status, 404);
-  assert.deepEqual((await reopened('erd-models')).body, { models: [] });
   assert.deepEqual((await reopened('model')).body.model, { ...emptyModel(), revision: 0 });
   assert.ok(!(await reopened('models')).body.models.some((row: { id: string }) => row.id === 'legacy'));
   assert.equal((await reopened('models', 'POST', { model: reference('legacy'), name: 'Missing legacy target' })).status, 400);
   assert.equal(await readFile(f.file(a), 'utf8'), original);
-  assert.equal(await readFile(f.file('erd-' + a), 'utf8'), originalEr);
   assert.equal(await readFile(f.modelPath, 'utf8'), originalLegacy);
   assert.ok(!(await readdir(f.models)).includes(created.body.id + '.json'));
 });
 
-test('v2 starts and serves every model kind with the source directory gone', async t => {
+test('v2 starts and serves graph models with the source directory gone', async t => {
   const f = await fixture(t);
   await writeFile(f.file(a), JSON.stringify({ ...emptyModel(), name: 'Imported', revision: 1, nodes: [node] }));
   const applied = f.run('--apply');
@@ -474,15 +439,6 @@ test('v2 starts and serves every model kind with the source directory gone', asy
   assert.equal((await api('model', 'PUT', { model: graph, expectedRevision: 0 })).body.model.revision, 1);
   assert.equal((await api('model', 'PUT', { model: graph, expectedRevision: 0 })).status, 409);
   assert.equal((await api('models', 'POST', { model, name: 'SQLite legacy target' })).status, 201);
-  assert.deepEqual((await api('erd-models')).body, { models: [] });
-  const created = await api('erd-models', 'POST', { name: 'People', model: erd });
-  assert.equal(created.status, 201);
-  assert.deepEqual((await api('erd-models/' + created.body.id)).body, created.body);
-  const { revision, ...draft } = created.body.model;
-  assert.equal(revision, 1);
-  const exported = await api('erd-export', 'POST', { model: draft });
-  assert.equal(exported.status, 200);
-  assert.match(exported.body.content, /CREATE TABLE "people"/);
   assert.equal(await readFile(f.models, 'utf8'), 'not a directory');
 
   const db = new DatabaseSync(f.dbPath);
@@ -499,9 +455,8 @@ test('v1 upgrade preserves the authoritative rows, ignores retained named files,
   const f = await fixture(t);
   const document = '  ' + JSON.stringify({ ...emptyModel(), name: 'Saved in v1', revision: 11, nodes: [node] }, null, 2) + '\r\n';
   const legacy = JSON.stringify({ ...reference(a), revision: 6 });
-  const er = JSON.stringify({ ...erd, name: 'ERD in v1', revision: 8 });
   const files = [[f.file(a), 'stale and invalid named backup'], [f.file(b), JSON.stringify({ ...emptyModel(), name: 'Deleted in v1', revision: 1 })],
-    [f.modelPath, legacy], [f.file('erd-' + a), er]] as const;
+    [f.modelPath, legacy]] as const;
   for (const [path, content] of files) await writeFile(path, content);
   const db = new DatabaseSync(f.dbPath);
   const v1Tables = ['named_graph_cutover', 'named_graph_documents'];
@@ -524,7 +479,7 @@ test('v1 upgrade preserves the authoritative rows, ignores retained named files,
     const dry = f.run('--dry-run');
     assert.equal(dry.status, 0, dry.stderr);
     assert.equal(dry.report.source, 'named-v1');
-    assert.deepEqual(dry.report.eligibleIds, { named: [], legacy: ['legacy'], erds: [a] });
+    assert.deepEqual(dry.report.eligibleIds, { named: [], legacy: ['legacy'] });
     assert.deepEqual(await readFile(f.dbPath), before);
     insert.run(b, '{}');
     assert.match(f.run('--dry-run').stderr, /named-only v1 document is invalid/);
@@ -532,21 +487,10 @@ test('v1 upgrade preserves the authoritative rows, ignores retained named files,
     assert.deepEqual(f.ready(), v1Tables);
     db.prepare('DELETE FROM named_graph_documents WHERE id = ?').run(b);
 
-    const row = { id: a, document: er };
-    assert.throws(() => importModelDocuments(db, 'named-v1', { named: [], legacy: { id: 'legacy', document: legacy }, erds: [row, row] }), /UNIQUE/);
     assert.deepEqual(f.ready(), v1Tables);
     assert.equal(db.prepare('SELECT version FROM named_graph_cutover').get()?.version, 1);
     assert.equal(db.prepare('SELECT document FROM named_graph_documents WHERE id = ?').get(a)?.document, document);
   } finally { db.close(); }
-
-  await writeFile(f.file('erd-' + a), '{}');
-  const before = await readFile(f.dbPath);
-  const invalidEr = f.run('--apply');
-  assert.equal(invalidEr.status, 1);
-  assert.deepEqual(invalidEr.report.failedIds.erds, [a]);
-  assert.deepEqual(await readFile(f.dbPath), before);
-  assert.deepEqual(f.ready(), v1Tables);
-  await writeFile(f.file('erd-' + a), er);
 
   const applied = f.run('--apply');
   assert.equal(applied.status, 0, applied.stderr);
@@ -566,5 +510,4 @@ test('v1 upgrade preserves the authoritative rows, ignores retained named files,
   assert.equal((await api('models/' + b)).status, 404);
   assert.equal((await api('models/' + a)).body.model.revision, 11);
   assert.equal((await api('model')).body.model.revision, 6);
-  assert.equal((await api('erd-models/' + a)).body.model.revision, 8);
 });

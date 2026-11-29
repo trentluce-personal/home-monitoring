@@ -21,6 +21,26 @@ run = "npm test"
 description = "Run Neo4j backlog store tests against a disposable container"
 run = "npm run test:neo4j"
 
+[tasks.offline]
+description = "Start local Neo4j with demo data and the app against it"
+run = "npm run offline"
+
+[tasks."offline:seed"]
+description = "Start local Neo4j and seed demo data without the app"
+run = "npm run offline:seed"
+
+[tasks."offline:down"]
+description = "Stop the offline Neo4j container, preserving its volume"
+run = "npm run offline:down"
+
+[tasks."offline:reset"]
+description = "Delete the offline Neo4j container and volume"
+run = "npm run offline:reset"
+
+[tasks."offline:logs"]
+description = "Follow offline Neo4j logs"
+run = "npm run offline:logs"
+
 [tasks.start]
 description = "Serve the previously built app"
 run = "npm start"
@@ -41,14 +61,6 @@ run = "docker compose down"
 description = "Follow container logs"
 run = "docker compose logs --follow --tail 100"
 
-[tasks."ide:up"]
-description = "Build and start the VS Code IDE container"
-run = "docker compose -f compose.ide.yaml up --build -d --wait"
-
-[tasks."ide:down"]
-description = "Stop the VS Code IDE container, preserving its volumes"
-run = "docker compose -f compose.ide.yaml down"
-
-[tasks."ide:logs"]
-description = "Follow VS Code IDE container logs"
-run = "docker compose -f compose.ide.yaml logs --follow --tail 100"
+[tasks."ide:build"]
+description = "Build the VS Code codespace image"
+run = "docker build -f ide/Dockerfile -t forge-ide-ide:latest ."

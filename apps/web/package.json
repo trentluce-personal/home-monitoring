@@ -1,5 +1,5 @@
 {
-  "name": "@backlog/web",
+  "name": "@home-monitoring/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",

@@ -1,17 +1,9 @@
 import type { ModelInput, StoredModel, NamedModel, ModelSummary, ReferenceCatalogModel, Project, Tag, TagColor, Task, TaskInput, ValidationResult, ExportFormat, ModelExport } from './types';
 
-export interface BackendSchemaResponse {
-  sqlite: {
-    userVersion: number;
-    tables: {
-      name: string;
-      ddl: string | null;
-      columns: { position: number; name: string; declaredType: string; notNull: boolean; defaultSql: string | null; primaryKeyPosition: number }[];
-      foreignKeys: { id: number; sequence: number; table: string; from: string; to: string | null; onUpdate: string; onDelete: string; match: string }[];
-      indexes: { name: string; unique: boolean; origin: string; partial: boolean; ddl: string | null; columns: { sequence: number; position: number; name: string | null }[] }[];
-    }[];
-  };
-  jsonStorage: { name: string; schemaVersion: number; fields: string[]; collections: { name: string; fields: string[] }[] }[];
+export interface AppStatus {
+  ok: boolean;
+  store: 'neo4j' | 'sqlite';
+  graph: 'connected' | 'disconnected' | 'not-applicable';
 }
 
 export class ApiError extends Error {
@@ -38,7 +30,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 }
 
 export const api = {
-  backendSchema: () => request<BackendSchemaResponse>('/backend-schema'),
+  status: () => request<AppStatus>('/status'),
   modelNodeDefinitions: () => request<{ models: ReferenceCatalogModel[] }>('/model-catalog'),
   validateModel: (modelId: string, model: ModelInput, excludeDrafts: boolean) => request<ValidationResult>('/model-validation', 'POST', { modelId, model, excludeDrafts }),
   exportModel: (modelId: string, model: ModelInput, excludeDrafts: boolean, format: ExportFormat, acknowledgeGraphTypeReplacement: boolean) => request<ModelExport>('/model-export', 'POST', { modelId, model, excludeDrafts, format, ...(acknowledgeGraphTypeReplacement ? { acknowledgeGraphTypeReplacement: true } : {}) }),
@@ -57,6 +49,7 @@ export const api = {
   saveProject: (name: string, id?: string) => request<{ project: Project }>(id ? `/projects/${id}` : '/projects', id ? 'PATCH' : 'POST', { name }),
   deleteProject: (id: string) => request<void>(`/projects/${id}`, 'DELETE'),
   saveTask: (task: TaskInput, id?: string) => request<{ task: Task }>(id ? `/tasks/${id}` : '/tasks', id ? 'PATCH' : 'POST', task),
+  updateTask: (id: string, input: Partial<TaskInput>) => request<{ task: Task }>(`/tasks/${id}`, 'PATCH', input),
   moveTask: (id: string, status: Task['status']) => request<{ task: Task }>(`/tasks/${id}`, 'PATCH', { status }),
   deleteTask: (id: string) => request<void>(`/tasks/${id}`, 'DELETE'),
 };

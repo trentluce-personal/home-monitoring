@@ -2,7 +2,6 @@ import { lstat, readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { decodeErDocument, erdFile } from './erd-store.ts';
 import { decodeGraph, graphFile, readPhysicalFile } from './model-store.ts';
 import { checkImportDestination, checkModelDatabaseFiles, ImportDestinationError, importModelDocuments, openExistingDatabase, type ModelBatch } from './model-sqlite.ts';
 
@@ -14,8 +13,8 @@ async function scanModelFiles(modelPath: string, includeNamed: boolean) {
   if (!(await lstat(directory)).isDirectory()) throw new Error();
   const entries = await readdir(directory, { withFileTypes: true });
   entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  const batch: ModelBatch = { named: [], erds: [] };
-  const failedIds: Record<'named' | 'legacy' | 'erds', string[]> = { named: [], legacy: [], erds: [] };
+  const batch: ModelBatch = { named: [] };
+  const failedIds: Record<'named' | 'legacy', string[]> = { named: [], legacy: [] };
   const exactSingleton = entries.some(entry => entry.name === singleton);
   // On a case-insensitive filesystem, reject a mis-cased singleton path
   // rather than silently importing it under a different identity.
@@ -26,14 +25,12 @@ async function scanModelFiles(modelPath: string, includeNamed: boolean) {
   for (const entry of entries) {
     const path = resolve(directory, entry.name);
     const legacy = entry.name === singleton;
-    const kind = legacy ? 'legacy' : !entry.isFile() ? undefined : erdFile(entry.name) ? 'erds' :
-      includeNamed && graphFile(entry.name) ? 'named' : undefined;
+    const kind = legacy ? 'legacy' : !entry.isFile() ? undefined : includeNamed && graphFile(entry.name) ? 'named' : undefined;
     if (!kind) continue;
-    const id = kind === 'legacy' ? 'legacy' : entry.name.slice(kind === 'erds' ? 4 : 0, -5);
+    const id = kind === 'legacy' ? 'legacy' : entry.name.slice(0, -5);
     try {
       const { content: document } = await readPhysicalFile(path, true);
-      if (kind === 'erds') decodeErDocument(id, document);
-      else decodeGraph(id, document);
+      decodeGraph(id, document);
       const row = { id, document };
       if (kind === 'legacy') batch.legacy = row;
       else batch[kind].push(row);
@@ -77,7 +74,7 @@ async function main() {
   }
   const { batch, failedIds } = scan;
   const report = { mode: apply ? 'apply' : 'dry-run', source, imported: false,
-    eligibleIds: { named: batch.named.map(row => row.id), legacy: batch.legacy ? ['legacy'] : [], erds: batch.erds.map(row => row.id) }, failedIds };
+    eligibleIds: { named: batch.named.map(row => row.id), legacy: batch.legacy ? ['legacy'] : [] }, failedIds };
   try {
     if (Object.values(failedIds).some(ids => ids.length)) {
       throw new ImportError('Import refused: one or more eligible files are unreadable, invalid or unsupported.');

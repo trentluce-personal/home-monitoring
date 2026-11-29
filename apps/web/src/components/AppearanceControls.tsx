@@ -9,7 +9,7 @@ export function AppearanceControls() {
   const intendedTheme = useRef(theme);
   const reveal = useRef<(() => void) | null>(null);
   const [motion, setMotion] = useState<Motion>(() => {
-    const saved = readPreference('backlog-motion');
+    const saved = readPreference('home-monitoring-motion');
     return saved === 'reduce' ? 'reduce' : 'full';
   });
 
@@ -36,7 +36,7 @@ export function AppearanceControls() {
     const from = intendedTheme.current;
     const next = from === 'dark' ? 'light' : 'dark';
     intendedTheme.current = next;
-    savePreference('backlog-theme', next);
+    savePreference('home-monitoring-theme', next);
     reveal.current?.();
     reveal.current = null;
     try {
@@ -51,7 +51,7 @@ export function AppearanceControls() {
     reveal.current = null;
     const next = motion === 'full' ? 'reduce' : 'full';
     setMotion(next);
-    savePreference('backlog-motion', next);
+    savePreference('home-monitoring-motion', next);
   }
 
   return <div className="appearance-controls" role="group" aria-label="Appearance">

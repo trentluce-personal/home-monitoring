@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import neo4j, { type Driver, type ManagedTransaction, type Session } from 'neo4j-driver';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { BacklogStore } from './backlog-store.ts';
-import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput } from './validation.ts';
+import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore } from './backlog-store.ts';
+import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
+import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import type { Project, Tag, Task } from './store.ts';
+import type { StoredVaultEntry, VaultConfigRecord } from './vault-store.ts';
 
 export interface Neo4jConfig {
   uri: string;
@@ -14,7 +16,7 @@ export interface Neo4jConfig {
 
 export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
-  registerWorkspace(input: { name: string; volume: string; containerPath: string }): Promise<void>;
+  codespaces: CodespaceStore;
 }
 
 const priorities: Priority[] = ['low', 'medium', 'high'];
@@ -39,7 +41,17 @@ function tagFrom(value: unknown): Tag {
   return { id: String(p.id), name: String(p.name), color, createdAt: String(p.createdAt) };
 }
 
-function taskFrom(value: unknown, tagIds: unknown): Task {
+function todoFrom(value: unknown): TodoItem & { position: number } {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    text: String(p.text),
+    done: Boolean(p.done),
+    position: Number(p.position ?? 0),
+  };
+}
+
+function taskFrom(value: unknown, tagIds: unknown, todos: unknown): Task {
   const p = properties(value);
   const priority = priorities.includes(p.priority as Priority) ? p.priority as Priority : 'medium';
   const status = statuses.includes(p.status as Status) ? p.status as Status : 'backlog';
@@ -53,6 +65,11 @@ function taskFrom(value: unknown, tagIds: unknown): Task {
     dueTime: p.dueTime == null ? null : String(p.dueTime),
     status,
     tagIds: Array.isArray(tagIds) ? tagIds.map(String).sort() : [],
+    todos: Array.isArray(todos)
+      ? todos.map(todoFrom)
+        .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+        .map(({ id, text, done }) => ({ id, text, done }))
+      : [],
     createdAt: String(p.createdAt),
     updatedAt: String(p.updatedAt),
   };
@@ -64,13 +81,68 @@ function tagNameConflict(error: unknown): boolean {
   return code.includes('ConstraintValidationFailed') && message.includes('backlog_tag_name_key_unique');
 }
 
+function codespaceFrom(value: unknown): Codespace {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    name: String(p.name),
+    description: p.description == null ? '' : String(p.description),
+    containerName: String(p.containerName),
+    workspaceVolume: String(p.workspaceVolume),
+    codeVolume: String(p.codeVolume),
+    opencodeVolume: String(p.opencodeVolume),
+    port: Number(p.port ?? 0),
+    folder: String(p.folder ?? '/workspace'),
+    repoFullName: p.repoFullName == null ? null : String(p.repoFullName),
+    repoUrl: p.repoUrl == null ? null : String(p.repoUrl),
+    repoBranch: p.repoBranch == null ? null : String(p.repoBranch),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    lastOpenedAt: p.lastOpenedAt == null ? null : String(p.lastOpenedAt),
+  };
+}
+
+function codespaceConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed')
+    && ['ide_workspace_name_key_unique', 'ide_workspace_id_unique', 'ide_workspace_container_unique'].some(name => message.includes(name));
+}
+
+function vaultConfigConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('vault_config_id_unique');
+}
+
+function vaultConfigFrom(value: unknown): VaultConfigRecord {
+  const p = properties(value);
+  return {
+    salt: String(p.salt),
+    verifier: String(p.verifier),
+    kdf: p.kdf == null ? 'scrypt-v1' : String(p.kdf),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function vaultEntryFrom(value: unknown): StoredVaultEntry {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    secret: String(p.secret),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
   const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
     connectionTimeout: 10_000,
     maxConnectionPoolSize: 10,
   });
-  const session = (): Session => driver.session({ database: config.database });
+  const session = (database = config.database): Session => driver.session({ database });
 
   function fail(error: unknown): never {
     if (error instanceof HttpError) throw error;
@@ -82,6 +154,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     try { return await work(); }
     catch (error) {
       if (tagNameConflict(error)) throw new HttpError(400, 'A tag with that name already exists.');
+      if (codespaceConflict(error)) throw new HttpError(400, 'A codespace with that name already exists.');
+      if (vaultConfigConflict(error)) throw new HttpError(409, 'A master password is already set.');
       return fail(error);
     }
   }
@@ -112,12 +186,30 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     return run(async () => {
       const current = session();
       try {
+        const result = await current.executeRead(tx => tx.run(`
+          MATCH (t:BacklogTask {id:$id})
+          OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag)
+          WITH t, collect(DISTINCT g.id) AS tagIds
+          OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
+          RETURN t, tagIds, collect(todo) AS todos
+          LIMIT 1
+        `, { id }));
+        if (!result.records.length) throw new HttpError(404, 'Task not found.');
+        return taskFrom(result.records[0]!.get('t'), result.records[0]!.get('tagIds'), result.records[0]!.get('todos'));
+      } finally { await current.close(); }
+    });
+  }
+
+  async function readCodespace(id: string): Promise<Codespace> {
+    return run(async () => {
+      const current = session();
+      try {
         const result = await current.executeRead(tx => tx.run(
-          'MATCH (t:BacklogTask {id:$id}) OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag) RETURN t, collect(g.id) AS tagIds LIMIT 1',
+          'MATCH (w:IdeWorkspace {id:$id}) WHERE w.deletedAt IS NULL AND w.containerName IS NOT NULL RETURN w LIMIT 1',
           { id },
         ));
-        if (!result.records.length) throw new HttpError(404, 'Task not found.');
-        return taskFrom(result.records[0]!.get('t'), result.records[0]!.get('tagIds'));
+        if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
+        return codespaceFrom(result.records[0]!.get('w'));
       } finally { await current.close(); }
     });
   }
@@ -162,10 +254,13 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           const result = await current.executeRead(tx => tx.run(`
             MATCH (t:BacklogTask)
             OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag)
-            RETURN t, collect(g.id) AS tagIds
+            WITH t, collect(DISTINCT g.id) AS tagIds
+            OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
+            WITH t, tagIds, collect(todo) AS todos
+            RETURN t, tagIds, todos
             ORDER BY t.createdAt, t.id
           `));
-          return result.records.map(record => taskFrom(record.get('t'), record.get('tagIds')));
+          return result.records.map(record => taskFrom(record.get('t'), record.get('tagIds'), record.get('todos')));
         } finally { await current.close(); }
       });
     },
@@ -206,6 +301,11 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           await current.executeWrite(async tx => {
             const existing = await tx.run('MATCH (p:BacklogProject {id:$id}) RETURN p LIMIT 1', { id });
             if (!existing.records.length) throw new HttpError(404, 'Project not found.');
+            await tx.run(`
+              MATCH (t:BacklogTask)-[:IN_PROJECT]->(p:BacklogProject {id:$id})
+              MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
+              DETACH DELETE todo
+            `, { id });
             await tx.run('MATCH (t:BacklogTask)-[:IN_PROJECT]->(p:BacklogProject {id:$id}) DETACH DELETE t', { id });
             await tx.run('MATCH (p:BacklogProject {id:$id}) DETACH DELETE p', { id });
           });
@@ -272,16 +372,23 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
 
     createTask(input: Partial<TaskInput>) {
       return run(async () => {
-        const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], ...input } as TaskInput;
+        const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
         const dueTime = resolveDueTime(data.dueDate, input.dueTime);
         const id = randomUUID();
         const createdAt = new Date().toISOString();
         const tagIds = [...data.tagIds].sort();
+        const todos = data.todos ?? [];
+        const todoIds = todos.map(todo => todo.id);
+        if (new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
         const current = session();
         try {
           await current.executeWrite(async tx => {
             await assertProject(tx, data.projectId);
             await assertTags(tx, tagIds);
+            if (todoIds.length) {
+              const existing = await tx.run('MATCH (todo:BacklogTodo) WHERE todo.id IN $todoIds RETURN todo.id LIMIT 1', { todoIds });
+              if (existing.records.length) throw new HttpError(400, 'To-do ID is already in use.');
+            }
             await tx.run(`
               MATCH (p:BacklogProject {id:$projectId})
               CREATE (t:BacklogTask {
@@ -301,11 +408,23 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 { id, tagIds },
               );
             }
+            if (todos.length) {
+              await tx.run(`
+                UNWIND $todos AS row
+                CREATE (todo:BacklogTodo {
+                  id: row.id, text: row.text, done: row.done, position: row.position,
+                  createdAt: $createdAt, updatedAt: $createdAt
+                })
+                WITH todo
+                MATCH (t:BacklogTask {id:$id})
+                CREATE (t)-[:HAS_TODO]->(todo)
+              `, { todos: todos.map((todo, position) => ({ ...todo, position })), id, createdAt });
+            }
           });
           return {
             id, projectId: data.projectId, title: data.title, description: data.description,
             priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
-            tagIds, createdAt, updatedAt: createdAt,
+            tagIds, todos, createdAt, updatedAt: createdAt,
           };
         } finally { await current.close(); }
       });
@@ -316,6 +435,9 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const previous = await readTask(id);
         const data = { ...previous, ...input };
         const tagIds = input.tagIds === undefined ? previous.tagIds : [...input.tagIds].sort();
+        const todos = input.todos === undefined ? previous.todos : input.todos;
+        const todoIds = todos.map(todo => todo.id);
+        if (input.todos !== undefined && new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
         const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
         const updatedAt = new Date().toISOString();
         const current = session();
@@ -323,6 +445,14 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           await current.executeWrite(async tx => {
             await assertProject(tx, data.projectId);
             if (input.tagIds !== undefined) await assertTags(tx, tagIds);
+            if (input.todos !== undefined && todoIds.length) {
+              const conflict = await tx.run(`
+                MATCH (other:BacklogTask)-[:HAS_TODO]->(todo:BacklogTodo)
+                WHERE todo.id IN $todoIds AND other.id <> $id
+                RETURN todo.id LIMIT 1
+              `, { todoIds, id });
+              if (conflict.records.length) throw new HttpError(400, 'To-do ID is already in use.');
+            }
             await tx.run(`
               MATCH (t:BacklogTask {id:$id})
               SET t.projectId=$projectId, t.title=$title, t.description=$description,
@@ -348,11 +478,29 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 );
               }
             }
+            if (input.todos !== undefined) {
+              if (todos.length) {
+                await tx.run(`
+                  UNWIND $todos AS row
+                  MERGE (todo:BacklogTodo {id: row.id})
+                  ON CREATE SET todo.createdAt = $updatedAt
+                  SET todo.text = row.text, todo.done = row.done, todo.position = row.position, todo.updatedAt = $updatedAt
+                  WITH todo
+                  MATCH (t:BacklogTask {id:$id})
+                  MERGE (t)-[:HAS_TODO]->(todo)
+                `, { todos: todos.map((todo, position) => ({ ...todo, position })), id, updatedAt });
+              }
+              await tx.run(`
+                MATCH (t:BacklogTask {id:$id})-[:HAS_TODO]->(todo:BacklogTodo)
+                WHERE NOT todo.id IN $todoIds
+                DETACH DELETE todo
+              `, { id, todoIds });
+            }
           });
           return {
             id, projectId: data.projectId, title: data.title, description: data.description,
             priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
-            tagIds, createdAt: previous.createdAt, updatedAt,
+            tagIds, todos, createdAt: previous.createdAt, updatedAt,
           };
         } finally { await current.close(); }
       });
@@ -362,27 +510,258 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       return run(async () => {
         const current = session();
         try {
-          const result = await current.executeWrite(tx => tx.run(
-            'MATCH (t:BacklogTask {id:$id}) WITH t DETACH DELETE t RETURN count(*) AS deleted',
-            { id },
-          ));
-          if (Number(result.records[0]?.get('deleted') ?? 0) === 0) throw new HttpError(404, 'Task not found.');
+          await current.executeWrite(async tx => {
+            const existing = await tx.run('MATCH (t:BacklogTask {id:$id}) RETURN t LIMIT 1', { id });
+            if (!existing.records.length) throw new HttpError(404, 'Task not found.');
+            await tx.run('MATCH (t:BacklogTask {id:$id})-[:HAS_TODO]->(todo:BacklogTodo) DETACH DELETE todo', { id });
+            await tx.run('MATCH (t:BacklogTask {id:$id}) DETACH DELETE t', { id });
+          });
         } finally { await current.close(); }
       });
     },
 
-    registerWorkspace(input: { name: string; volume: string; containerPath: string }) {
+    codespaces: {
+      list() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (w:IdeWorkspace) WHERE w.deletedAt IS NULL AND w.containerName IS NOT NULL RETURN w ORDER BY w.nameKey',
+            ));
+            return result.records.map(record => codespaceFrom(record.get('w')));
+          } finally { await current.close(); }
+        });
+      },
+
+      get(id: string) {
+        return readCodespace(id);
+      },
+
+      create(input: CodespaceCreate) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (w:IdeWorkspace {
+                id:$id, name:$name, nameKey:$nameKey, description:$description,
+                containerName:$containerName, workspaceVolume:$workspaceVolume,
+                codeVolume:$codeVolume, opencodeVolume:$opencodeVolume,
+                port:$port, folder:$folder,
+                repoFullName:$repoFullName, repoUrl:$repoUrl, repoBranch:$repoBranch,
+                createdAt:$now, updatedAt:$now, lastOpenedAt:$now
+              })
+              RETURN w
+            `, {
+              id: input.id,
+              name: input.name,
+              nameKey: input.name.toLowerCase(),
+              description: input.description,
+              containerName: input.containerName,
+              workspaceVolume: input.workspaceVolume,
+              codeVolume: input.codeVolume,
+              opencodeVolume: input.opencodeVolume,
+              port: input.port,
+              folder: input.folder,
+              repoFullName: input.repoFullName,
+              repoUrl: input.repoUrl,
+              repoBranch: input.repoBranch,
+              now,
+            }));
+            return codespaceFrom(result.records[0]!.get('w'));
+          } finally { await current.close(); }
+        });
+      },
+
+      update(id: string, patch: CodespacePatch) {
+        return run(async () => {
+          const previous = await readCodespace(id);
+          const name = patch.name ?? previous.name;
+          const nameKey = name.toLowerCase();
+          const description = patch.description ?? previous.description;
+          const port = patch.port ?? previous.port;
+          const folder = patch.folder ?? previous.folder;
+          const lastOpenedAt = patch.lastOpenedAt ?? previous.lastOpenedAt;
+          const current = session();
+          try {
+            const result = await current.executeWrite(async (tx) => {
+              const collision = await tx.run(
+                'MATCH (w:IdeWorkspace {nameKey:$nameKey}) WHERE w.id <> $id AND w.deletedAt IS NULL RETURN w LIMIT 1',
+                { nameKey, id },
+              );
+              if (collision.records.length) throw new HttpError(400, 'A codespace with that name already exists.');
+              return tx.run(`
+                MATCH (w:IdeWorkspace {id:$id})
+                SET w.name=$name, w.nameKey=$nameKey, w.description=$description,
+                    w.port=$port, w.folder=$folder, w.lastOpenedAt=$lastOpenedAt,
+                    w.updatedAt=$now
+                RETURN w
+              `, { id, name, nameKey, description, port, folder, lastOpenedAt, now: new Date().toISOString() });
+            });
+            return codespaceFrom(result.records[0]!.get('w'));
+          } finally { await current.close(); }
+        });
+      },
+
+      remove(id: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (w:IdeWorkspace {id:$id}) WHERE w.deletedAt IS NULL
+              SET w.deletedAt=$now, w.updatedAt=$now, w.nameKey=$nameKey
+              RETURN w
+            `, { id, now, nameKey: `deleted:${id}` }));
+            if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    ping() {
       return run(async () => {
         const current = session();
         try {
-          const now = new Date().toISOString();
-          await current.executeWrite(tx => tx.run(`
-            MERGE (w:IdeWorkspace {volume:$volume})
-            ON CREATE SET w.id=$id, w.createdAt=$now
-            SET w.name=$name, w.containerPath=$containerPath, w.updatedAt=$now
-          `, { id: randomUUID(), name: input.name, volume: input.volume, containerPath: input.containerPath, now }));
+          const result = await current.executeRead(transaction => transaction.run('RETURN 1 AS ok'));
+          return result.records.length > 0;
         } finally { await current.close(); }
       });
+    },
+
+    monitor(database?: string) {
+      return run(async () => {
+        const control = session();
+        let databases: GraphMonitorDatabase[];
+        try { databases = await readGraphDatabases(control); }
+        finally { await control.close(); }
+        const selected = database ?? config.database;
+        const entry = databases.find(candidate => candidate.name === selected);
+        if (!entry) throw new HttpError(400, 'Database not found.');
+        const target = session(selected);
+        try {
+          return { selectedDatabase: selected, databases, snapshot: await readGraphMonitor(target, entry) };
+        } catch (error) {
+          console.error('Graph monitoring failed for database:', selected, (error as Error)?.message ?? String(error));
+          return { selectedDatabase: selected, databases, error: `Could not read database "${selected}".` };
+        } finally { await target.close(); }
+      });
+    },
+
+    vault: {
+      config() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (c:VaultConfig {id:$id}) RETURN c LIMIT 1',
+              { id: 'default' },
+            ));
+            return result.records.length ? vaultConfigFrom(result.records[0]!.get('c')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      saveConfig(config) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (c:VaultConfig {
+                id:$id, salt:$salt, verifier:$verifier, kdf:$kdf,
+                createdAt:$createdAt, updatedAt:$updatedAt
+              })
+            `, { id: 'default', ...config }));
+          } finally { await current.close(); }
+        });
+      },
+
+      entries() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (e:VaultEntry) RETURN e ORDER BY e.createdAt, e.id',
+            ));
+            return result.records.map(record => vaultEntryFrom(record.get('e')));
+          } finally { await current.close(); }
+        });
+      },
+
+      entry(id) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (e:VaultEntry {id:$id}) RETURN e LIMIT 1',
+              { id },
+            ));
+            return result.records.length ? vaultEntryFrom(result.records[0]!.get('e')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createEntry(entry) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (e:VaultEntry {
+                id:$id, secret:$secret,
+                createdAt:$createdAt, updatedAt:$updatedAt
+              })
+            `, entry));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateEntry(id, update) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (e:VaultEntry {id:$id})
+              SET e.secret=$secret, e.updatedAt=$updatedAt
+              RETURN e
+            `, { id, ...update }));
+            return result.records.length ? vaultEntryFrom(result.records[0]!.get('e')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteEntry(id) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (e:VaultEntry {id:$id}) WITH e DETACH DELETE e RETURN count(*) AS deleted',
+              { id },
+            ));
+            return Number(result.records[0]?.get('deleted') ?? 0) > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      replaceSecrets(entries, config) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(async tx => {
+              await tx.run(`
+                MATCH (c:VaultConfig {id:$id})
+                SET c.salt=$salt, c.verifier=$verifier, c.kdf=$kdf, c.updatedAt=$updatedAt
+              `, { id: 'default', ...config });
+              if (entries.length) {
+                await tx.run(`
+                  UNWIND $entries AS row
+                  MATCH (e:VaultEntry {id: row.id})
+                  SET e.secret=row.secret, e.updatedAt=row.updatedAt
+                `, { entries });
+              }
+            });
+          } finally { await current.close(); }
+        });
+      },
     },
 
     close() {

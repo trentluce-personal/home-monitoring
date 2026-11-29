@@ -75,6 +75,8 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   const duplicate = await request('/api/tags', 'POST', { name: `NEO4J-TAG-${suffix}`, color: 'red' });
   assert.equal(duplicate.status, 400);
 
+  const firstTodo = { id: randomUUID(), text: '  First step  ', done: false };
+  const secondTodo = { id: randomUUID(), text: 'Second step', done: true };
   const task = await request('/api/tasks', 'POST', {
     projectId: project.data.project.id,
     title: '  Neo4j task  ',
@@ -84,6 +86,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     dueTime: '09:30',
     status: 'in_progress',
     tagIds: [tag.data.tag.id],
+    todos: [firstTodo, secondTodo],
   });
   assert.equal(task.status, 201);
   assert.equal(task.data.task.title, 'Neo4j task');
@@ -93,6 +96,10 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   assert.equal(task.data.task.dueTime, '09:30');
   assert.equal(task.data.task.status, 'in_progress');
   assert.deepEqual(task.data.task.tagIds, [tag.data.tag.id]);
+  assert.deepEqual(task.data.task.todos, [
+    { id: firstTodo.id, text: 'First step', done: false },
+    { id: secondTodo.id, text: 'Second step', done: true },
+  ]);
 
   const listed = await request('/api/tasks');
   assert.equal(listed.status, 200);
@@ -102,6 +109,22 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   assert.equal(cleared.status, 200);
   assert.equal(cleared.data.task.status, 'done');
   assert.deepEqual(cleared.data.task.tagIds, []);
+  assert.deepEqual(cleared.data.task.todos, task.data.task.todos);
+
+  const toggled = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', {
+    todos: [{ ...firstTodo, text: 'First step', done: true }, secondTodo],
+  });
+  assert.equal(toggled.status, 200);
+  assert.deepEqual(toggled.data.task.todos.map((todo: { done: boolean }) => todo.done), [true, true]);
+
+  const clearedTodos = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', { todos: [] });
+  assert.equal(clearedTodos.status, 200);
+  assert.deepEqual(clearedTodos.data.task.todos, []);
+
+  const cascadeTodo = { id: randomUUID(), text: 'Cascade with the task', done: false };
+  const withCascadeTodo = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', { todos: [cascadeTodo] });
+  assert.equal(withCascadeTodo.status, 200);
+  assert.deepEqual(withCascadeTodo.data.task.todos, [cascadeTodo]);
 
   const second = await request('/api/projects', 'POST', { name: `Neo4j project two ${suffix}` });
   assert.equal(second.status, 201);
@@ -116,6 +139,17 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   const remaining = await request('/api/tasks');
   assert.equal(remaining.data.tasks.some((candidate: { id: string }) => candidate.id === task.data.task.id), false);
 
+  const fourth = await request('/api/projects', 'POST', { name: `Neo4j project four ${suffix}` });
+  assert.equal(fourth.status, 201);
+  projects.push(fourth.data.project.id);
+  const reusedTodo = await request('/api/tasks', 'POST', {
+    projectId: fourth.data.project.id,
+    title: 'Reused todo',
+    todos: [{ id: cascadeTodo.id, text: 'Fresh after cascade', done: false }],
+  });
+  assert.equal(reusedTodo.status, 201);
+  assert.deepEqual(reusedTodo.data.task.todos, [{ id: cascadeTodo.id, text: 'Fresh after cascade', done: false }]);
+
   assert.equal((await request(`/api/tags/${tag.data.tag.id}`, 'DELETE')).status, 204);
   assert.equal((await request(`/api/tags/${tag.data.tag.id}`, 'DELETE')).status, 404);
 
@@ -126,4 +160,85 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   projects.push(third.data.project.id);
   const missingTag = await request('/api/tasks', 'POST', { projectId: third.data.project.id, title: 'Missing tag', tagIds: [randomUUID()] });
   assert.equal(missingTag.status, 400);
+
+  const status = await request('/api/status');
+  assert.equal(status.status, 200);
+  assert.deepEqual(status.data, { ok: true, store: 'neo4j', graph: 'connected' });
+
+  const monitorDatabase = process.env.NEO4J_TEST_DATABASE ?? 'neo4j';
+  const monitor = await request('/api/graph/monitor');
+  assert.equal(monitor.status, 200);
+  assert.equal(monitor.data.available, true);
+  assert.equal(monitor.data.connected, true);
+  assert.equal(monitor.data.selectedDatabase, monitorDatabase);
+  assert.ok(Array.isArray(monitor.data.databases));
+  assert.ok(monitor.data.databases.some((database: { name: string }) => database.name === monitorDatabase));
+  assert.ok(monitor.data.databases.every((database: { type: string }) => database.type === 'standard'));
+  assert.equal(monitor.data.databases.some((database: { name: string }) => database.name === 'system'), false);
+  const snapshot = monitor.data.snapshot;
+  assert.equal(snapshot.database.name, monitorDatabase);
+  assert.equal(snapshot.database.status, 'online');
+  assert.equal(typeof snapshot.latencyMs, 'number');
+  assert.ok(snapshot.graph.nodes >= 1);
+  assert.ok(snapshot.graph.relationships >= 1);
+  assert.ok(snapshot.graph.labels.some((label: { name: string }) => label.name === 'BacklogTask'));
+  assert.ok(snapshot.graph.relationshipTypes.some((type: { name: string }) => type.name === 'IN_PROJECT'));
+  assert.ok(snapshot.indexes.total >= 1);
+  assert.ok(snapshot.constraints.total >= 1);
+  assert.ok(snapshot.transactions === null || typeof snapshot.transactions === 'number');
+  assert.equal(typeof snapshot.checkedAt, 'string');
+
+  const systemDatabase = await request('/api/graph/monitor?database=system');
+  assert.equal(systemDatabase.status, 400);
+  assert.equal(systemDatabase.data.error, 'Database not found.');
+
+  const missingDatabase = await request('/api/graph/monitor?database=does-not-exist');
+  assert.equal(missingDatabase.status, 400);
+  assert.equal(missingDatabase.data.error, 'Database not found.');
+
+  const vaultStatus = await request('/api/vault/status');
+  assert.equal(vaultStatus.status, 200);
+  assert.equal(vaultStatus.data.available, true);
+  assert.equal(vaultStatus.data.configured, false);
+
+  const master = `vault master ${suffix}`;
+  const setup = await request('/api/vault/setup', 'POST', { password: master });
+  assert.equal(setup.status, 201);
+  assert.equal(setup.data.unlocked, true);
+
+  const entry = await request('/api/vault/entries', 'POST', {
+    title: 'Neo4j vault entry',
+    username: 'owner',
+    password: 'not stored in plaintext',
+    url: 'https://example.test',
+    notes: 'roundtrip',
+  });
+  assert.equal(entry.status, 201);
+  assert.equal(entry.data.entry.username, 'owner');
+  assert.equal(entry.data.entry.password, 'not stored in plaintext');
+  const entryId = entry.data.entry.id;
+
+  const vaultListed = await request('/api/vault/entries');
+  assert.equal(vaultListed.status, 200);
+  assert.deepEqual(vaultListed.data.entries, [entry.data.entry]);
+
+  assert.equal((await request('/api/vault/lock', 'POST')).data.unlocked, false);
+  assert.equal((await request('/api/vault/entries')).status, 423);
+  assert.equal((await request('/api/vault/unlock', 'POST', { password: 'wrong password' })).status, 401);
+  assert.equal((await request('/api/vault/unlock', 'POST', { password: master })).data.unlocked, true);
+
+  const updated = await request(`/api/vault/entries/${entryId}`, 'PATCH', { title: 'Renamed vault entry' });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.entry.title, 'Renamed vault entry');
+  assert.equal(updated.data.entry.password, 'not stored in plaintext');
+
+  const newMaster = `new vault master ${suffix}`;
+  assert.equal((await request('/api/vault/password', 'POST', { currentPassword: master, newPassword: newMaster })).status, 200);
+  assert.equal((await request('/api/vault/lock', 'POST')).data.unlocked, false);
+  assert.equal((await request('/api/vault/unlock', 'POST', { password: master })).status, 401);
+  assert.equal((await request('/api/vault/unlock', 'POST', { password: newMaster })).status, 200);
+  assert.equal((await request('/api/vault/entries')).data.entries[0].password, 'not stored in plaintext');
+
+  assert.equal((await request(`/api/vault/entries/${entryId}`, 'DELETE')).status, 204);
+  assert.equal((await request('/api/vault/entries')).data.entries.length, 0);
 });

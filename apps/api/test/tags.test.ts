@@ -110,6 +110,50 @@ test('task tag assignments roundtrip, preserve on partial updates and cascade wi
   assert.deepEqual((await f.request('/api/tags')).data.tags.map((item: { name: string }) => item.name), ['Home']);
 });
 
+test('a v3 database gains task to-dos without changing existing rows', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'backlog-todos-migration-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'test.sqlite');
+  {
+    using legacy = new DatabaseSync(path);
+    legacy.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL);
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT 'medium',
+        dueDate TEXT, status TEXT NOT NULL DEFAULT 'backlog', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL,
+        dueTime TEXT
+      );
+      CREATE INDEX tasks_projectId ON tasks(projectId);
+      CREATE TABLE tags (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT 'slate', createdAt TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX tags_name_unique ON tags(name COLLATE NOCASE);
+      CREATE TABLE task_tags (
+        taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        tagId TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (taskId, tagId)
+      );
+      CREATE INDEX task_tags_tagId ON task_tags(tagId);
+      INSERT INTO projects VALUES ('p1', 'Project', 'created');
+      INSERT INTO tasks VALUES ('t1', 'p1', 'Task', 'Details', 'high', '2028-02-29', 'in_progress', 'created', 'updated', NULL);
+      INSERT INTO tags VALUES ('tag1', 'Work', 'blue', 'created');
+      INSERT INTO task_tags VALUES ('t1', 'tag1');
+      PRAGMA user_version = 3;
+    `);
+  }
+  const store = openStore(path);
+  try {
+    assert.equal(store.backendSchema().userVersion, 4);
+    assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
+      dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated',
+      tagIds: ['tag1'], todos: [] }]);
+    const todo = { id: randomUUID(), text: 'First', done: false };
+    assert.deepEqual(store.updateTask('t1', { todos: [todo] }).todos, [todo]);
+    assert.deepEqual(store.updateTask('t1', { todos: [] }).todos, []);
+  } finally { store.close(); }
+});
+
 test('tags and assignments survive restart', async (t) => {
   const f = await fixture(t);
   const project = (await f.request('/api/projects', 'POST', { name: 'Persistent' })).data.project;
@@ -142,10 +186,10 @@ test('a v2 database upgrades to tags without changing existing rows', async (t) 
   }
   const store = openStore(path);
   try {
-    assert.equal(store.backendSchema().userVersion, 3);
+    assert.equal(store.backendSchema().userVersion, 4);
     assert.deepEqual(store.projects().map(row => ({ ...row })), [{ id: 'p1', name: 'Project', createdAt: 'created' }]);
     assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
-      dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated', tagIds: [] }]);
+      dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated', tagIds: [], todos: [] }]);
     const tag = store.createTag({ name: 'Migrated', color: 'teal' });
     assert.deepEqual(store.updateTask('t1', { tagIds: [tag.id] }).tagIds, [tag.id]);
   } finally { store.close(); }

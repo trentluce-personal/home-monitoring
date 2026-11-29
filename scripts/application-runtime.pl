@@ -76,7 +76,7 @@ sub run {
 sub acquire_lock {
     my ($root) = @_;
     # Stable private per-user namespace; never unlink flock files on release.
-    my $directory = '/tmp/backlog-tracker-lifecycle-' . $<;
+    my $directory = '/tmp/home-monitoring-lifecycle-' . $<;
     mkdir $directory, 0700 unless -e $directory;
     my @dir = lstat $directory;
     @dir && S_ISDIR($dir[2]) && $dir[4] == $< && ($dir[2] & 077) == 0

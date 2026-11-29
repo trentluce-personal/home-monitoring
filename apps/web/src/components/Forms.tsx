@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { X } from 'lucide-react';
 import { api } from '../api';
-import { priorities, statuses, type Project, type Status, type Tag, type TagColor, type Task, type TaskInput } from '../types';
+import { priorities, statuses, type Project, type Status, type Tag, type TagColor, type Task, type TaskInput, type TodoItem } from '../types';
 import { Dialog } from './Dialog';
+import { Icon } from './Icon';
 import { TagColorPicker } from './TagColorPicker';
 
 function message(error: unknown) { return error instanceof Error ? error.message : 'Something went wrong. Please try again.'; }
@@ -63,7 +65,7 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
     projectId: task?.projectId ?? initialProjectId,
     title: task?.title ?? '', description: task?.description ?? '',
     priority: task?.priority ?? 'medium', dueDate: task?.dueDate ?? null, status: task?.status ?? initialStatus,
-    dueTime: task?.dueTime ?? null, tagIds: task?.tagIds ?? [],
+    dueTime: task?.dueTime ?? null, tagIds: task?.tagIds ?? [], todos: task?.todos ?? [],
   }).current;
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -75,6 +77,8 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
   const [newTagColor, setNewTagColor] = useState<TagColor>('slate');
   const [creatingTag, setCreatingTag] = useState(false);
   const [tagError, setTagError] = useState('');
+  const [newTodo, setNewTodo] = useState('');
+  const [todoError, setTodoError] = useState('');
   const pending = useRef(false);
   const submitRef = useRef<HTMLButtonElement>(null);
   const dueTimeRef = useRef<HTMLInputElement>(null);
@@ -86,6 +90,26 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
       ...current,
       tagIds: current.tagIds.includes(tagId) ? current.tagIds.filter(id => id !== tagId) : [...current.tagIds, tagId],
     }));
+  }
+  function addTodo() {
+    const text = newTodo.trim();
+    if (!text) return;
+    if (draft.todos.length >= 100) {
+      setTodoError('You can add up to 100 to-dos.');
+      return;
+    }
+    setDraft(current => ({ ...current, todos: [...current.todos, { id: crypto.randomUUID(), text, done: false }] }));
+    setNewTodo('');
+    setTodoError('');
+  }
+  function updateTodo(index: number, patch: Partial<TodoItem>) {
+    setDraft(current => ({
+      ...current,
+      todos: current.todos.map((todo, todoIndex) => todoIndex === index ? { ...todo, ...patch } : todo),
+    }));
+  }
+  function removeTodo(index: number) {
+    setDraft(current => ({ ...current, todos: current.todos.filter((_, todoIndex) => todoIndex !== index) }));
   }
   async function createTag() {
     const name = newTagName.trim();
@@ -123,7 +147,8 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
     pending.current = true; setBusy(true); setError('');
     try {
       const { dueTime, ...fields } = draft;
-      const input = { ...fields, title: fields.title.trim(), ...(dueTime !== initial.dueTime ? { dueTime } : {}) };
+      const todos = fields.todos.map(todo => ({ ...todo, text: todo.text.trim() })).filter(todo => todo.text);
+      const input = { ...fields, todos, title: fields.title.trim(), ...(dueTime !== initial.dueTime ? { dueTime } : {}) };
       onSave((await api.saveTask(input, task?.id)).task);
     }
     catch (error) { setError(message(error)); }
@@ -135,6 +160,23 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
         <div><label htmlFor="task-title">Task title</label><input id="task-title" name="title" data-dialog-initial-focus required maxLength={200} aria-invalid={fieldError ? true : undefined} aria-describedby={fieldError ? 'task-title-error' : undefined} value={draft.title} onChange={event => { field('title', event.target.value); setFieldError(''); }} placeholder="What would you like to do?" /></div>
         <div><label htmlFor="task-project">Project</label><select id="task-project" name="projectId" required value={draft.projectId} onChange={event => field('projectId', event.target.value)}>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></div>
         <div><label htmlFor="task-description">Description <span className="label-hint">optional</span></label><textarea id="task-description" name="description" maxLength={5000} rows={4} value={draft.description} onChange={event => field('description', event.target.value)} placeholder="Notes, context, or a useful starting point…" /></div>
+        <div className="todo-field">
+          <span className="todo-field-label">To-dos <span className="label-hint">optional</span></span>
+          {draft.todos.length > 0 && <ul className="todo-editor-list">
+            {draft.todos.map((todo, index) => <li key={todo.id} className="todo-editor-item">
+              <input className="todo-checkbox" type="checkbox" checked={todo.done} aria-label={`Mark ${todo.text || `to-do ${index + 1}`} done`} onChange={event => updateTodo(index, { done: event.target.checked })} />
+              <label className="sr-only" htmlFor={`todo-text-${todo.id}`}>To-do {index + 1}</label>
+              <input id={`todo-text-${todo.id}`} className="todo-text" maxLength={500} value={todo.text} onChange={event => updateTodo(index, { text: event.target.value })} />
+              <button className="icon-button todo-remove" type="button" aria-label={`Remove to-do ${index + 1}`} title="Remove to-do" onClick={() => removeTodo(index)}><Icon icon={X} /></button>
+            </li>)}
+          </ul>}
+          <div className="todo-add">
+            <label className="sr-only" htmlFor="new-todo">New to-do</label>
+            <input id="new-todo" maxLength={500} placeholder="Add a to-do" value={newTodo} onChange={event => { setNewTodo(event.target.value); setTodoError(''); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addTodo(); } }} />
+            <button className="button secondary todo-add-button" type="button" disabled={!newTodo.trim()} onClick={addTodo}>Add</button>
+          </div>
+          {todoError && <p className="form-error" role="alert">{todoError}</p>}
+        </div>
         <div className="tag-field">
           <span className="tag-field-label">Tags <span className="label-hint">optional</span></span>
           <div className="tag-options" role="group" aria-label="Tags">

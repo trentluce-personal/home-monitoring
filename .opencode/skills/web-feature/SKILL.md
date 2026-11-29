@@ -1,6 +1,6 @@
 ---
 name: web-feature
-description: Use when implementing or coordinating a backlog-tracker web feature spanning React UI, the Node/SQLite API, projects, tasks, or persisted data models. Defines a minimal acceptance-to-verification workflow for this monorepo.
+description: Use when implementing or coordinating a home-monitoring web feature spanning React UI, the Node/SQLite API, projects, tasks, or persisted data models. Defines a minimal acceptance-to-verification workflow for this monorepo.
 ---
 
 # Web feature workflow

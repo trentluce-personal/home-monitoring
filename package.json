@@ -1,5 +1,5 @@
 {
-  "name": "backlog-tracker",
+  "name": "home-monitoring",
   "version": "0.1.0",
   "private": true,
   "workspaces": ["apps/api", "apps/web"],
@@ -12,6 +12,12 @@
     "test:api": "npm run test --workspace apps/api",
     "test:neo4j": "node scripts/test-neo4j.mjs",
     "test:startup": "node scripts/check-startup.mjs",
+    "offline": "node scripts/offline-dev.mjs",
+    "offline:seed": "node scripts/offline-dev.mjs --seed",
+    "offline:down": "docker compose -f compose.offline.yaml down",
+    "offline:reset": "docker compose -f compose.offline.yaml down -v",
+    "offline:logs": "docker compose -f compose.offline.yaml logs --follow --tail 100",
+    "ide:build": "docker build -f ide/Dockerfile -t forge-ide-ide:latest .",
     "browser": "playwright-cli"
   },
   "devDependencies": {

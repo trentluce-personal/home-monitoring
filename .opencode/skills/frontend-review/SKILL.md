@@ -102,7 +102,7 @@ or DOM snapshot alone count as visual verification.
   browser-local preference after reload when relevant. The Forge defaults to dark
   independently of OS preference.
 - Motion also defaults to full independently of OS reduced-motion. App reduced
-  motion comes from **Motion on — reduce motion** and the saved `backlog-motion`
+  motion comes from **Motion on — reduce motion** and the saved `home-monitoring-motion`
   preference; test that control in your temporary profile. Use
   `set-reduced-motion reduce` to verify the documented OS-setting independence
   and relevant browser behavior, not as a replacement for the app control.

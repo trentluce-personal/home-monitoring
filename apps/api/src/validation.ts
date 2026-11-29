@@ -14,6 +14,11 @@ export interface TagInput {
   name: string;
   color: TagColor;
 }
+export interface TodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
 export interface TaskInput {
   projectId: string;
   title: string;
@@ -23,6 +28,7 @@ export interface TaskInput {
   dueTime: string | null;
   status: Status;
   tagIds: string[];
+  todos?: TodoItem[];
 }
 
 export function id(value: unknown): string {
@@ -32,7 +38,7 @@ export function id(value: unknown): string {
   return value.toLowerCase();
 }
 
-function text(value: unknown, field: string, max: number, allowBlank = false): string {
+export function text(value: unknown, field: string, max: number, allowBlank = false): string {
   if (typeof value !== 'string' || value.length > max || (!allowBlank && !value.trim())) {
     throw new HttpError(400, `${field} must be ${allowBlank ? 'a string' : 'nonblank text'} of at most ${max} characters.`);
   }
@@ -91,8 +97,21 @@ function tagIds(value: unknown): string[] {
   return [...new Set(value.map(id))];
 }
 
+function todoItems(value: unknown): TodoItem[] {
+  if (!Array.isArray(value) || value.length > 100) throw new HttpError(400, 'To-dos must be a list of at most 100 items.');
+  const seen = new Set<string>();
+  return value.map(item => {
+    const body = object(item, ['id', 'text', 'done']);
+    const todoId = id(body.id);
+    if (seen.has(todoId)) throw new HttpError(400, 'To-do IDs must be unique.');
+    seen.add(todoId);
+    if (typeof body.done !== 'boolean') throw new HttpError(400, 'To-do done must be a boolean.');
+    return { id: todoId, text: text(body.text, 'To-do', 500), done: body.done };
+  });
+}
+
 export function taskInput(value: unknown, partial = false): Partial<TaskInput> {
-  const body = object(value, ['projectId', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'status', 'tagIds']);
+  const body = object(value, ['projectId', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'status', 'tagIds', 'todos']);
   if (partial && Object.keys(body).length === 0) throw new HttpError(400, 'Provide at least one task field.');
   const result: Partial<TaskInput> = {};
   if (!partial || 'projectId' in body) result.projectId = id(body.projectId);
@@ -103,6 +122,7 @@ export function taskInput(value: unknown, partial = false): Partial<TaskInput> {
   if ('dueDate' in body) result.dueDate = dueDate(body.dueDate);
   if ('dueTime' in body) result.dueTime = dueTime(body.dueTime);
   if ('tagIds' in body) result.tagIds = tagIds(body.tagIds);
+  if ('todos' in body) result.todos = todoItems(body.todos);
   return result;
 }
 

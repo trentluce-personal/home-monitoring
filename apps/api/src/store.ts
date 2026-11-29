@@ -2,14 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { HttpError, resolveDueTime, type TagInput, type TaskInput } from './validation.ts';
+import { HttpError, resolveDueTime, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import { checkModelDatabaseFiles, checkSqliteModelStartup, importModelDocuments, openExistingDatabase, openModelDocuments, refuseFileModeAfterCutover, sqliteModelNotReady, type ModelDocuments } from './model-sqlite.ts';
 import { bootstrapSqlite } from './sqlite-bootstrap.ts';
 import { checkSqliteStartup } from './sqlite-startup-check.ts';
 
 export interface Project { id: string; name: string; createdAt: string }
 export interface Tag extends TagInput { id: string; createdAt: string }
-export interface Task extends TaskInput { id: string; createdAt: string; updatedAt: string }
+export interface Task extends TaskInput { id: string; createdAt: string; updatedAt: string; todos: TodoItem[] }
 
 export interface SqliteSchema {
   userVersion: number;
@@ -22,16 +22,11 @@ export interface SqliteSchema {
   }[];
 }
 
-export interface BackendSchemaResponse {
-  sqlite: SqliteSchema;
-  jsonStorage: { name: string; schemaVersion: number; fields: string[]; collections: { name: string; fields: string[] }[] }[];
-}
-
 function migrateBacklog(db: DatabaseSync) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = db.prepare('PRAGMA user_version').get()?.user_version;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error('Unsupported database schema version.');
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('Unsupported database schema version.');
     if (version === 0) db.exec(`
       CREATE TABLE projects (
         id TEXT PRIMARY KEY,
@@ -75,6 +70,19 @@ function migrateBacklog(db: DatabaseSync) {
       CREATE INDEX task_tags_tagId ON task_tags(tagId);
       PRAGMA user_version = 3;
     `);
+    if (version < 4) db.exec(`
+      CREATE TABLE task_todos (
+        id TEXT PRIMARY KEY,
+        taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        text TEXT NOT NULL CHECK (length(trim(text)) BETWEEN 1 AND 500),
+        done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+        position INTEGER NOT NULL CHECK (position >= 0),
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      );
+      CREATE INDEX task_todos_taskId ON task_todos(taskId, position);
+      PRAGMA user_version = 4;
+    `);
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
@@ -92,7 +100,7 @@ export function openStore(path: string, sqliteModels = false) {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     // The backlog schema is independent of the model marker and is upgraded
     // whenever it is behind the current version.
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== 3) migrateBacklog(db);
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 4) migrateBacklog(db);
   } catch (error) {
     db.close();
     throw error;
@@ -111,10 +119,14 @@ export function openStore(path: string, sqliteModels = false) {
   function taskTags(id: string): string[] {
     return db.prepare('SELECT tagId FROM task_tags WHERE taskId = ? ORDER BY tagId').all(id).map(row => String(row.tagId));
   }
+  function taskTodos(id: string): TodoItem[] {
+    return db.prepare('SELECT id, text, done FROM task_todos WHERE taskId = ? ORDER BY position, id').all(id)
+      .map(row => ({ id: String(row.id), text: String(row.text), done: Boolean(row.done) }));
+  }
   function task(id: string): Task {
     const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
     if (!row) throw new HttpError(404, 'Task not found.');
-    return { ...(row as unknown as Task), tagIds: taskTags(id) };
+    return { ...(row as unknown as Task), tagIds: taskTags(id), todos: taskTodos(id) };
   }
   function requireProject(id: string) {
     if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(id)) throw new HttpError(400, 'Project does not exist.');
@@ -133,6 +145,22 @@ export function openStore(path: string, sqliteModels = false) {
     db.prepare('DELETE FROM task_tags WHERE taskId = ?').run(taskId);
     const insert = db.prepare('INSERT INTO task_tags (taskId, tagId) VALUES (?, ?)');
     for (const tagId of ids) insert.run(taskId, tagId);
+  }
+  function replaceTaskTodos(taskId: string, todos: TodoItem[]) {
+    const now = new Date().toISOString();
+    const existing = new Map(db.prepare('SELECT id, createdAt FROM task_todos WHERE taskId = ?').all(taskId)
+      .map(row => [String(row.id), String(row.createdAt)]));
+    const owner = db.prepare('SELECT taskId FROM task_todos WHERE id = ?');
+    const seen = new Set<string>();
+    for (const todo of todos) {
+      if (seen.has(todo.id)) throw new HttpError(400, 'To-do IDs must be unique.');
+      seen.add(todo.id);
+      const row = owner.get(todo.id);
+      if (row && String(row.taskId) !== taskId) throw new HttpError(400, 'To-do ID is already in use.');
+    }
+    db.prepare('DELETE FROM task_todos WHERE taskId = ?').run(taskId);
+    const insert = db.prepare('INSERT INTO task_todos (id, taskId, text, done, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    todos.forEach((todo, position) => insert.run(todo.id, taskId, todo.text, todo.done ? 1 : 0, position, existing.get(todo.id) ?? now, now));
   }
   function transaction<T>(work: () => T): T {
     db.exec('BEGIN IMMEDIATE');
@@ -189,7 +217,19 @@ export function openStore(path: string, sqliteModels = false) {
         const taskId = String(link.taskId);
         byTask.set(taskId, [...(byTask.get(taskId) ?? []), String(link.tagId)]);
       }
-      return rows.map(row => ({ ...(row as unknown as Task), tagIds: byTask.get(String(row.id)) ?? [] })) as Task[];
+      const todoRows = db.prepare('SELECT taskId, id, text, done FROM task_todos ORDER BY taskId, position, id').all();
+      const todosByTask = new Map<string, TodoItem[]>();
+      for (const row of todoRows) {
+        const taskId = String(row.taskId);
+        todosByTask.set(taskId, [...(todosByTask.get(taskId) ?? []), {
+          id: String(row.id), text: String(row.text), done: Boolean(row.done),
+        }]);
+      }
+      return rows.map(row => ({
+        ...(row as unknown as Task),
+        tagIds: byTask.get(String(row.id)) ?? [],
+        todos: todosByTask.get(String(row.id)) ?? [],
+      })) as Task[];
     },
     createProject(name: string) {
       const id = randomUUID();
@@ -225,7 +265,7 @@ export function openStore(path: string, sqliteModels = false) {
       if (!db.prepare('DELETE FROM tags WHERE id = ?').run(id).changes) throw new HttpError(404, 'Tag not found.');
     },
     createTask(input: Partial<TaskInput>) {
-      const data = { description: '', priority: 'medium', dueDate: null, status: 'backlog', tagIds: [], ...input } as TaskInput;
+      const data = { description: '', priority: 'medium', dueDate: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
       requireProject(data.projectId);
       const tagIds = requireTags(data.tagIds ?? []);
       const dueTime = resolveDueTime(data.dueDate, input.dueTime);
@@ -235,6 +275,7 @@ export function openStore(path: string, sqliteModels = false) {
         db.prepare(`INSERT INTO tasks (id, projectId, title, description, priority, dueDate, dueTime, status, createdAt, updatedAt)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, now);
         replaceTaskTags(id, tagIds);
+        replaceTaskTodos(id, data.todos ?? []);
       });
       return task(id);
     },
@@ -248,6 +289,7 @@ export function openStore(path: string, sqliteModels = false) {
         db.prepare(`UPDATE tasks SET projectId = ?, title = ?, description = ?, priority = ?, dueDate = ?, dueTime = ?, status = ?, updatedAt = ? WHERE id = ?`)
           .run(data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, new Date().toISOString(), id);
         if (input.tagIds !== undefined) replaceTaskTags(id, tagIds);
+        if (input.todos !== undefined) replaceTaskTodos(id, input.todos);
       });
       return task(id);
     },
@@ -261,7 +303,7 @@ function openEnabledDatabase(path: string) {
   if (path === ':memory:' || !path) throw new Error('SQLite model storage requires a regular SQLite file.');
   bootstrapSqlite(path, db => {
     migrateBacklog(db);
-    importModelDocuments(db, 'files', { named: [], erds: [] });
+    importModelDocuments(db, 'files', { named: [] });
   });
   const problem = checkModelDatabaseFiles(path);
   if (problem) throw new Error(problem);

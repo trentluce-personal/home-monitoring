@@ -36,7 +36,6 @@ test('SQLite first start serves an empty backlog and all models without opening 
     assert.deepEqual(await get('tasks'), { tasks: [] });
     assert.deepEqual(await get('models'), { models: [] });
     assert.equal((await get('model')).model.revision, 0);
-    assert.deepEqual(await get('erd-models'), { models: [] });
   } finally {
     const closed = once(app, 'close');
     app.close();
@@ -71,7 +70,7 @@ async function leaveCommittedWal(t: TestContext, cutover: boolean) {
     import { importModelDocuments } from ${JSON.stringify(importer)};
     const db = new DatabaseSync(process.argv[1]);
     db.exec('PRAGMA wal_autocheckpoint = 0');
-    if (${cutover}) importModelDocuments(db, 'files', { named: [], erds: [] });
+    if (${cutover}) importModelDocuments(db, 'files', { named: [] });
     db.exec("INSERT INTO projects VALUES ('wal-id', 'Committed in WAL', 'fixture')");
     process.send('committed');
     process.once('message', () => process.exit(37));`, paths.dbPath],
@@ -218,7 +217,7 @@ test('competing first starts never replace the published v2 DB and use private W
   uri.search = '?immutable=1';
   {
     using db = new DatabaseSync(uri, { readOnly: true });
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 4);
     assert.equal(db.prepare('SELECT version FROM named_graph_cutover').get()?.version, 2);
     assert.deepEqual(db.prepare('SELECT name FROM projects ORDER BY name').all().map(row => row.name),
       children.map((_, i) => `Starter ${i}`));

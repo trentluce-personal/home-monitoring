@@ -1,0 +1,566 @@
+.codespaces-workspace-shell {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.codespaces-workspace-shell[hidden] {
+  display: none;
+}
+
+.codespaces-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--background);
+  color: var(--text);
+}
+
+.codespaces-workspace:fullscreen .codespaces-list {
+  display: none;
+}
+
+.codespaces-workspace:fullscreen {
+  background: var(--background);
+}
+
+.codespaces-workspace:fullscreen .codespaces-main-head {
+  display: none;
+}
+
+.codespaces-workspace:fullscreen .codespaces-body,
+.codespaces-workspace:fullscreen .codespaces-main,
+.codespaces-workspace:fullscreen .codespaces-frame-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.codespaces-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.codespaces-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.codespaces-title .ui-icon {
+  color: var(--accent);
+}
+
+.codespaces-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-github.connected {
+  color: var(--success, #2f9e63);
+}
+
+.codespaces-github .ui-icon {
+  flex-shrink: 0;
+}
+
+.codespaces-toolbar-spacer {
+  flex: 1;
+}
+
+.codespaces-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.codespaces-zoom select {
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.codespaces-toolbar .button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 11px;
+}
+
+.codespaces-inline-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 6px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.codespaces-inline-error .ui-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.codespaces-inline-error .text-button {
+  margin-left: auto;
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+.codespaces-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.codespaces-list {
+  display: flex;
+  flex-direction: column;
+  width: 350px;
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+  background: var(--sidebar);
+}
+
+.codespaces-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.codespaces-list-head .icon-button {
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.codespaces-list-head > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-list-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 10px;
+}
+
+.codespaces-list.collapsed {
+  width: 48px;
+}
+
+.codespaces-list.collapsed .codespaces-list-head {
+  justify-content: center;
+  padding: 0;
+}
+
+.codespaces-list.collapsed .codespaces-list-head > span,
+.codespaces-list.collapsed .codespaces-list-body {
+  display: none;
+}
+
+.codespaces-empty-note {
+  padding: 14px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.codespaces-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.codespaces-card.selected {
+  background: var(--selected);
+}
+
+.codespaces-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.codespaces-card-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-card-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-card-repo .ui-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.codespaces-status {
+  align-self: flex-start;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--badge);
+  color: var(--muted);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.codespaces-status.running { color: var(--success, #2f9e63); }
+.codespaces-status.stopped { color: var(--muted); }
+.codespaces-status.missing { color: var(--danger); }
+
+.codespaces-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  justify-content: flex-end;
+}
+
+.codespaces-card-actions .icon-button {
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.codespaces-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.codespaces-main-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.codespaces-main-name {
+  max-width: 40%;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-main-repo {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-main-head .codespaces-status {
+  margin-left: 0;
+  flex-shrink: 0;
+}
+
+.codespaces-main-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.codespaces-main-actions .icon-button {
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.codespaces-frame-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.codespaces-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  background: var(--surface);
+  transform-origin: top left;
+}
+
+.codespaces-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  padding: 32px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.codespaces-state > .ui-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--accent);
+}
+
+.codespaces-state .button .ui-icon,
+.codespaces-toolbar .button .ui-icon {
+  color: currentColor;
+}
+
+.codespaces-state.loading > .ui-icon,
+.ui-icon.spin {
+  animation: codespaces-spin 1s linear infinite;
+}
+
+.codespaces-state h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.codespaces-state p {
+  max-width: 46ch;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.codespaces-state .button {
+  min-height: 34px;
+  font-size: 11px;
+}
+
+.codespaces-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.codespaces-form label {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.codespaces-form input,
+.codespaces-form select,
+.codespaces-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.codespaces-form textarea {
+  resize: vertical;
+  min-height: 56px;
+}
+
+.codespaces-repo-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
+  background: var(--control);
+}
+
+.codespaces-repo-search .ui-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.codespaces-repo-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+}
+
+.codespaces-repo-search .icon-button {
+  min-width: 28px;
+  min-height: 28px;
+  margin-right: -6px;
+}
+
+.codespaces-combobox {
+  position: relative;
+}
+
+.codespaces-repo-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 32px var(--dialog-shadow);
+}
+
+.codespaces-repo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+}
+
+.codespaces-repo-option:hover,
+.codespaces-repo-option.active,
+.codespaces-repo-option[aria-selected="true"] {
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.codespaces-repo-option span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codespaces-repo-private {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: .5px;
+  text-transform: uppercase;
+}
+
+.codespaces-repo-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.codespaces-loading-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.codespaces-loading-note .ui-icon {
+  animation: codespaces-spin 1s linear infinite;
+}
+
+@keyframes codespaces-spin {
+  to { transform: rotate(360deg); }
+}
+
+.codespaces-warning {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--danger);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 1000px) {
+  .codespaces-list { width: 300px; }
+}
+
+@media (max-width: 760px) {
+  .codespaces-body { flex-direction: column; }
+  .codespaces-list { width: 100%; max-height: 38dvh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .codespaces-main { min-height: 50dvh; }
+  .codespaces-toolbar { flex-wrap: wrap; gap: 8px; }
+}

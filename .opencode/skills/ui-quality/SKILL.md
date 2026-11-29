@@ -94,7 +94,7 @@ simply to follow these instructions.
   independence when emulating OS reduced motion, and separately exercise the saved
   app override through **Motion on — reduce motion** / **Enable animations** in
   your temporary browser profile.
-  Media emulation alone does not set `backlog-motion`.
+  Media emulation alone does not set `home-monitoring-motion`.
 - Actions remain immediate; effects clean up, rapid activation remains usable,
   and animation does not change accessible names or cause layout jumps. Reduced
   app motion switches themes directly and suppresses ornamental ripples.

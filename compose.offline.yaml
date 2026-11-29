@@ -1,0 +1,27 @@
+name: forge-offline
+
+services:
+  neo4j:
+    image: neo4j:5.26.33
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${OFFLINE_NEO4J_PASSWORD:-forge-offline-dev}
+    ports:
+      - "127.0.0.1:${OFFLINE_NEO4J_PORT:-17687}:7687"
+      - "127.0.0.1:${OFFLINE_NEO4J_HTTP_PORT:-17474}:7474"
+    volumes:
+      - neo4j-data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          export NEO4J_PASSWORD="$${NEO4J_AUTH#*/}";
+          cypher-shell -a bolt://127.0.0.1:7687 -u neo4j -d neo4j
+          --format plain 'RETURN 1;' > /dev/null 2>&1
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 10
+
+volumes:
+  neo4j-data:

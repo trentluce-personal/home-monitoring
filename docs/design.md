@@ -1,6 +1,6 @@
 # The Forge design guide
 
-This is the canonical UI reference for backlog-tracker. It records the established
+This is the canonical UI reference for home-monitoring. It records the established
 direction in the current React/CSS implementation and README; it is not a redesign.
 Preserve existing user work and verify uncertain current behavior in source and,
 when relevant, an approved running reference before changing it.
@@ -11,7 +11,7 @@ Primary sources are [README.md](../README.md), [AGENTS.md](../AGENTS.md),
 ## Visual direction
 
 **The Forge** is a quiet, local personal workspace for projects and next steps, with
-graph and ERD modeling workspaces alongside the Backlog. Its identity combines
+graph modeling workspace alongside the Backlog. Its identity combines
 steel-gray structure with warm forge-orange accents from the anvil/gear logo. The
 result is compact and workmanlike rather than glossy: crisp borders, restrained
 shadows, small dense type, generous dark/light neutral fields, and orange reserved
@@ -24,10 +24,13 @@ The two broad workspace types deliberately differ:
   states and concise feedback soften the utilitarian structure. Tags use small
   pill chips that reuse the existing dot/status/error tokens; the tag filter and
   task-form picker follow the surrounding toolbar and form patterns.
-- **Data Modeling and ERD** are denser, viewport-bound tools: compact headers and
+- **Data Modeling** is a denser, viewport-bound tool: compact headers and
   toolstrips, a pan/zoom canvas, and side sheets/panels for stored models and details.
-  They reuse the same palette and controls without forcing the Backlog's card grid
+  It reuses the same palette and controls without forcing the Backlog's card grid
   or page scrolling onto a canvas.
+- **Graph monitoring** is a read-only, viewport-bound dashboard: a compact toolbar,
+  summary cards, status pills, and count breakdown bars. It reuses the same palette
+  and controls without adding a charting library or a separate visual language.
 
 Do not replace this with a different brand, typography system, color scheme,
 component library, or arbitrary spacing scale. Extend the nearest existing pattern.
@@ -41,7 +44,7 @@ component library, or arbitrary spacing scale. Extend the nearest existing patte
 | Shared forms/dialogs | Native `dialog` with `.dialog`, `.dialog-heading`, labeled fields, `.dialog-actions`, `.form-error`, destructive confirmation | [Dialog.tsx](../apps/web/src/components/Dialog.tsx), [Forms.tsx](../apps/web/src/components/Forms.tsx) |
 | Buttons/icons/feedback | `.button`, `.primary`, `.secondary`, `.text-button`, `.icon-button`, `.danger`, `.danger-text`, `.announcement`, `.error-banner` | [styles.css](../apps/web/src/styles.css), [Icon.tsx](../apps/web/src/components/Icon.tsx) |
 | Data Modeling | `.modeling`, `.modeling-stage`, graph canvas and grid, node/edge focus styles, model browser, details sheet, schema panels | [DataModeling.tsx](../apps/web/src/components/DataModeling.tsx), [DataModeling.css](../apps/web/src/components/DataModeling.css), [Models.css](../apps/web/src/components/Models.css) |
-| ERD | `.erd-designer`, toolbar/toolstrip, table canvas, viewport controls, docked panels and inline editors | [erd.css](../apps/web/src/components/erd/erd.css), [ErDesigner.tsx](../apps/web/src/components/erd/ErDesigner.tsx) |
+| Graph monitoring | `.graph-monitor`, `.graph-monitor-toolbar`, `.graph-monitor-status`, `.graph-monitor-card`, `.graph-monitor-bar`, `.graph-monitor-state` | [GraphMonitor.tsx](../apps/web/src/components/GraphMonitor.tsx), [GraphMonitor.css](../apps/web/src/components/GraphMonitor.css) |
 
 Before a nontrivial UI change, inspect the nearest relevant screen or an approved
 reference artifact. Reuse its control composition, status feedback, spacing, and
@@ -173,11 +176,10 @@ Existing breakpoints are behavioral references, not a request to rewrite them:
 - **At 600 px and below:** the shell becomes a vertical flow with static navigation,
   project items condense, full-width header actions and single-card task lists apply,
   dialogs reduce padding, and form grids/actions wrap as already defined.
-- **Modeling/ERD have their own constraints.** Modeling sheets become native modal
-  top-layer panels at 800 px and its header/tools adapt at 600 px. ERD stacks its
-  stage and dock at 700 px and limits the dock's height. Preserve `100dvh`, internal
-  overflow, focused-control reachability, and canvas minima rather than making these
-  workspaces inherit Backlog page scrolling.
+- **Modeling has its own constraints.** Modeling sheets become native modal
+  top-layer panels at 800 px and its header/tools adapt at 600 px. Preserve
+  `100dvh`, internal overflow, focused-control reachability, and canvas minima
+  rather than making this workspace inherit Backlog page scrolling.
 
 Choose verification widths around the CSS actually changed. Desktop/mobile checks
 commonly use 1280×900 and 390×844; add an intermediate size when a 600/700/800/850/
@@ -189,8 +191,8 @@ when the change creates that risk.
 Theme and motion are application preferences, not OS-mirroring switches:
 
 - Missing or invalid storage defaults to **dark** and **full motion**, independently
-  of OS dark-mode or reduced-motion settings. Keys are `backlog-theme` (`dark` or
-  `light`) and `backlog-motion` (`full` or `reduce`). Storage failure still leaves
+  of OS dark-mode or reduced-motion settings. Keys are `home-monitoring-theme` (`dark` or
+  `light`) and `home-monitoring-motion` (`full` or `reduce`). Storage failure still leaves
   controls working for the current page.
 - The inline bootstrap applies both preferences before styles/React load. Theme
   changes update `data-theme`, native `color-scheme`, and the browser theme color.
@@ -211,7 +213,7 @@ Theme and motion are application preferences, not OS-mirroring switches:
 - A new pointer/keyboard action or resize skips the reveal. Unsupported animated
   custom properties, masks, or animation APIs fall back to an immediate palette
   switch. Effects must not submit forms, block controls, duplicate accessible content,
-  or leave an overlay behind. Clear the `backlog-motion` key to restore the default.
+  or leave an overlay behind. Clear the `home-monitoring-motion` key to restore the default.
 
 ## UI copy and content
 

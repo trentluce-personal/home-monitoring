@@ -11,8 +11,8 @@
         let theme = 'dark';
         let motion = 'full';
         try {
-          const savedTheme = localStorage.getItem('backlog-theme');
-          const savedMotion = localStorage.getItem('backlog-motion');
+          const savedTheme = localStorage.getItem('home-monitoring-theme');
+          const savedMotion = localStorage.getItem('home-monitoring-motion');
           if (savedTheme === 'light' || savedTheme === 'dark') theme = savedTheme;
           if (savedMotion === 'full' || savedMotion === 'reduce') motion = savedMotion;
         } catch { /* Session preferences still work without storage. */ }

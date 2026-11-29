@@ -76,7 +76,7 @@ test('empty database, project CRUD, defaults, task editing and individual deleti
   const task = result.data.task;
   assert.deepEqual(task, {
     id: task.id, projectId: project.id, title: 'Start tracker', description: '', priority: 'medium',
-    dueDate: null, dueTime: null, status: 'backlog', tagIds: [], createdAt: task.createdAt, updatedAt: task.createdAt,
+    dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], createdAt: task.createdAt, updatedAt: task.createdAt,
   });
   const second = (await f.request('/api/projects', 'POST', { name: 'Work' })).data.project;
   const changed = await f.request(`/api/tasks/${task.id}`, 'PATCH', {
@@ -119,6 +119,76 @@ test('restart persists all task fields; project deletion cascades only associate
   assert.deepEqual((await f.request('/api/tasks')).data.tasks, tasks.filter((task) => task.projectId === second.id));
   assert.equal((await f.request(`/api/projects/${first.id}`, 'DELETE')).status, 404);
   assert.equal((await f.request('/api/projects', 'POST', { name: 'Transaction still works' })).status, 201);
+});
+
+test('task to-do lists roundtrip, reorder, toggle and validate', async (t) => {
+  const f = await fixture(t);
+  const project = (await f.request('/api/projects', 'POST', { name: 'Errands' })).data.project;
+  const first = { id: randomUUID(), text: '  Buy milk  ', done: false };
+  const second = { id: randomUUID(), text: 'Walk the dog', done: true };
+  const created = await f.request('/api/tasks', 'POST', { projectId: project.id, title: 'Weekend', todos: [first, second] });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.data.task.todos, [
+    { id: first.id, text: 'Buy milk', done: false },
+    { id: second.id, text: 'Walk the dog', done: true },
+  ]);
+  assert.deepEqual((await f.request('/api/tasks')).data.tasks[0].todos, created.data.task.todos);
+
+  const toggled = await f.request(`/api/tasks/${created.data.task.id}`, 'PATCH', { todos: [{ ...first, text: 'Buy milk', done: true }, second] });
+  assert.equal(toggled.status, 200);
+  assert.deepEqual(toggled.data.task.todos.map((todo: { done: boolean }) => todo.done), [true, true]);
+
+  const third = { id: randomUUID(), text: 'Third', done: false };
+  const reordered = await f.request(`/api/tasks/${created.data.task.id}`, 'PATCH', { todos: [third, { ...first, text: 'Buy milk', done: false }] });
+  assert.equal(reordered.status, 200);
+  assert.deepEqual(reordered.data.task.todos.map((todo: { id: string }) => todo.id), [third.id, first.id]);
+
+  const retitled = await f.request(`/api/tasks/${created.data.task.id}`, 'PATCH', { title: 'Renamed' });
+  assert.deepEqual(retitled.data.task.todos, reordered.data.task.todos);
+
+  await f.restart();
+  assert.deepEqual((await f.request('/api/tasks')).data.tasks[0].todos, reordered.data.task.todos);
+
+  const other = await f.request('/api/tasks', 'POST', {
+    projectId: project.id, title: 'Other task', todos: [{ id: third.id, text: 'Shared id', done: false }],
+  });
+  assert.equal(other.status, 400);
+
+  const cleared = await f.request(`/api/tasks/${created.data.task.id}`, 'PATCH', { todos: [] });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(cleared.data.task.todos, []);
+
+  for (const body of [
+    { todos: [first, first] },
+    { todos: [{ id: randomUUID(), text: '   ', done: false }] },
+    { todos: [{ id: randomUUID(), text: 'Valid', done: 'yes' }] },
+    { todos: [{ id: randomUUID(), text: 'Valid', done: false, extra: true }] },
+    { todos: 'not-a-list' },
+    { todos: Array.from({ length: 101 }, () => ({ id: randomUUID(), text: 'Item', done: false })) },
+  ]) {
+    assert.equal((await f.request(`/api/tasks/${created.data.task.id}`, 'PATCH', body)).status, 400);
+  }
+
+  assert.equal((await f.request(`/api/tasks/${created.data.task.id}`, 'DELETE')).status, 204);
+  const reused = await f.request('/api/tasks', 'POST', {
+    projectId: project.id, title: 'Reused id', todos: [{ id: first.id, text: 'Fresh start', done: false }],
+  });
+  assert.equal(reused.status, 201);
+  assert.deepEqual(reused.data.task.todos, [{ id: first.id, text: 'Fresh start', done: false }]);
+});
+
+test('status reports the SQLite store without a graph connection', async (t) => {
+  const f = await fixture(t);
+  const response = await f.request('/api/status');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { ok: true, store: 'sqlite', graph: 'not-applicable' });
+});
+
+test('graph monitoring reports unavailable without the Neo4j store', async (t) => {
+  const f = await fixture(t);
+  const response = await f.request('/api/graph/monitor');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, { available: false, connected: false });
 });
 
 test('invalid project input and invalid IDs return errors without changing stored data', async (t) => {

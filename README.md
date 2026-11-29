@@ -4,8 +4,8 @@ A local-only personal projects and tasks app. Create projects, add and edit task
 track **Backlog**, **In Progress**, and **Done**, and search/filter your backlog.
 Tasks have descriptions, low/medium/high priority, optional due dates and times, and
 color-coded tags you can create, assign, and filter by. Backlog data lives in a
-local Neo4j database; data-model graphs and PostgreSQL ERDs stay in local SQLite
-and model JSON files. There are no accounts or cloud services.
+local Neo4j database; data-model graphs stay in local SQLite and model JSON files.
+There are no accounts or cloud services.
 
 ## Requirements
 
@@ -59,9 +59,12 @@ resolved volume mapping.
 | `mise run docker:up` | `docker compose up --build -d --wait` |
 | `mise run docker:down` | `docker compose down` |
 | `mise run docker:logs` | `docker compose logs --follow --tail 100` |
-| `mise run ide:up` | `docker compose -f compose.ide.yaml up --build -d --wait` |
-| `mise run ide:down` | `docker compose -f compose.ide.yaml down` |
-| `mise run ide:logs` | `docker compose -f compose.ide.yaml logs --follow --tail 100` |
+| `mise run ide:build` | `docker build -f ide/Dockerfile -t forge-ide-ide:latest .` |
+| `mise run offline` | `npm run offline` |
+| `mise run offline:seed` | `npm run offline:seed` |
+| `mise run offline:down` | `npm run offline:down` |
+| `mise run offline:reset` | `npm run offline:reset` |
+| `mise run offline:logs` | `npm run offline:logs` |
 
 ## Setup and development (npm alternative)
 
@@ -93,14 +96,14 @@ color preference. The visible **Light / Dark** button switches palettes and name
 the next action for screen readers. Both palettes pair steel-gray neutrals with
 forge-orange accents inspired by the logo, while retaining the board layout.
 
-Theme choices are saved in this browser under `backlog-theme` (`dark` or `light`).
+Theme choices are saved in this browser under `home-monitoring-theme` (`dark` or `light`).
 Missing/invalid values use dark; the page applies the preference before React
 loads, including native controls and the browser's theme color. If browser storage
 is unavailable, appearance controls still work for the current page.
 
 Motion defaults to **on**, independently of your operating system's reduced-motion
 setting or changes to it. **Motion on** (accessible name: **Motion on — reduce motion**) / **Enable animations**
-sets an explicit browser preference in `backlog-motion` (`full` or `reduce`). Saved
+sets an explicit browser preference in `home-monitoring-motion` (`full` or `reduce`). Saved
 choices are retained; missing/invalid values or unavailable storage default to full
 motion. Clear that key to restore the default. Full motion includes contact-point/keyboard
 button ripples, including on the theme switch. Supported browsers reveal the new
@@ -122,10 +125,10 @@ ordinary controls.
 ## Backlog storage in Neo4j
 
 Projects, tasks, and tags live in Neo4j when `BACKLOG_STORE=neo4j` or when
-`NEO4J_URI` is set. Data-model graphs, PostgreSQL ERDs, and backend schema
-metadata stay in SQLite and model JSON. The API applies the backlog uniqueness
-constraints and indexes with `IF NOT EXISTS` before it starts listening, and
-startup fails if Neo4j is selected but unreachable.
+`NEO4J_URI` is set. Data-model graphs stay in SQLite and model JSON. The API
+applies the backlog uniqueness constraints and indexes with `IF NOT EXISTS`
+before it starts listening, and startup fails if Neo4j is selected but
+unreachable.
 
 Server-side configuration only:
 
@@ -158,58 +161,115 @@ Back up the backlog with Neo4j dumps. The SQLite volume still holds model data
 in Compose SQLite mode, but it no longer holds backlog rows when Neo4j is
 selected.
 
-## VS Code workspace
+## Offline development
 
-The **VS Code** workspace embeds a real code-server instance running in Docker.
-The IDE image includes OpenCode and the OpenCode VS Code extension, so the
-integrated terminal and extension use the same OpenCode installation.
-
-Start the IDE separately from the Forge:
+Use the offline stack when you are away from the home network or want seeded
+demo data without touching production:
 
 ```sh
-docker compose -f compose.ide.yaml up --build -d --wait
+mise run offline
 ```
 
-Open the Forge and select **VS Code**. The IDE is iframed from `IDE_URL`
-(default `http://127.0.0.1:8080`) and opens `/workspace`.
+This starts a local `neo4j:5.26.33` container on `bolt://127.0.0.1:17687`
+(browser `http://127.0.0.1:17474`), seeds demo projects, tags, and tasks, and
+starts the app with `BACKLOG_STORE=neo4j` pointed at that container. It
+overrides the `NEO4J_*` values in `.env`; production credentials are not used.
+Docker must be running; the first run may pull the Neo4j image.
 
-The workspace is a **fresh Docker volume**, `forge-ide_workspace-data` by default,
-mounted at `/workspace`. It starts empty and has no access to host files. Clone a
-repository in the IDE terminal or copy files into the volume once:
+Demo nodes are marked `seed: 'offline-demo'` and replaced on each seed; other
+data in the offline volume is preserved. The local default password is
+`forge-offline-dev` (local-only; override with `OFFLINE_NEO4J_PASSWORD`).
+
+| Task | Purpose |
+| --- | --- |
+| `mise run offline` | Start local Neo4j, seed demo data, start the app |
+| `mise run offline:seed` | Start local Neo4j and seed data, no app |
+| `mise run offline:down` | Stop local Neo4j, preserve the volume |
+| `mise run offline:reset` | Stop local Neo4j and delete its volume |
+| `mise run offline:logs` | Follow local Neo4j logs |
+
+The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
+home tunnel or the nonprod instance. Codespaces use the same local Docker daemon
+and offline Neo4j; build the image with `mise run ide:build` before creating one.
+
+## Codespaces
+
+The **Codespaces** workspace manages isolated VS Code environments. Each
+codespace is a separate code-server container with its own workspace,
+code-server, and OpenCode volumes. The image includes OpenCode and the
+`sst-dev.opencode` extension.
+
+Build the image once:
 
 ```sh
-git clone <repository> /workspace/<name>
+mise run ide:build
 ```
 
-When the workspace opens, the Forge upserts an `IdeWorkspace` node in Neo4j with
-the volume name and container path. Only that reference is stored, never the
-workspace contents.
+Open **Codespaces** in the Forge. Connect GitHub by setting `GITHUB_TOKEN` in
+the Forge server environment (or `.env`). The new-codespace dialog lists
+repositories the token can access; select a repo and branch, or create an empty
+workspace. The Forge clones the repo into the new volume and opens it.
+
+Each codespace supports:
+
+- Open, start, and stop
+- Rename and description edits
+- Delete, which removes the container and its workspace, code-server, and
+  OpenCode volumes
+- Repository and branch metadata
+
+The codespace list collapses from its own header to give VS Code the full width. The
+full-screen button expands the workspace to the viewport; press Esc or the button
+to exit. New codespaces start with the dark high contrast theme, a visible
+File/Edit/View/Terminal menu bar, the default terminal font, and 100% zoom. Use
+the **Zoom** control in the toolbar to change the workbench scale. Terminal GPU
+acceleration is disabled so the web terminal uses the DOM renderer and honors the
+font size instead of falling back to a tiny canvas font.
+
+The Forge API manages containers with the host Docker CLI. It assigns a random
+loopback port per codespace and embeds `http://127.0.0.1:<port>/` in the
+workspace. Containers and volumes are named `forge-cs-<id>-*` and labeled
+`forge.codespace=<id>`. Metadata is stored in Neo4j as `(:IdeWorkspace)` with
+the volume names, port, repo, and timestamps; only the reference is stored, not
+the workspace contents.
 
 | Variable | Meaning |
 | --- | --- |
-| `IDE_URL` | URL the browser loads in the iframe; defaults to `http://127.0.0.1:8080` |
-| `IDE_INTERNAL_URL` | API-side health-check URL; defaults to `IDE_URL` |
-| `IDE_PORT` | Host port published by `compose.ide.yaml`; defaults to `8080` |
-| `IDE_VOLUME` | Docker volume name stored in Neo4j; defaults to `forge-ide_workspace-data` |
-| `IDE_WORKSPACE_NAME` | Display name stored in Neo4j; defaults to `Forge IDE` |
+| `GITHUB_TOKEN` | Server-side GitHub token used to list and clone repositories |
+| `IDE_IMAGE` | Codespace image; defaults to `forge-ide-ide:latest` |
 
-The IDE container uses `--auth none` and binds only to `127.0.0.1`, because it is
-embedded in the loopback-only Forge. It has a terminal, so treat it as a shell
-inside the workspace volume. OpenCode authentication and sessions persist in the
-`forge-ide_opencode-data` volume; run `opencode auth login` in the IDE terminal
-on first use. Code-server settings and extensions persist in
-`forge-ide_ide-data`.
+Codespaces require the native Forge API (host Docker CLI) and the Neo4j store.
+They do not work when the Forge API runs inside the app container without Docker
+access. The containers bind only to `127.0.0.1` and use `--auth none` because
+they are embedded in the loopback-only Forge. Treat a codespace terminal as a
+shell in that workspace. OpenCode authentication and sessions persist in each
+codespace's OpenCode volume; run `opencode auth login` in the IDE terminal on
+first use.
 
-The Docker image does not expose the IDE beyond loopback. If you access the Forge
-from another machine, use a tunnel and set `IDE_URL` to a reachable URL. To
-authenticate OpenCode from a shell:
+To build the image manually:
 
 ```sh
-docker compose -f compose.ide.yaml exec -u coder ide opencode auth login
+docker build -f ide/Dockerfile -t forge-ide-ide:latest .
 ```
 
-`docker compose -f compose.ide.yaml down -v` deletes the workspace volume and
-everything cloned into it.
+The old single-IDE `compose.ide.yaml` and `forge-ide_*` volumes are no longer
+used by the Codespaces workspace; remove them with Docker if you no longer need
+them.
+
+## Graph monitoring
+
+**Graph → Monitoring** shows a read-only snapshot of the configured Neo4j
+database: connection status, version and edition, database role and status, node
+and relationship counts, label and relationship-type breakdowns, index and
+constraint totals, active transactions, ping latency, and uptime/store size when
+JMX reports them. Use the toolbar's **Database** selector to monitor any standard
+database returned by `SHOW DATABASES`; the configured database is selected by
+default and the choice is remembered. It refreshes every 30 seconds by default; choose 15,
+30, or 60 seconds, or turn auto-refresh off.
+
+Monitoring requires the Neo4j backlog store. SQLite mode shows an unavailable
+state. The tab uses read-only queries and does not expose node properties, query
+text, or credentials.
 
 ## Build and run locally
 
@@ -371,10 +431,12 @@ the named data volume.** Rebuilding/recreating reuses it. Compose mounts
 new volume inherits the image directory's writable ownership for the `node` user.
 Compose prefixes the volume name with its project name (normally
 `backlog-tracker_backlog-data`). Changing the project name selects different data.
+The checkout pins `COMPOSE_PROJECT_NAME=backlog-tracker` in `.env` so the renamed
+`home-monitoring` directory keeps using the existing volume.
 Existing native `data/backlog.sqlite` is neither mounted nor migrated automatically.
 
-Both Compose files store data-model graphs and ERDs in that SQLite volume and
-the backlog in Neo4j. There is no runtime model directory bind. A fresh volume
+Both Compose files store data-model graphs in that SQLite volume and the backlog
+in Neo4j. There is no runtime model directory bind. A fresh volume
 initializes on first start; an older database requires the
 [offline cutover](#sqlite-storage-and-offline-all-model-import).
 The VS Code tasks resolve the production volume for dev. For direct dev commands,
@@ -598,18 +660,18 @@ Optional environment variables for the API:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BACKLOG_DB_PATH` | `<repo>/data/backlog.sqlite` | SQLite file for model storage and schema metadata; relative paths resolve from the API process working directory |
-| `BACKLOG_MODEL_PATH` | `<repo>/data/models/model.json` | Singleton file and location anchor for named graph and ERD files in native file mode; unused in SQLite mode. Relative paths resolve from the standalone API working directory. |
+| `BACKLOG_MODEL_PATH` | `<repo>/data/models/model.json` | Singleton file and location anchor for named graph files in native file mode; unused in SQLite mode. Relative paths resolve from the standalone API working directory. |
 | `BACKLOG_NAMED_MODEL_STORAGE` | `file` (native), `sqlite` (Compose) | SQLite mode initializes a missing DB and requires the all-model v2 schema for an existing DB. File mode refuses cutover databases. |
 | `BACKLOG_STORE` | `neo4j` when `NEO4J_URI` is set, otherwise `sqlite` | Backlog storage backend |
 | `NEO4J_URI` | none | Bolt URI for the backlog database |
 | `NEO4J_USER` | `neo4j` | Neo4j username |
 | `NEO4J_PASSWORD` | none | Neo4j password; required for Neo4j |
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
-| `IDE_URL` | `http://127.0.0.1:8080` | URL loaded by the VS Code iframe |
-| `IDE_INTERNAL_URL` | `IDE_URL` | API-side health-check URL for the IDE; use `http://host.docker.internal:8080` when the API runs in Docker |
-| `IDE_PORT` | `8080` | Host port published by `compose.ide.yaml` |
-| `IDE_VOLUME` | `forge-ide_workspace-data` | Docker volume name stored in the Neo4j `IdeWorkspace` node |
-| `IDE_WORKSPACE_NAME` | `Forge IDE` | Display name stored in the Neo4j `IdeWorkspace` node |
+| `GITHUB_TOKEN` | none | Server-side token for listing and cloning repositories |
+| `IDE_IMAGE` | `forge-ide-ide:latest` | Codespace image used by Docker |
+| `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
+| `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
+| `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |
 | `PORT` | `3001` | Local API/production frontend port |
 | `BACKLOG_HOST` | `127.0.0.1` | Bind address: `127.0.0.1` for native use; opt-in `0.0.0.0` for the container only; request guards remain loopback-only |
 | `BACKLOG_WEB_PORT` | `5173` | Frontend port when using the root `npm run dev` command |
@@ -635,13 +697,13 @@ selected, projects, tasks, and tags are not stored in these tables; the SQLite
 database remains for model data and schema metadata.
 
 The offline v2 cutover makes the selected backlog SQLite database the source of
-truth for named graphs (`named_graph_documents`), the singleton
-(`legacy_graph_document`) and PostgreSQL ERDs (`erd_documents`). Models are stored
-as JSON `TEXT`; named graph and ERD UUIDs are separate namespaces. Project/task
-schema versioning is independent. Runtime v2 never accesses the source files.
+truth for named graphs (`named_graph_documents`) and the singleton
+(`legacy_graph_document`). Models are stored as JSON `TEXT`; named graph UUIDs are
+a separate namespace. Project/task schema versioning is independent. Runtime v2
+never accesses the source files.
 
-SQLite mode initializes only a missing database, with an empty backlog and all
-three model stores. The initialized file is published atomically on a filesystem
+SQLite mode initializes only a missing database, with an empty backlog and both
+model stores. The initialized file is published atomically on a filesystem
 that supports same-directory hard links (for example, a local Docker volume or
 NTFS). An existing zero-byte, unmarked, named-only v1, partial, or damaged database
 is refused; startup does not import JSON or repair it. The mode check runs before
@@ -692,14 +754,14 @@ set the two environment variables in the shell that launches the API.
 `--dry-run` checks destination integrity and reports eligible and failed IDs by model
 kind without changing the database, sidecars or JSON files. Use the exact
 singleton filename, even if it does not yet exist. The scan considers the
-configured singleton if present, plus exact lowercase `<uuid>.json` and
-`erd-<uuid>.json` UUIDv4 regular-file siblings. Symlinks, directories and unrelated
+configured singleton if present, plus exact lowercase `<uuid>.json` UUIDv4
+regular-file siblings. Symlinks, directories and unrelated
 siblings are ignored; a nonregular configured singleton blocks import. A missing
 singleton remains virtual at revision 0.
 
 On v1 upgrade, the importer validates the existing named rows and leaves their
-bytes untouched. It scans only the singleton and ERDs; retained named files are
-never imported. `--apply` repeats destination validation, including integrity,
+bytes untouched. It scans only the singleton; retained named files are never
+imported. `--apply` repeats destination validation, including integrity,
 inside the write transaction before committing the full batch and v2 marker
 together, replacing the old marker row. Invalid or unreadable eligible
 files and conflicting or already cut-over destinations block the import. JSON
@@ -763,47 +825,57 @@ workspaces.
 
 JSON endpoints under `/api`:
 
-- `GET /backend-schema` returns `{sqlite:{userVersion,tables},jsonStorage}` for
-  **General → Backend schema**, a read-only workspace presented as an ERD canvas.
-  SQLite tables render as positioned table nodes connected by their real foreign
-  keys (for example `tasks.projectId → projects.id`). Foreign keys between
-  different tables use straight lines between the relevant rows. Drag from anywhere
-  on a table (mouse or touch, snapped to the 20px grid), or move it with arrow keys
-  when its header is focused (Shift for a larger step). Click or tap the table name,
-  or press Enter/Space on the focused header or name, to open the details dock.
-  Table positions are transient: they reset when leaving the page and are never
-  persisted or sent to the API. FK endpoints and actions appear on hover and in
-  the dock, without persistent midpoint labels or cardinality claims.
-  Pan by dragging empty canvas space or using the arrow keys (Shift for a larger
-  step). The canvas supports clamped zoom (25%–200%), reset view (pan/zoom only),
-  a grid toggle, and focus reveal of the selected node. Selecting a table node or a
-  relationship opens a read-only details dock with full fields (declared type,
-  explicit `NOT NULL` separate from primary-key position, defaults), foreign-key
-  actions including `ON DELETE CASCADE`, indexes (origin/unique/partial/expression
-  columns), and expandable exact table/index DDL. A separate **JSON storage**
-  control opens a dock section for the JSON summaries; JSON storage is not drawn as
-  relational tables or foreign-key edges. There are no editing controls and no
-  saved-model writes. SQLite metadata comes from
-  the open application's `sqlite_schema` and `PRAGMA user_version`, `table_info`,
-  `foreign_key_list`, `index_list` and `index_info`. Tables include exact `ddl`,
-  column declared types, explicit `notNull`, `primaryKeyPosition`, `defaultSql`,
-  foreign-key actions and indexes (including automatic primary-key indexes with
-  null DDL). `notNull` reports the pragma flag independently of primary-key status:
-  SQLite's current `TEXT PRIMARY KEY` does not declare `NOT NULL`. Exact expandable
-  DDL is the canonical evidence for CHECK constraints, without SQL parsing or
-  invented UUID/date constraints. JSON storage summaries describe graph schema 3
-   and PostgreSQL ERD schema 1 structurally. In SQLite mode they identify all
-   models as SQLite documents, and live metadata includes all model tables. The
-   validators and sections below remain
-  authoritative. No rows, counts, filesystem paths or saved model contents are
-  returned, and reads perform no writes or DDL execution. The route accepts GET
-  only, ignores query parameters, and retains localhost guards and `no-store`.
 - `GET /projects`, `POST /projects` with `{name}`.
 - `PATCH /projects/:id` with `{name}`, `DELETE /projects/:id` (cascades tasks).
 - `GET /tags`, `POST /tags` with `{name,color}`.
 - `PATCH /tags/:id` with `{name?,color?}`, `DELETE /tags/:id` (removes its task assignments).
-- `GET /tasks`, `POST /tasks` with `{projectId,title,description?,priority?,dueDate?,dueTime?,status?,tagIds?}`.
+- `GET /tasks`, `POST /tasks` with `{projectId,title,description?,priority?,dueDate?,dueTime?,status?,tagIds?,todos?}`.
 - `PATCH /tasks/:id` with any of those task fields; `DELETE /tasks/:id`.
+- Tasks include an ordered `todos` list of `{id,text,done}` items. Up to 100
+  items are allowed per task, each text is at most 500 characters, and each ID
+  is a unique UUIDv4 across all tasks. Omitting `todos` from a PATCH preserves
+  the existing list; sending `[]` clears it. To-dos are stored as `BacklogTodo`
+  nodes linked by `HAS_TODO` and are deleted with their task or project.
+- `GET /vault/status` returns `{available,configured,unlocked,idleTimeoutMs}`.
+  `available` is false when the Neo4j store is not configured; the vault is
+  Neo4j-only and is not stored in SQLite.
+- `POST /vault/setup` with `{password}` creates the master password and unlocks
+  the vault (201). A configured vault returns 409. `POST /vault/unlock` with
+  `{password}` unlocks it (401 for a wrong password); `POST /vault/lock` locks it.
+  The vault also locks after 15 minutes without an unlocked request and whenever
+  the API process restarts. `POST /vault/password` with
+  `{currentPassword,newPassword}` re-encrypts every entry with a new key.
+- `GET /vault/entries` returns `{entries:[{id,title,username,password,url,notes,createdAt,updatedAt}]}`
+  while unlocked and 423 while locked. `POST /vault/entries` accepts
+  `{title,username?,password?,url?,notes?}`. `PATCH /vault/entries/:id` accepts
+  any of those fields; `DELETE /vault/entries/:id` removes one entry. All vault
+  routes retain the localhost and cross-origin mutation guards.
+- Each entry's title, username, password, URL, and notes are encrypted with
+  AES-256-GCM using a key derived from the master password with scrypt and a
+  random salt. Each entry has a random IV and binds its ciphertext to its entry
+  ID; Neo4j stores only the salt, a verifier, entry IDs, timestamps, and
+  ciphertext. The master password itself is never stored, and there is no
+  recovery if it is lost. To start over, delete the `VaultConfig` and
+  `VaultEntry` nodes in Neo4j; the existing entries are discarded. Decrypted
+  entries exist only in API memory while the vault is unlocked and in the
+  response to the requesting localhost client. Deleting an entry is an explicit
+  hard delete rather than a graph soft delete, because a removed credential is
+  meant to be gone; its UUID is never reused.
+- `GET /status` returns `{ok,store,graph}` for the sidebar connection
+  indicator. `store` is `neo4j` or `sqlite`; `graph` is `connected`,
+  `disconnected`, or `not-applicable`.
+- `GET /graph/monitor?database=<name>` returns
+  `{available,connected,selectedDatabase?,databases?,snapshot?}` for the
+  **Graph → Monitoring** tab. The optional `database` selects among the standard
+  databases returned by `SHOW DATABASES`; the configured database is the
+  default. The response includes the database list and the selected name, and an
+  unknown name returns 400. It is read-only and available only with the Neo4j
+  backlog store; SQLite mode returns `{available:false,connected:false}`. The
+  snapshot includes database name, status, role and address; Neo4j version and
+  edition; node and relationship totals; label and relationship-type counts;
+  index and constraint totals and breakdowns; active transaction count; ping
+  latency; and uptime/store size when JMX reports them. It never returns node
+  properties, query text, or credentials.
 - `GET /model` returns `{model:{schemaVersion:3,revision,nodes,relationshipTypes,relationships,constraints,indexes}}`.
 - `PUT /model` accepts `{expectedRevision,model}` with a schema-1, schema-2 or schema-3 graph
   and returns `{model}` including the new server-managed revision (HTTP 200).
@@ -1131,56 +1203,3 @@ unless restored from a backup. Remote/network hosting and HTTPS are not supporte
 ## License
 
 Licensed under the [MIT License](LICENSE).
-
-## PostgreSQL ERD models
-
-SQL ERD models are independent of graph models. The canonical input is
-`{kind:'sql',schemaVersion:1,dialect:'postgresql',tables,foreignKeys}`. Tables are
-`{id,name,x,y,columns}`; columns are
-`{id,name,dataType,nullable,primaryKey,unique}`; foreign keys are
-`{id,name,sourceTableId,sourceColumnId,targetTableId,targetColumnId}`.
-Column IDs are globally unique. Table/foreign-key IDs are unique in their category.
-Table names and column names within each table are exact-case unique. SQL
-identifiers preserve case and punctuation, contain no controls or malformed
-Unicode, and have a 63 UTF-8 byte limit. Coordinates are finite numbers in
-`[0,20000]`; limits are 100 tables, 100 columns per table and 500 foreign keys.
-
-- `GET /api/erd-models` returns `{models:[...]}`. Available summaries are exactly
-  `{id,name,available:true,revision}`; unavailable entries use
-  `{id,name,available:false,error}` with the ID as fallback name.
-- `POST /api/erd-models` accepts `{name,model}`, returning HTTP 201
-  `{id,name,model}` with nested server-managed `revision:1`.
-- `GET /api/erd-models/:uuid` returns the same envelope.
-- `PUT /api/erd-models/:uuid` accepts `{name,expectedRevision,model}` and returns
-  HTTP 200 with the incremented revision. `DELETE` accepts `{expectedRevision}`
-  and returns HTTP 204. Stale revisions return 409, missing models 404, malformed
-  requests 400, and invalid/unreadable/unwritable storage 500, using `{error}`.
-- `POST /api/erd-export` accepts `{model}` and returns
-  `{filename:'schema.sql',mediaType:'application/sql',content}`. Empty models and
-  tables without columns can be saved as drafts, but export returns an actionable
-  400 until every table has columns and at least one table exists.
-
-Types are exactly `smallint`, `integer`, `bigint`, `numeric`, `real`,
-`double precision`, `text`, `varchar`, `boolean`, `uuid`, `date`, `timestamp`,
-`timestamptz`, `jsonb` and `bytea`. This slice supports one nonnullable primary
-key column per table, individual unique columns, and single-column foreign keys
-targeting a primary key or unique column with the exact same type. Duplicate
-foreign-key endpoints are rejected; self-references between distinct columns
-and cycles are supported. Foreign-key names are unique per source table.
-Every emitted SQL identifier is double-quoted with embedded quotes escaped.
-Generated PK/UNIQUE constraint names avoid table and foreign-key names; foreign
-keys are added after all tables exist. No defaults, composite keys, imports,
-database connections or SQL execution are provided.
-
-In file mode, explicit saves write `erd-<uuid>.json` beside `BACKLOG_MODEL_PATH`, outside graph
-collection discovery. Creation uses restrictive permissions; atomic replacements
-preserve ordinary file modes. Corrupt, unsupported, symlink and nonregular entries
-cannot be overwritten or deleted through these routes. Per-path in-process
-serialization supports optimistic revisions across app instances in one process;
-file-mode deployment requires a single writer, with no external file replacement
-during mutations. In SQLite mode, ERD writes and revision checks use the same
-SQLite transaction, in their own table separate from graphs. Names are trimmed,
-nonblank text of at most 100 Unicode code points
-without controls. Create/update/export requests allow at most 2 MiB; deletion
-retains the ordinary body limit. Existing localhost, origin and JSON media-type
-protections apply. Export uses the submitted candidate without writing files.
