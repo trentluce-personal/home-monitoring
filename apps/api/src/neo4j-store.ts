@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import neo4j, { type Driver, type ManagedTransaction, type Session } from 'neo4j-driver';
 import { backlogSchemaStatements } from './backlog-schema.ts';
 import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore } from './backlog-store.ts';
+import type { GitHubAuthRecord } from './github-auth-store.ts';
+import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
 import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import type { Project, Tag, Task } from './store.ts';
@@ -17,6 +19,7 @@ export interface Neo4jConfig {
 export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
   codespaces: CodespaceStore;
+  secrets: SecretsPersistence;
 }
 
 const priorities: Priority[] = ['low', 'medium', 'high'];
@@ -136,6 +139,93 @@ function vaultEntryFrom(value: unknown): StoredVaultEntry {
   };
 }
 
+function githubAuthFrom(value: unknown): GitHubAuthRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    tokenCiphertext: String(p.tokenCiphertext),
+    login: String(p.login),
+    scopes: Array.isArray(p.scopes) ? p.scopes.map(String) : [],
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function secretEnvironmentFrom(value: unknown): SecretEnvironment {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    name: String(p.name),
+    nameKey: String(p.nameKey),
+    description: p.description == null ? '' : String(p.description),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function secretRecordFrom(value: unknown): SecretRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    environmentId: String(p.environmentId),
+    key: String(p.key),
+    keyKey: String(p.keyKey),
+    valueCiphertext: String(p.valueCiphertext),
+    description: p.description == null ? '' : String(p.description),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function agentTokenFrom(value: unknown): AgentTokenRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    name: String(p.name),
+    tokenHash: String(p.tokenHash),
+    tokenPrefix: String(p.tokenPrefix),
+    scopes: Array.isArray(p.scopes) ? p.scopes.map(String) : [],
+    environmentIds: Array.isArray(p.environmentIds) ? p.environmentIds.map(String) : [],
+    createdAt: String(p.createdAt),
+    lastUsedAt: p.lastUsedAt == null ? null : String(p.lastUsedAt),
+    expiresAt: p.expiresAt == null ? null : String(p.expiresAt),
+    revokedAt: p.revokedAt == null ? null : String(p.revokedAt),
+  };
+}
+
+function secretAuditFrom(value: unknown): SecretAuditRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    actor: String(p.actor),
+    tokenId: p.tokenId == null ? null : String(p.tokenId),
+    environmentId: p.environmentId == null ? null : String(p.environmentId),
+    action: String(p.action),
+    keyCount: Number(p.keyCount ?? 0),
+    ip: p.ip == null ? '' : String(p.ip),
+    userAgent: p.userAgent == null ? '' : String(p.userAgent),
+    createdAt: String(p.createdAt),
+  };
+}
+
+function secretEnvironmentConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('secret_environment_name_key_unique');
+}
+
+function secretKeyConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('secret_key_key_unique');
+}
+
+function agentTokenConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('agent_token_hash_unique');
+}
+
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
   const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
@@ -156,6 +246,9 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       if (tagNameConflict(error)) throw new HttpError(400, 'A tag with that name already exists.');
       if (codespaceConflict(error)) throw new HttpError(400, 'A codespace with that name already exists.');
       if (vaultConfigConflict(error)) throw new HttpError(409, 'A master password is already set.');
+      if (secretEnvironmentConflict(error)) throw new HttpError(400, 'An environment with that name already exists.');
+      if (secretKeyConflict(error)) throw new HttpError(400, 'A secret with that key already exists.');
+      if (agentTokenConflict(error)) throw new HttpError(500, 'Agent token collision. Try again.');
       return fail(error);
     }
   }
@@ -646,6 +739,331 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           return { selectedDatabase: selected, databases, error: `Could not read database "${selected}".` };
         } finally { await target.close(); }
       });
+    },
+
+    githubAuth: {
+      get() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (a:GitHubAuth {id:$id}) RETURN a LIMIT 1',
+              { id: 'default' },
+            ));
+            return result.records.length ? githubAuthFrom(result.records[0]!.get('a')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      save(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              MERGE (a:GitHubAuth {id:$id})
+              ON CREATE SET a.createdAt=$createdAt
+              SET a.tokenCiphertext=$tokenCiphertext, a.login=$login,
+                  a.scopes=$scopes, a.updatedAt=$updatedAt
+            `, record));
+          } finally { await current.close(); }
+        });
+      },
+
+      clear() {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(
+              'MATCH (a:GitHubAuth {id:$id}) DELETE a',
+              { id: 'default' },
+            ));
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    secrets: {
+      environments() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (e:SecretEnvironment) RETURN e ORDER BY e.nameKey',
+            ));
+            return result.records.map(record => secretEnvironmentFrom(record.get('e')));
+          } finally { await current.close(); }
+        });
+      },
+
+      environment(environmentId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (e:SecretEnvironment {id:$id}) RETURN e LIMIT 1',
+              { id: environmentId },
+            ));
+            return result.records.length ? secretEnvironmentFrom(result.records[0]!.get('e')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createEnvironment(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (e:SecretEnvironment {
+                id:$id, name:$name, nameKey:$nameKey, description:$description,
+                createdAt:$createdAt, updatedAt:$updatedAt
+              })
+              RETURN e
+            `, record));
+            return secretEnvironmentFrom(result.records[0]!.get('e'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateEnvironment(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (e:SecretEnvironment {id:$id})
+              SET e.name=$name, e.nameKey=$nameKey, e.description=$description,
+                  e.updatedAt=$updatedAt
+              RETURN e
+            `, record));
+            return result.records.length ? secretEnvironmentFrom(result.records[0]!.get('e')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteEnvironment(environmentId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (e:SecretEnvironment {id:$id})
+              OPTIONAL MATCH (s:Secret {environmentId:$id})
+              WITH e, collect(s) AS existing
+              FOREACH (s IN existing | DETACH DELETE s)
+              DETACH DELETE e
+              RETURN true AS deleted
+            `, { id: environmentId }));
+            return result.records.length > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      secrets(environmentId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:Secret {environmentId:$environmentId}) RETURN s ORDER BY s.keyKey',
+              { environmentId },
+            ));
+            return result.records.map(record => secretRecordFrom(record.get('s')));
+          } finally { await current.close(); }
+        });
+      },
+
+      secret(secretId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:Secret {id:$id}) RETURN s LIMIT 1',
+              { id: secretId },
+            ));
+            return result.records.length ? secretRecordFrom(result.records[0]!.get('s')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createSecret(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (s:Secret {
+                id:$id, environmentId:$environmentId, key:$key, keyKey:$keyKey,
+                valueCiphertext:$valueCiphertext, description:$description,
+                createdAt:$createdAt, updatedAt:$updatedAt
+              })
+              RETURN s
+            `, record));
+            return secretRecordFrom(result.records[0]!.get('s'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateSecret(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (s:Secret {id:$id})
+              SET s.key=$key, s.keyKey=$keyKey, s.valueCiphertext=$valueCiphertext,
+                  s.description=$description, s.updatedAt=$updatedAt
+              RETURN s
+            `, record));
+            return result.records.length ? secretRecordFrom(result.records[0]!.get('s')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteSecret(secretId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (s:Secret {id:$id}) WITH s DETACH DELETE s RETURN count(*) AS deleted',
+              { id: secretId },
+            ));
+            return Number(result.records[0]?.get('deleted') ?? 0) > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      replaceSecrets(environmentId, records) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (e:SecretEnvironment {id:$environmentId})
+              OPTIONAL MATCH (s:Secret {environmentId:$environmentId})
+              WITH collect(s) AS existing
+              FOREACH (s IN existing | DETACH DELETE s)
+              UNWIND $records AS row
+              CREATE (s:Secret {
+                id: row.id, environmentId: row.environmentId, key: row.key,
+                keyKey: row.keyKey, valueCiphertext: row.valueCiphertext,
+                description: row.description, createdAt: row.createdAt,
+                updatedAt: row.updatedAt
+              })
+              RETURN s ORDER BY s.keyKey
+            `, { environmentId, records }));
+            return result.records.map(record => secretRecordFrom(record.get('s')));
+          } finally { await current.close(); }
+        });
+      },
+
+      tokens() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (t:AgentToken) RETURN t ORDER BY t.createdAt DESC',
+            ));
+            return result.records.map(record => agentTokenFrom(record.get('t')));
+          } finally { await current.close(); }
+        });
+      },
+
+      token(tokenId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (t:AgentToken {id:$id}) RETURN t LIMIT 1',
+              { id: tokenId },
+            ));
+            return result.records.length ? agentTokenFrom(result.records[0]!.get('t')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      tokenByHash(tokenHash) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (t:AgentToken {tokenHash:$tokenHash}) RETURN t LIMIT 1',
+              { tokenHash },
+            ));
+            return result.records.length ? agentTokenFrom(result.records[0]!.get('t')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createToken(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (t:AgentToken {
+                id:$id, name:$name, tokenHash:$tokenHash, tokenPrefix:$tokenPrefix,
+                scopes:$scopes, environmentIds:$environmentIds,
+                createdAt:$createdAt, expiresAt:$expiresAt
+              })
+              RETURN t
+            `, record));
+            return agentTokenFrom(result.records[0]!.get('t'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateToken(tokenId, patch) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (t:AgentToken {id:$id})
+              SET t.lastUsedAt = coalesce($lastUsedAt, t.lastUsedAt),
+                  t.revokedAt = coalesce($revokedAt, t.revokedAt)
+              RETURN t
+            `, {
+              id: tokenId,
+              lastUsedAt: patch.lastUsedAt ?? null,
+              revokedAt: patch.revokedAt ?? null,
+            }));
+            return result.records.length ? agentTokenFrom(result.records[0]!.get('t')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteToken(tokenId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (t:AgentToken {id:$id}) WITH t DETACH DELETE t RETURN count(*) AS deleted',
+              { id: tokenId },
+            ));
+            return Number(result.records[0]?.get('deleted') ?? 0) > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      audit(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (a:SecretAudit {
+                id:$id, actor:$actor, tokenId:$tokenId, environmentId:$environmentId,
+                action:$action, keyCount:$keyCount, ip:$ip, userAgent:$userAgent,
+                createdAt:$createdAt
+              })
+            `, record));
+          } finally { await current.close(); }
+        });
+      },
+
+      audits(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (a:SecretAudit) RETURN a ORDER BY a.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => secretAuditFrom(record.get('a')));
+          } finally { await current.close(); }
+        });
+      },
     },
 
     vault: {

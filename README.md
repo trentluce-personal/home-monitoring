@@ -205,10 +205,19 @@ Build the image once:
 mise run ide:build
 ```
 
-Open **Codespaces** in the Forge. Connect GitHub by setting `GITHUB_TOKEN` in
-the Forge server environment (or `.env`). The new-codespace dialog lists
-repositories the token can access; select a repo and branch, or create an empty
-workspace. The Forge clones the repo into the new volume and opens it.
+Open **Codespaces** in the Forge and use **Connect GitHub** in the toolbar. With
+`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` set from a GitHub OAuth App, the
+button uses the OAuth authorization-code flow: it opens GitHub, returns to the
+Forge, and signs in with one click. Register the app callback URL
+`http://127.0.0.1:3001/api/github/oauth/callback` (or set
+`GITHUB_OAUTH_REDIRECT_URI`). Without the secret, the same button uses GitHub's
+device flow (set the ID and enable Device Flow); a personal access token remains
+available as a fallback. The token is stored encrypted in Neo4j; the browser
+never receives it. After sign-in, the new-codespace dialog lists repositories the
+account can access; select a repo and branch, or create an empty workspace. The
+Forge clones the repo into the new volume and opens it. `GITHUB_TOKEN` remains
+available as a server-side fallback for automation and is labeled as the server
+account in the dialog.
 
 Each codespace supports:
 
@@ -235,8 +244,25 @@ the workspace contents.
 
 | Variable | Meaning |
 | --- | --- |
-| `GITHUB_TOKEN` | Server-side GitHub token used to list and clone repositories |
+| `GITHUB_CLIENT_ID` | GitHub OAuth App client ID |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret; enables one-click sign-in |
+| `GITHUB_OAUTH_REDIRECT_URI` | OAuth callback; defaults to `http://127.0.0.1:3001/api/github/oauth/callback` |
+| `GITHUB_OAUTH_SCOPES` | Scopes requested by OAuth and device flow; defaults to `repo read:org` |
+| `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account takes precedence |
 | `IDE_IMAGE` | Codespace image; defaults to `forge-ide-ide:latest` |
+
+To enable one-click sign-in, create a GitHub OAuth App (Settings → Developer
+settings → OAuth Apps → New OAuth App), set its authorization callback URL to
+`http://127.0.0.1:3001/api/github/oauth/callback`, and set
+`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. For device flow instead, enable
+**Device Flow** and set only `GITHUB_CLIENT_ID`. Without either, use the account
+dialog's personal-access-token option.
+
+The signed-in account token is encrypted at rest in `(:GitHubAuth)`; the AES key
+lives in `data/github-auth.key` (mode `0600`) and is created on first sign-in.
+Back up the data volume together with that key, or sign in again after restoring
+the database. The account dialog shows whether GitHub is using a signed-in
+account or the server `GITHUB_TOKEN`.
 
 Codespaces require the native Forge API (host Docker CLI) and the Neo4j store.
 They do not work when the Forge API runs inside the app container without Docker
@@ -532,8 +558,9 @@ model directory and a matching older runtime. Keep that coordinated backup separ
 | `npm run build --workspace apps/api` | Backend typecheck and compile |
 | `npm run browser -- --help` | Pinned Playwright CLI for browser verification (uses installed Chrome; no bundled browser) |
 
-Tests override inherited `BACKLOG_DB_PATH` and `BACKLOG_MODEL_PATH` with isolated
-temporary paths; they never use repository data. They verify project/task
+Startup tests force `BACKLOG_STORE=sqlite` and override inherited
+`BACKLOG_DB_PATH` and `BACKLOG_MODEL_PATH` with isolated temporary paths; they
+never use repository data or a configured Neo4j instance. They verify project/task
 CRUD, persistence across server restart, cascading deletion, validation without
 partial writes, same-origin protection, and static frontend serving. Browser
 interaction checks are separate from the API test suite.
@@ -667,7 +694,14 @@ Optional environment variables for the API:
 | `NEO4J_USER` | `neo4j` | Neo4j username |
 | `NEO4J_PASSWORD` | none | Neo4j password; required for Neo4j |
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
-| `GITHUB_TOKEN` | none | Server-side token for listing and cloning repositories |
+| `SECRETS_KEY_PATH` | `/var/lib/forge/secrets.key` | Secrets encryption key; create the file with mode `0600` |
+| `PUBLIC_ORIGINS` | none | Comma-separated allowed UI/agent origins; `PUBLIC_ORIGIN` remains a single-origin fallback |
+| `AGENT_ORIGIN` | none | Agent host origin; enables agent routes on that host |
+| `GITHUB_CLIENT_ID` | none | GitHub OAuth App client ID for in-app sign-in |
+| `GITHUB_CLIENT_SECRET` | none | GitHub OAuth App client secret; enables one-click sign-in |
+| `GITHUB_OAUTH_REDIRECT_URI` | `http://127.0.0.1:3001/api/github/oauth/callback` | OAuth callback registered on the GitHub OAuth App |
+| `GITHUB_OAUTH_SCOPES` | `repo read:org` | Scopes requested during OAuth or device-flow sign-in |
+| `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories |
 | `IDE_IMAGE` | `forge-ide-ide:latest` | Codespace image used by Docker |
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |

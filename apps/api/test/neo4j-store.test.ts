@@ -241,4 +241,76 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
 
   assert.equal((await request(`/api/vault/entries/${entryId}`, 'DELETE')).status, 204);
   assert.equal((await request('/api/vault/entries')).data.entries.length, 0);
+
+  await backlogStore.githubAuth!.clear();
+  const authRecord = {
+    id: 'default',
+    tokenCiphertext: 'ciphertext-only',
+    login: `github-${suffix}`,
+    scopes: ['repo', 'read:org'],
+    createdAt: '2026-11-30T00:00:00.000Z',
+    updatedAt: '2026-11-30T00:00:00.000Z',
+  };
+  await backlogStore.githubAuth!.save(authRecord);
+  assert.deepEqual(await backlogStore.githubAuth!.get(), authRecord);
+  await backlogStore.githubAuth!.clear();
+  assert.equal(await backlogStore.githubAuth!.get(), null);
+
+  const secrets = backlogStore.secrets;
+  const now = new Date().toISOString();
+  const environment = await secrets.createEnvironment({
+    id: randomUUID(),
+    name: `Secrets ${suffix}`,
+    nameKey: `secrets ${suffix}`,
+    description: 'test environment',
+    createdAt: now,
+    updatedAt: now,
+  });
+  const secret = await secrets.createSecret({
+    id: randomUUID(),
+    environmentId: environment.id,
+    key: 'TOKEN',
+    keyKey: `${environment.id}:token`,
+    valueCiphertext: 'ciphertext-only',
+    description: '',
+    createdAt: now,
+    updatedAt: now,
+  });
+  assert.deepEqual(await secrets.environment(environment.id), environment);
+  assert.deepEqual(await secrets.secret(secret.id), secret);
+  assert.deepEqual(await secrets.secrets(environment.id), [secret]);
+
+  const token = await secrets.createToken({
+    id: randomUUID(),
+    name: 'Neo4j agent',
+    tokenHash: randomUUID().replaceAll('-', ''),
+    tokenPrefix: 'fsk_test',
+    scopes: ['read:secrets'],
+    environmentIds: [environment.id],
+    createdAt: now,
+    lastUsedAt: null,
+    expiresAt: null,
+    revokedAt: null,
+  });
+  assert.deepEqual(await secrets.tokenByHash(token.tokenHash), token);
+  const touched = await secrets.updateToken(token.id, { lastUsedAt: now });
+  assert.equal(touched?.lastUsedAt, now);
+
+  await secrets.audit({
+    id: randomUUID(),
+    actor: 'token:Neo4j agent',
+    tokenId: token.id,
+    environmentId: environment.id,
+    action: 'list',
+    keyCount: 1,
+    ip: '127.0.0.1',
+    userAgent: 'test',
+    createdAt: now,
+  });
+  assert.equal((await secrets.audits(10)).some(record => record.tokenId === token.id), true);
+
+  await secrets.deleteSecret(secret.id);
+  await secrets.deleteToken(token.id);
+  await secrets.deleteEnvironment(environment.id);
+  assert.equal(await secrets.environment(environment.id), null);
 });

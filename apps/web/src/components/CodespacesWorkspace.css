@@ -66,10 +66,24 @@
   gap: 5px;
   max-width: 280px;
   overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--muted);
+  font: inherit;
   font-size: 11px;
+  text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.codespaces-github:hover {
+  color: var(--text);
+}
+
+.codespaces-github.connected:hover {
+  color: var(--accent);
 }
 
 .codespaces-github.connected {
@@ -398,6 +412,47 @@
 .codespaces-state .button {
   min-height: 34px;
   font-size: 11px;
+}
+
+.codespaces-auth-copy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.codespaces-auth-copy a {
+  color: var(--accent);
+}
+
+.codespaces-auth-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.codespaces-auth-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.codespaces-device-code {
+  padding: 14px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--control);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  text-align: center;
+  user-select: all;
 }
 
 .codespaces-form {

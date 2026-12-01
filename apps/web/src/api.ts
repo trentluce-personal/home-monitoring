@@ -4,6 +4,7 @@ export interface AppStatus {
   ok: boolean;
   store: 'neo4j' | 'sqlite';
   graph: 'connected' | 'disconnected' | 'not-applicable';
+  publicAccess?: boolean;
 }
 
 export class ApiError extends Error {

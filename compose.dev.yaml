@@ -16,6 +16,11 @@ services:
       NEO4J_USER: ${NEO4J_USER:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env}
       NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI:-http://127.0.0.1:3001/api/github/oauth/callback}
+      GITHUB_OAUTH_SCOPES: "${GITHUB_OAUTH_SCOPES:-repo read:org}"
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       IDE_URL: ${IDE_URL:-http://127.0.0.1:8080}
       IDE_INTERNAL_URL: ${IDE_INTERNAL_URL:-http://host.docker.internal:8080}
     extra_hosts:

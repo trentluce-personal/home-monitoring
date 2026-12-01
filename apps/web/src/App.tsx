@@ -19,7 +19,7 @@ const DataModeling = lazy(() => import('./components/DataModeling').then(module 
 const GraphMonitor = lazy(() => import('./components/GraphMonitor').then(module => ({ default: module.GraphMonitor })));
 const Models = lazy(() => import('./components/Models').then(module => ({ default: module.Models })));
 const CodespacesWorkspace = lazy(() => import('./components/CodespacesWorkspace').then(module => ({ default: module.CodespacesWorkspace })));
-const VaultWorkspace = lazy(() => import('./components/VaultWorkspace').then(module => ({ default: module.VaultWorkspace })));
+const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then(module => ({ default: module.SecretsWorkspace })));
 
 type Editor = { kind: 'project'; project?: Project } | { kind: 'task'; task: Task; initialStatus?: never } | { kind: 'task'; task?: never; initialStatus: Status } | null;
 type Deletion = { kind: 'project'; project: Project } | { kind: 'task'; task: Task } | { kind: 'tag'; tag: Tag; usage: number } | null;
@@ -43,6 +43,7 @@ export function App() {
   const commandShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
   const [modelingVisited, setModelingVisited] = useState(false);
   const [codespacesVisited, setCodespacesVisited] = useState(false);
+  const [publicAccess, setPublicAccess] = useState(false);
   const [vaultVisited, setVaultVisited] = useState(false);
   const [monitorVisited, setMonitorVisited] = useState(false);
   const modelPersistence = useModelPersistence();
@@ -87,6 +88,14 @@ export function App() {
   }, []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
+    let cancelled = false;
+    api.status().then(status => { if (!cancelled) setPublicAccess(Boolean(status.publicAccess)); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    if (publicAccess && workspace === 'codespaces') setWorkspace('backlog');
+  }, [publicAccess, workspace]);
+  useEffect(() => {
     const query = window.matchMedia('(max-width: 600px)');
     const onChange = () => setIsMobile(query.matches);
     query.addEventListener('change', onChange);
@@ -115,7 +124,7 @@ export function App() {
     'data-modeling': 'Data Modeling',
     monitor: 'Monitoring',
     codespaces: 'Codespaces',
-    vault: 'Password vault',
+    vault: 'Secrets',
   };
   const selectedProject = projects.find(project => project.id === projectId);
   const filtered = Boolean(search.trim()) || status !== 'all' || priority !== 'all' || tagFilter !== 'all';
@@ -303,8 +312,8 @@ export function App() {
                 <li><button className={`nav-item ${workspace === 'monitor' ? 'active' : ''}`} aria-label="Monitoring" title="Monitoring" aria-current={workspace === 'monitor' ? 'true' : undefined} disabled={navBusy} onClick={() => { setMonitorVisited(true); navigateWorkspace('monitor'); }}><Icon icon={Activity} /><span>Monitoring</span></button></li>
               </ul>
             </li>
-            <li><button className={`nav-item ${workspace === 'codespaces' ? 'active' : ''}`} aria-label="Codespaces" title="Codespaces" aria-current={workspace === 'codespaces' ? 'true' : undefined} disabled={navBusy} onClick={() => { setCodespacesVisited(true); navigateWorkspace('codespaces'); }}><Icon icon={Boxes} /><span>Codespaces</span></button></li>
-            <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Password vault" title="Password vault" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Password vault</span></button></li>
+            {!publicAccess && <li><button className={`nav-item ${workspace === 'codespaces' ? 'active' : ''}`} aria-label="Codespaces" title="Codespaces" aria-current={workspace === 'codespaces' ? 'true' : undefined} disabled={navBusy} onClick={() => { setCodespacesVisited(true); navigateWorkspace('codespaces'); }}><Icon icon={Boxes} /><span>Codespaces</span></button></li>}
+            <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
           </ul>
         </nav>
         <ConnectionStatus />
@@ -342,14 +351,14 @@ export function App() {
           : <><TaskBoard tasks={visibleTasks} projects={projects} tags={tags} pendingIds={pendingIds} onAdd={initialStatus => openEditor({ kind: 'task', initialStatus })} onEdit={task => openEditor({ kind: 'task', task })} onMove={(task, status) => void moveTask(task, status)} onToggleTodo={(task, todoId) => void toggleTodo(task, todoId)} filtered={filtered} />{filtered && visibleTasks.length === 0 && <div className="board-nudge"><p>No tasks match these filters.</p><button className="text-button" onClick={clearFilters}>Clear filters</button></div>}</>}
         <footer className="workspace-footer">A quieter place to get things done.<span>No rush. Just your next step.</span></footer>
         </div>
-        {codespacesVisited && <div className="codespaces-workspace-shell" hidden={workspace !== 'codespaces'}>
+        {!publicAccess && codespacesVisited && <div className="codespaces-workspace-shell" hidden={workspace !== 'codespaces'}>
           <WorkspaceErrorBoundary name="Codespaces">
             <Suspense fallback={<WorkspaceLoading label="Opening Codespaces" />}><CodespacesWorkspace /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {vaultVisited && <div className="vault-workspace-shell" hidden={workspace !== 'vault'}>
-          <WorkspaceErrorBoundary name="Password vault">
-            <Suspense fallback={<WorkspaceLoading label="Opening the password vault" />}><VaultWorkspace /></Suspense>
+          <WorkspaceErrorBoundary name="Secrets">
+            <Suspense fallback={<WorkspaceLoading label="Opening secrets" />}><SecretsWorkspace /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {monitorVisited && <div className="graph-monitor-workspace-shell" hidden={workspace !== 'monitor'}>
@@ -375,7 +384,7 @@ export function App() {
     {editor?.kind === 'task' && <TaskForm task={editor.task} projects={projects} tags={tags} initialProjectId={selectedProject?.id ?? projects[0]?.id ?? ''} initialStatus={editor.initialStatus} onClose={() => setEditor(null)} onSave={savedTask} onTagSaved={savedTag} onDelete={() => editor.task && setDeletion({ kind: 'task', task: editor.task })} />}
     {tagManagerOpen && <TagManager tags={tags} onClose={() => setTagManagerOpen(false)} onSaved={savedTag} onDelete={tag => setDeletion({ kind: 'tag', tag, usage: tasks.filter(task => task.tagIds.includes(tag.id)).length })} />}
     {deletion && <DeleteConfirmation kind={deletion.kind} name={deletion.kind === 'project' ? deletion.project.name : deletion.kind === 'tag' ? deletion.tag.name : deletion.task.title} taskCount={deletion.kind === 'project' ? tasks.filter(task => task.projectId === deletion.project.id).length : deletion.kind === 'tag' ? deletion.usage : undefined} onClose={() => setDeletion(null)} onConfirm={confirmDelete} />}
-    {paletteOpen && <CommandPalette tasks={tasks} projects={projects} onClose={() => setPaletteOpen(false)} onNavigate={next => { setPaletteOpen(false); navigateWorkspace(next); }} onOpenTask={task => { setPaletteOpen(false); openEditor({ kind: 'task', task }); }} onNewTask={() => { setPaletteOpen(false); openEditor({ kind: 'task', initialStatus: 'backlog' }); }} onNewProject={() => { setPaletteOpen(false); openEditor({ kind: 'project' }); }} onManageTags={() => { setPaletteOpen(false); setTagManagerOpen(true); }} />}
+    {paletteOpen && <CommandPalette hideCodespaces={publicAccess} tasks={tasks} projects={projects} onClose={() => setPaletteOpen(false)} onNavigate={next => { setPaletteOpen(false); navigateWorkspace(next); }} onOpenTask={task => { setPaletteOpen(false); openEditor({ kind: 'task', task }); }} onNewTask={() => { setPaletteOpen(false); openEditor({ kind: 'task', initialStatus: 'backlog' }); }} onNewProject={() => { setPaletteOpen(false); openEditor({ kind: 'project' }); }} onManageTags={() => { setPaletteOpen(false); setTagManagerOpen(true); }} />}
   </>;
 }
 

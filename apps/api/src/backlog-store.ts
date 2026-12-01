@@ -1,5 +1,7 @@
 import type { Project, Tag, Task } from './store.ts';
+import type { GitHubAuthPersistence } from './github-auth-store.ts';
 import type { GraphMonitorResult } from './graph-monitor.ts';
+import type { SecretsPersistence } from './secrets-store.ts';
 import type { VaultPersistence } from './vault-store.ts';
 import type { TagInput, TaskInput } from './validation.ts';
 
@@ -66,6 +68,8 @@ export interface BacklogStore {
   updateTask(id: string, input: Partial<TaskInput>): Task | Promise<Task>;
   deleteTask(id: string): void | Promise<void>;
   codespaces?: CodespaceStore;
+  githubAuth?: GitHubAuthPersistence;
+  secrets?: SecretsPersistence;
   vault?: VaultPersistence;
   ping?(): Promise<boolean>;
   monitor?(database?: string): Promise<GraphMonitorResult>;

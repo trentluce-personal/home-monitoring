@@ -49,7 +49,7 @@ function validateDescription(value: unknown): string {
   return value.trim();
 }
 
-export function createCodespaceService(store: CodespaceStore | undefined, env: NodeJS.ProcessEnv = process.env, githubToken = ''): CodespaceService {
+export function createCodespaceService(store: CodespaceStore | undefined, env: NodeJS.ProcessEnv = process.env, githubToken: () => Promise<string> = async () => ''): CodespaceService {
   const image = env.IDE_IMAGE?.trim() || 'forge-ide-ide:latest';
 
   function requireStore(): CodespaceStore {
@@ -121,7 +121,7 @@ export function createCodespaceService(store: CodespaceStore | undefined, env: N
     throw new HttpError(502, 'The codespace did not become ready.');
   }
 
-  async function cloneRepository(containerName: string, repo: { fullName: string; branch: string; name: string }): Promise<void> {
+  async function cloneRepository(containerName: string, repo: { fullName: string; branch: string; name: string }, githubToken: string): Promise<void> {
     const directory = await mkdtemp(join(tmpdir(), 'forge-codespace-'));
     const envFile = join(directory, 'env');
     try {
@@ -171,12 +171,14 @@ export function createCodespaceService(store: CodespaceStore | undefined, env: N
       const name = validateName(input.name);
       const description = validateDescription(input.description);
       let repo: { fullName: string; branch: string; name: string; url: string } | null = null;
+      let token = '';
       if (input.repo) {
         const fullName = input.repo.fullName?.trim();
         if (!fullName || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) throw new HttpError(400, 'Invalid repository.');
         const branch = (input.repo.branch ?? input.repo.defaultBranch ?? 'main').trim();
         if (!branch || !/^[A-Za-z0-9._/-]+$/.test(branch)) throw new HttpError(400, 'Invalid branch.');
-        if (!githubToken) throw new HttpError(503, 'GitHub is not connected. Set GITHUB_TOKEN to clone a repository.');
+        token = await githubToken();
+        if (!token) throw new HttpError(503, 'GitHub is not connected. Connect an account in Codespaces to clone a repository.');
         const repoName = fullName.split('/')[1]!;
         if (repoName === '.' || repoName === '..') throw new HttpError(400, 'Invalid repository.');
         repo = { fullName, branch, name: repoName, url: `https://github.com/${fullName}.git` };
@@ -220,7 +222,7 @@ export function createCodespaceService(store: CodespaceStore | undefined, env: N
         ], 60_000);
         const port = await containerPort(containerName);
         await waitForHealth(port);
-        if (repo) await cloneRepository(containerName, repo);
+        if (repo) await cloneRepository(containerName, repo, token);
         const updated = await requireStore().update(id, { port, folder, lastOpenedAt: new Date().toISOString() });
         return view(updated, 'running', port);
       } catch (error) {

@@ -1,0 +1,682 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CircleAlert,
+  Copy,
+  Download,
+  Eye,
+  KeyRound,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { Dialog } from './Dialog';
+import { Icon } from './Icon';
+import { secretsApi, type AgentToken, type AgentTokenCreated, type SecretEnvironment, type SecretMetadata, type SecretValue } from '../secrets-api';
+import './VaultWorkspace.css';
+import './SecretsWorkspace.css';
+
+type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
+
+const allScopes = ['read:secrets', 'read:backlog', 'read:models', 'read:graph'];
+
+function message(cause: unknown, fallback: string) {
+  return cause instanceof Error ? cause.message : fallback;
+}
+
+function formatDate(value: string | null) {
+  if (!value) return 'Never';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : value;
+}
+
+function normalizeSecretKey(value: string) {
+  return value.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/_+/g, '_');
+}
+
+export function SecretsWorkspace() {
+  const [available, setAvailable] = useState<boolean | null>(null);
+  const [environments, setEnvironments] = useState<SecretEnvironment[]>([]);
+  const [selectedEnvId, setSelectedEnvId] = useState('');
+  const [secrets, setSecrets] = useState<SecretMetadata[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [secretsLoading, setSecretsLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const [editingEnv, setEditingEnv] = useState<SecretEnvironment | null>(null);
+  const [envName, setEnvName] = useState('');
+  const [envDescription, setEnvDescription] = useState('');
+
+  const [editingSecret, setEditingSecret] = useState<SecretMetadata | null>(null);
+  const [secretKey, setSecretKey] = useState('');
+  const [secretValue, setSecretValue] = useState('');
+  const [secretDescription, setSecretDescription] = useState('');
+
+  const [revealed, setRevealed] = useState<SecretValue | null>(null);
+  const [revealId, setRevealId] = useState('');
+
+  const [importText, setImportText] = useState('');
+  const [exportText, setExportText] = useState('');
+  const [exportFormat, setExportFormat] = useState<'dotenv' | 'shell'>('dotenv');
+
+  const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [tokenName, setTokenName] = useState('');
+  const [tokenEnvironmentIds, setTokenEnvironmentIds] = useState<string[]>([]);
+  const [createdToken, setCreatedToken] = useState<AgentTokenCreated | null>(null);
+  const valueRef = useRef<HTMLTextAreaElement>(null);
+
+  const selectedEnv = environments.find(environment => environment.id === selectedEnvId) ?? null;
+  const filteredSecrets = useMemo(() => {
+    const value = query.trim().toLowerCase();
+    return value ? secrets.filter(secret => `${secret.key}\n${secret.description}`.toLowerCase().includes(value)) : secrets;
+  }, [query, secrets]);
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedEnvId) {
+      setSecrets([]);
+      return;
+    }
+    void loadSecrets(selectedEnvId);
+  }, [selectedEnvId]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+
+  useEffect(() => {
+    if (dialog !== 'secret') return;
+    const frame = requestAnimationFrame(() => valueRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [dialog]);
+
+  async function load() {
+    setLoading(true);
+    setError('');
+    try {
+      const status = await secretsApi.status();
+      setAvailable(status.available);
+      if (!status.available) return;
+      const result = await secretsApi.environments();
+      setEnvironments(result.environments);
+      setSelectedEnvId(current => current && result.environments.some(environment => environment.id === current) ? current : result.environments[0]?.id ?? '');
+    } catch (cause) {
+      setError(message(cause, 'Could not load secrets.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadSecrets(environmentId: string) {
+    setSecretsLoading(true);
+    try {
+      const result = await secretsApi.secrets(environmentId);
+      setSecrets(result.secrets);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not load secrets.'));
+    } finally {
+      setSecretsLoading(false);
+    }
+  }
+
+  function selectEnvironment(environmentId: string) {
+    setSelectedEnvId(environmentId);
+    setQuery('');
+    setActionError('');
+  }
+
+  function openEnvironment(environment?: SecretEnvironment) {
+    setActionError('');
+    setEditingEnv(environment ?? null);
+    setEnvName(environment?.name ?? '');
+    setEnvDescription(environment?.description ?? '');
+    setDialog('environment');
+  }
+
+  async function saveEnvironment() {
+    if (busy || !envName.trim()) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = editingEnv
+        ? await secretsApi.updateEnvironment(editingEnv.id, { name: envName, description: envDescription })
+        : await secretsApi.createEnvironment({ name: envName, description: envDescription });
+      setEnvironments(current => {
+        const exists = current.some(environment => environment.id === result.environment.id);
+        const next = exists
+          ? current.map(environment => environment.id === result.environment.id ? result.environment : environment)
+          : [...current, result.environment];
+        return next.sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setSelectedEnvId(result.environment.id);
+      setNotice(editingEnv ? 'Environment updated.' : 'Environment created.');
+      setDialog(null);
+      setEditingEnv(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not save the environment.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openDeleteEnvironment(environment: SecretEnvironment) {
+    setActionError('');
+    setEditingEnv(environment);
+    setDialog('delete-environment');
+  }
+
+  async function deleteEnvironment() {
+    if (!editingEnv || busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await secretsApi.deleteEnvironment(editingEnv.id);
+      const remaining = environments.filter(environment => environment.id !== editingEnv.id);
+      setEnvironments(remaining);
+      setSelectedEnvId(current => current === editingEnv.id ? remaining[0]?.id ?? '' : current);
+      setNotice('Environment deleted.');
+      setDialog(null);
+      setEditingEnv(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not delete the environment.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function changeSecretKey(input: HTMLInputElement) {
+    const start = input.selectionStart ?? input.value.length;
+    const prefix = normalizeSecretKey(input.value.slice(0, start));
+    setSecretKey(normalizeSecretKey(input.value));
+    requestAnimationFrame(() => {
+      if (document.activeElement === input) input.setSelectionRange(prefix.length, prefix.length);
+    });
+  }
+
+  async function openSecret(secret?: SecretMetadata) {
+    setActionError('');
+    if (secret) {
+      setRevealId(secret.id);
+      try {
+        const result = await secretsApi.revealSecret(secret.id);
+        setEditingSecret(secret);
+        setSecretKey(secret.key);
+        setSecretDescription(secret.description);
+        setSecretValue(result.secret.value);
+        setDialog('secret');
+      } catch (cause) {
+        setActionError(message(cause, 'Could not load the secret value.'));
+      } finally {
+        setRevealId('');
+      }
+      return;
+    }
+    setEditingSecret(null);
+    setSecretKey('');
+    setSecretDescription('');
+    setSecretValue('');
+    setDialog('secret');
+  }
+
+  async function saveSecret() {
+    if (!selectedEnv || busy || !secretKey.trim()) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = editingSecret
+        ? await secretsApi.updateSecret(editingSecret.id, { key: secretKey, value: secretValue, description: secretDescription })
+        : await secretsApi.createSecret(selectedEnv.id, { key: secretKey, value: secretValue, description: secretDescription });
+      setSecrets(current => {
+        const exists = current.some(secret => secret.id === result.secret.id);
+        const next = exists
+          ? current.map(secret => secret.id === result.secret.id ? result.secret : secret)
+          : [...current, result.secret];
+        return next.sort((a, b) => a.key.localeCompare(b.key));
+      });
+      setNotice(editingSecret ? 'Secret updated.' : 'Secret added.');
+      setDialog(null);
+      setEditingSecret(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not save the secret.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openDeleteSecret(secret: SecretMetadata) {
+    setActionError('');
+    setEditingSecret(secret);
+    setDialog('delete-secret');
+  }
+
+  async function deleteSecret() {
+    if (!editingSecret || busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await secretsApi.deleteSecret(editingSecret.id);
+      setSecrets(current => current.filter(secret => secret.id !== editingSecret.id));
+      setNotice('Secret deleted.');
+      setDialog(null);
+      setEditingSecret(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not delete the secret.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reveal(secret: SecretMetadata) {
+    setActionError('');
+    setRevealId(secret.id);
+    try {
+      const result = await secretsApi.revealSecret(secret.id);
+      setRevealed(result.secret);
+      setDialog('reveal');
+    } catch (cause) {
+      setActionError(message(cause, 'Could not reveal the secret.'));
+    } finally {
+      setRevealId('');
+    }
+  }
+
+  async function pasteValue() {
+    try {
+      const text = await navigator.clipboard.readText();
+      setSecretValue(text);
+      valueRef.current?.focus();
+    } catch {
+      setActionError('Clipboard access is unavailable. Use Cmd+V or right-click paste.');
+    }
+  }
+
+  async function copy(label: string, value: string) {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice(`${label} copied.`);
+    } catch {
+      setActionError('Could not copy to the clipboard.');
+    }
+  }
+
+  function openImport() {
+    setActionError('');
+    setImportText('');
+    setDialog('import');
+  }
+
+  async function importSecrets() {
+    if (!selectedEnv || busy || !importText.trim()) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await secretsApi.importEnvironment(selectedEnv.id, importText);
+      setSecrets(result.secrets);
+      setNotice('Secrets imported.');
+      setDialog(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not import secrets.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openExport(format: 'dotenv' | 'shell') {
+    if (!selectedEnv) return;
+    setActionError('');
+    try {
+      const text = await secretsApi.exportEnvironment(selectedEnv.id, format);
+      setExportFormat(format);
+      setExportText(text);
+      setDialog('export');
+    } catch (cause) {
+      setActionError(message(cause, 'Could not export secrets.'));
+    }
+  }
+
+  function environmentNames(ids: string[]) {
+    if (!ids.length) return 'All environments';
+    return ids.map(id => environments.find(environment => environment.id === id)?.name ?? id).join(', ');
+  }
+
+  async function openTokens() {
+    setActionError('');
+    setCreatedToken(null);
+    setTokenName('');
+    setTokenEnvironmentIds([]);
+    setDialog('tokens');
+    try {
+      const result = await secretsApi.tokens();
+      setTokens(result.tokens);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not load agent tokens.'));
+    }
+  }
+
+  async function createToken() {
+    if (busy || !tokenName.trim()) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await secretsApi.createToken({ name: tokenName, scopes: allScopes, environmentIds: tokenEnvironmentIds });
+      setCreatedToken(result.token);
+      setTokens(current => [result.token, ...current]);
+      setTokenName('');
+      setNotice('Agent token created.');
+    } catch (cause) {
+      setActionError(message(cause, 'Could not create the agent token.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeToken(token: AgentToken) {
+    if (busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await secretsApi.revokeToken(token.id);
+      setTokens(current => current.map(item => item.id === result.token.id ? result.token : item));
+      setNotice('Agent token revoked.');
+    } catch (cause) {
+      setActionError(message(cause, 'Could not revoke the token.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteToken(token: AgentToken) {
+    if (busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await secretsApi.deleteToken(token.id);
+      setTokens(current => current.filter(item => item.id !== token.id));
+      setNotice('Agent token deleted.');
+    } catch (cause) {
+      setActionError(message(cause, 'Could not delete the token.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function closeDialog() {
+    if (busy) return;
+    setDialog(null);
+    setEditingEnv(null);
+    setEditingSecret(null);
+    setRevealed(null);
+    setActionError('');
+  }
+
+  return (
+    <div className="vault-workspace">
+      <header className="vault-toolbar">
+        <span className="vault-title"><Icon icon={KeyRound} /> Secrets</span>
+        {available && <span className="vault-count">{environments.length} {environments.length === 1 ? 'environment' : 'environments'}</span>}
+        <div className="vault-toolbar-spacer" />
+        <button className="button secondary" type="button" onClick={() => openEnvironment()} disabled={!available}><Icon icon={Plus} /> New environment</button>
+        <button className="button secondary" type="button" onClick={() => void openTokens()} disabled={!available}><Icon icon={ShieldCheck} /> Tokens</button>
+        <button className="icon-button" type="button" aria-label="Refresh secrets" title="Refresh" onClick={() => void load()} disabled={loading}><Icon icon={RefreshCw} className={loading ? 'spin' : ''} /></button>
+      </header>
+      {error && <div className="vault-banner error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={() => setError('')}>Dismiss</button></div>}
+      {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p><button className="text-button" type="button" onClick={() => setActionError('')}>Dismiss</button></div>}
+      <div className="vault-announcement announcement" role="status">{notice}</div>
+
+      {available === false ? <div className="vault-detail-empty"><Icon icon={CircleAlert} /><h2>Secrets unavailable</h2><p>Secrets require the Neo4j store.</p></div>
+        : loading ? <div className="vault-detail-empty"><Icon icon={LoaderCircle} className="spin" /><h2>Opening secrets</h2></div>
+          : <div className="vault-body">
+            <aside className="vault-list" aria-label="Environments">
+              <div className="vault-list-items">
+                {environments.length === 0 && <p className="vault-empty">No environments yet.</p>}
+                {environments.map(environment => (
+                  <div key={environment.id} className={`vault-card${environment.id === selectedEnvId ? ' selected' : ''}`}>
+                    <button type="button" className="secrets-card-main" onClick={() => selectEnvironment(environment.id)}>
+                      <span className="vault-card-title">{environment.name}</span>
+                      <span className="vault-card-sub">{environment.description || 'No description'}</span>
+                    </button>
+                    <div className="secrets-card-actions">
+                      <button type="button" className="icon-button" aria-label={`Edit ${environment.name}`} title="Edit" onClick={() => openEnvironment(environment)}><Icon icon={Pencil} /></button>
+                      <button type="button" className="icon-button" aria-label={`Delete ${environment.name}`} title="Delete" onClick={() => openDeleteEnvironment(environment)}><Icon icon={Trash2} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </aside>
+
+            <section className="vault-detail">
+              {selectedEnv ? <>
+                <div className="vault-detail-head">
+                  <div>
+                    <h2>{selectedEnv.name}</h2>
+                    <p className="vault-meta">{selectedEnv.description || 'No description'}</p>
+                  </div>
+                  <div className="vault-detail-actions">
+                    <button className="button primary" type="button" onClick={() => void openSecret()}><Icon icon={Plus} /> Add secret</button>
+                    <button className="button secondary" type="button" onClick={openImport}><Icon icon={Upload} /> Import</button>
+                    <button className="button secondary" type="button" onClick={() => void openExport('dotenv')}><Icon icon={Download} /> .env</button>
+                    <button className="button secondary" type="button" onClick={() => void openExport('shell')}><Icon icon={Download} /> Shell</button>
+                  </div>
+                </div>
+                <div className="secrets-search">
+                  <Icon icon={Search} />
+                  <input aria-label="Search secrets" placeholder="Search secrets" value={query} onChange={event => setQuery(event.target.value)} />
+                </div>
+                {secretsLoading ? <div className="vault-detail-empty"><Icon icon={LoaderCircle} className="spin" /><h2>Loading secrets</h2></div>
+                  : filteredSecrets.length === 0 ? <div className="vault-detail-empty"><Icon icon={KeyRound} /><h2>No secrets</h2><p>Add a key to this environment.</p></div>
+                    : <div className="secrets-list">
+                      {filteredSecrets.map(secret => (
+                        <div key={secret.id} className="secrets-row">
+                          <div className="secrets-row-main">
+                            <span className="secrets-key">{secret.key}</span>
+                            <span className="secrets-desc">{secret.description || '—'}</span>
+                            <span className="secrets-meta">Updated {formatDate(secret.updatedAt)}</span>
+                          </div>
+                          <div className="secrets-row-actions">
+                            <button type="button" className="icon-button" aria-label={`Reveal ${secret.key}`} title="Reveal" disabled={revealId === secret.id} onClick={() => void reveal(secret)}><Icon icon={revealId === secret.id ? LoaderCircle : Eye} className={revealId === secret.id ? 'spin' : ''} /></button>
+                            <button type="button" className="icon-button" aria-label={`Edit ${secret.key}`} title="Edit" disabled={revealId === secret.id} onClick={() => void openSecret(secret)}><Icon icon={revealId === secret.id ? LoaderCircle : Pencil} className={revealId === secret.id ? 'spin' : ''} /></button>
+                            <button type="button" className="icon-button" aria-label={`Delete ${secret.key}`} title="Delete" onClick={() => openDeleteSecret(secret)}><Icon icon={Trash2} /></button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>}
+              </> : <div className="vault-detail-empty"><Icon icon={KeyRound} /><h2>No environment selected</h2><p>Create an environment to store secrets.</p><button className="button primary" type="button" onClick={() => openEnvironment()}><Icon icon={Plus} /> New environment</button></div>}
+            </section>
+          </div>}
+
+      {dialog === 'environment' && (
+        <Dialog title={editingEnv ? 'Edit environment' : 'New environment'} busy={busy} onClose={closeDialog}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void saveEnvironment(); }}>
+            <label htmlFor="secrets-environment-name">Name</label>
+            <input id="secrets-environment-name" data-dialog-initial-focus value={envName} onChange={event => setEnvName(event.target.value)} maxLength={80} autoComplete="off" />
+            <label htmlFor="secrets-environment-description">Description</label>
+            <textarea id="secrets-environment-description" rows={2} value={envDescription} onChange={event => setEnvDescription(event.target.value)} maxLength={500} onKeyDown={event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void saveEnvironment(); } }} />
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
+              <button type="submit" className="button primary" disabled={busy || !envName.trim()}>{busy ? <><Icon icon={LoaderCircle} className="spin" /> Saving…</> : editingEnv ? 'Save' : 'Create'}</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === 'delete-environment' && editingEnv && (
+        <Dialog title={`Delete ${editingEnv.name}?`} busy={busy} onClose={closeDialog}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void deleteEnvironment(); }}>
+            <p className="vault-meta">This deletes the environment and all of its secrets.</p>
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
+              <button type="submit" className="button danger" disabled={busy}>{busy ? 'Deleting…' : 'Delete'}</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === 'secret' && (
+        <Dialog title={editingSecret ? 'Edit secret' : 'New secret'} busy={busy} onClose={closeDialog}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void saveSecret(); }}>
+            <label htmlFor="secrets-key">Key</label>
+            <input id="secrets-key" value={secretKey} onChange={event => changeSecretKey(event.target)} maxLength={128} autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="e.g. DATABASE_URL" />
+            <div className="secrets-value-label">
+              <label htmlFor="secrets-value">Value</label>
+              <button type="button" className="text-button" onClick={() => void pasteValue()}>Paste</button>
+            </div>
+            <textarea
+              ref={valueRef}
+              id="secrets-value"
+              data-dialog-initial-focus
+              className="secrets-value"
+              rows={8}
+              value={secretValue}
+              onChange={event => setSecretValue(event.target.value)}
+              onPaste={event => event.stopPropagation()}
+              onKeyDown={event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void saveSecret(); } }}
+              spellCheck={false}
+            />
+            <label htmlFor="secrets-description">Description</label>
+            <input id="secrets-description" value={secretDescription} onChange={event => setSecretDescription(event.target.value)} maxLength={500} autoComplete="off" />
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
+              <button type="submit" className="button primary" disabled={busy || !secretKey.trim()}>{busy ? <><Icon icon={LoaderCircle} className="spin" /> Saving…</> : editingSecret ? 'Save' : 'Add'}</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === 'delete-secret' && editingSecret && (
+        <Dialog title={`Delete ${editingSecret.key}?`} busy={busy} onClose={closeDialog}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void deleteSecret(); }}>
+            <p className="vault-meta">This permanently removes the secret from {selectedEnv?.name ?? 'the environment'}.</p>
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
+              <button type="submit" className="button danger" disabled={busy}>{busy ? 'Deleting…' : 'Delete'}</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === 'reveal' && revealed && (
+        <Dialog title={revealed.key} busy={false} onClose={closeDialog}>
+          <div className="vault-form-fields">
+            <textarea className="secrets-value" rows={8} readOnly value={revealed.value} spellCheck={false} />
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={() => void copy(revealed.key, revealed.value)}><Icon icon={Copy} /> Copy value</button>
+              <button type="button" className="button primary" onClick={closeDialog}>Close</button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {dialog === 'import' && selectedEnv && (
+        <Dialog title={`Import .env into ${selectedEnv.name}`} busy={busy} onClose={closeDialog}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void importSecrets(); }}>
+            <p className="vault-meta">This replaces all secrets in this environment.</p>
+            <textarea
+              data-dialog-initial-focus
+              className="secrets-value"
+              rows={10}
+              value={importText}
+              onChange={event => setImportText(event.target.value)}
+              onKeyDown={event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void importSecrets(); } }}
+              placeholder="KEY=value"
+              spellCheck={false}
+            />
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
+              <button type="submit" className="button primary" disabled={busy || !importText.trim()}>{busy ? 'Importing…' : 'Import'}</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {dialog === 'export' && selectedEnv && (
+        <Dialog title={`Export ${exportFormat === 'shell' ? 'shell' : '.env'}`} busy={false} onClose={closeDialog}>
+          <div className="vault-form-fields">
+            <textarea className="secrets-value" rows={12} readOnly value={exportText} spellCheck={false} />
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={() => void copy('Export', exportText)}><Icon icon={Copy} /> Copy</button>
+              <button type="button" className="button primary" onClick={closeDialog}>Close</button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {dialog === 'tokens' && (
+        <Dialog title="Agent tokens" subtitle="Read-only access for agents and the CLI" busy={busy} onClose={closeDialog}>
+          <div className="vault-form-fields">
+            {createdToken && (
+              <div className="secrets-created">
+                <p className="vault-meta">Copy this token now. It is shown once.</p>
+                <code className="secrets-token-value">{createdToken.token}</code>
+                <button type="button" className="button secondary" onClick={() => void copy('Agent token', createdToken.token)}><Icon icon={Copy} /> Copy token</button>
+              </div>
+            )}
+            <form className="secrets-token-create" onSubmit={event => { event.preventDefault(); void createToken(); }}>
+              <label htmlFor="secrets-token-name">New token name</label>
+              <input id="secrets-token-name" data-dialog-initial-focus value={tokenName} onChange={event => setTokenName(event.target.value)} maxLength={80} autoComplete="off" />
+              <p className="vault-meta">Read-only: secrets, backlog, models, and graph.</p>
+              <fieldset className="secrets-token-environments">
+                <legend>Environments</legend>
+                <label>
+                  <input type="checkbox" checked={tokenEnvironmentIds.length === 0} onChange={() => setTokenEnvironmentIds([])} />
+                  All environments
+                </label>
+                {environments.map(environment => (
+                  <label key={environment.id}>
+                    <input
+                      type="checkbox"
+                      checked={tokenEnvironmentIds.includes(environment.id)}
+                      onChange={event => setTokenEnvironmentIds(current => event.target.checked ? [...current, environment.id] : current.filter(id => id !== environment.id))}
+                    />
+                    {environment.name}
+                  </label>
+                ))}
+              </fieldset>
+              <button type="submit" className="button primary" disabled={busy || !tokenName.trim()}>{busy ? <><Icon icon={LoaderCircle} className="spin" /> Creating…</> : <><Icon icon={Plus} /> Create token</>}</button>
+            </form>
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="secrets-token-list">
+              {tokens.length === 0 && <p className="vault-empty">No agent tokens yet.</p>}
+              {tokens.map(token => (
+                <div key={token.id} className="secrets-token">
+                  <div className="secrets-token-main">
+                    <span className="secrets-token-name">{token.name}</span>
+                    <span className="secrets-token-meta">{token.tokenPrefix}… · {token.scopes.join(', ')}</span>
+                    <span className="secrets-token-meta">{environmentNames(token.environmentIds)}</span>
+                    <span className="secrets-token-meta">Last used {formatDate(token.lastUsedAt)}{token.revokedAt ? ' · Revoked' : ''}</span>
+                  </div>
+                  <div className="secrets-row-actions">
+                    {!token.revokedAt && <button type="button" className="icon-button" aria-label={`Revoke ${token.name}`} title="Revoke" onClick={() => void revokeToken(token)} disabled={busy}><Icon icon={ShieldCheck} /></button>}
+                    <button type="button" className="icon-button" aria-label={`Delete ${token.name}`} title="Delete" onClick={() => void deleteToken(token)} disabled={busy}><Icon icon={Trash2} /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Close</button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}

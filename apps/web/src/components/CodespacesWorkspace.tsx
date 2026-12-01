@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Boxes, CircleAlert, GitBranch, Globe, LoaderCircle, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
-import { codespacesApi, type Codespace, type GitHubRepo, type GitHubStatus } from '../codespaces-api';
+import { Boxes, Check, CircleAlert, Copy, GitBranch, Globe, KeyRound, LoaderCircle, LogOut, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
+import { codespacesApi, type Codespace, type GitHubDeviceStart, type GitHubRepo, type GitHubStatus } from '../codespaces-api';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import './CodespacesWorkspace.css';
@@ -28,6 +28,13 @@ export function CodespacesWorkspace() {
   const [activeRepo, setActiveRepo] = useState(-1);
   const [creating, setCreating] = useState(false);
   const [dialogError, setDialogError] = useState('');
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authCopied, setAuthCopied] = useState(false);
+  const [device, setDevice] = useState<GitHubDeviceStart | null>(null);
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenMode, setTokenMode] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(() => {
     try { return localStorage.getItem('forge-codespaces-list-collapsed') === '1'; } catch { return false; }
   });
@@ -91,7 +98,47 @@ export function CodespacesWorkspace() {
   }
 
   useEffect(() => { void load(); }, []);
-  useEffect(() => { if (dialog === 'new') void loadRepos(); }, [dialog, github?.connected]);
+  useEffect(() => { if (dialog === 'new') void loadRepos(); }, [dialog, github?.connected, github?.login]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('github') !== 'error') return;
+    setActionError(params.get('message') || 'GitHub sign-in failed.');
+    const url = new URL(window.location.href);
+    url.searchParams.delete('github');
+    url.searchParams.delete('message');
+    window.history.replaceState({}, '', url.toString());
+  }, []);
+
+  useEffect(() => {
+    if (!device) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await codespacesApi.githubDevicePoll(device.flowId);
+        if (cancelled) return;
+        if (result.status === 'connected' && result.github) {
+          setGithub(result.github);
+          setRepos([]);
+          setDevice(null);
+          setAuthOpen(false);
+          setAuthError('');
+          return;
+        }
+        timer = window.setTimeout(poll, Math.max(1, result.interval ?? device.interval) * 1000);
+      } catch (cause) {
+        if (cancelled) return;
+        setAuthError(cause instanceof Error ? cause.message : 'GitHub sign-in failed.');
+        setDevice(null);
+      }
+    };
+    timer = window.setTimeout(poll, Math.max(1, device.interval) * 1000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [device]);
 
   function updateCodespace(next: Codespace) {
     setCodespaces(current => current.map(codespace => codespace.id === next.id ? next : codespace));
@@ -113,6 +160,85 @@ export function CodespacesWorkspace() {
     } else if (codespace) {
       setName(codespace.name);
       setDescription(codespace.description);
+    }
+  }
+
+  function openAuth() {
+    setAuthError('');
+    setAuthCopied(false);
+    setDevice(null);
+    setTokenMode(false);
+    setTokenInput('');
+    setAuthOpen(true);
+  }
+
+  async function startGitHubDevice() {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthCopied(false);
+    try {
+      setDevice(await codespacesApi.githubDeviceStart());
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not start GitHub sign-in.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function startGitHubSignIn() {
+    if (github?.webFlowAvailable) {
+      window.location.href = `/api/github/oauth/start?returnTo=${encodeURIComponent(window.location.href)}`;
+      return;
+    }
+    void startGitHubDevice();
+  }
+
+  async function signInWithToken() {
+    if (authBusy) return;
+    const token = tokenInput.trim();
+    if (!token) {
+      setAuthError('Paste a GitHub token first.');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      setGithub(await codespacesApi.githubSignIn(token));
+      setRepos([]);
+      setTokenInput('');
+      setTokenMode(false);
+      setAuthOpen(false);
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'GitHub rejected the token.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOutGitHub() {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      setGithub(await codespacesApi.githubLogout());
+      setRepos([]);
+      setDevice(null);
+      setAuthOpen(false);
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not sign out of GitHub.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function copyDeviceCode() {
+    if (!device) return;
+    try {
+      await navigator.clipboard.writeText(device.userCode);
+      setAuthCopied(true);
+    } catch {
+      setAuthError('Could not copy the code. Select it and copy manually.');
     }
   }
 
@@ -251,10 +377,10 @@ export function CodespacesWorkspace() {
     <div className="codespaces-workspace" ref={workspaceRef}>
       <header className="codespaces-toolbar">
         <span className="codespaces-title"><Icon icon={Boxes} /> Codespaces</span>
-        <span className={`codespaces-github ${github?.connected ? 'connected' : ''}`} title={github?.message}>
+        <button type="button" className={`codespaces-github ${github?.connected ? 'connected' : ''}`} title={github?.message ?? 'GitHub account'} onClick={openAuth}>
           <Icon icon={github?.connected ? Globe : CircleAlert} />
-          {github?.connected ? `GitHub: ${github.login ?? 'connected'}` : 'GitHub not connected'}
-        </span>
+          {github?.connected ? `GitHub: ${github.login ?? 'connected'}` : 'Connect GitHub'}
+        </button>
         <span className="codespaces-toolbar-spacer" />
         <label className="codespaces-zoom">
           <span>Zoom</span>
@@ -338,7 +464,7 @@ export function CodespacesWorkspace() {
       {dialog === 'new' && (
         <Dialog title="New codespace" subtitle={github?.connected ? `GitHub: ${github.login ?? 'connected'}` : 'GitHub is not connected'} busy={creating} onClose={() => setDialog(null)}>
           <div className="codespaces-form">
-            {!github?.connected && <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{github?.message ?? 'Set GITHUB_TOKEN in the Forge server environment to list repositories.'}</span></div>}
+            {!github?.connected && <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{github?.message ?? 'Connect GitHub to list repositories.'}</span><button type="button" className="text-button" onClick={openAuth}>Connect</button></div>}
             <label htmlFor="codespace-name">Name</label>
             <input id="codespace-name" data-dialog-initial-focus value={name} onChange={event => setName(event.target.value)} maxLength={80} autoComplete="off" />
             <label htmlFor="codespace-repo">Repository</label>
@@ -425,6 +551,77 @@ export function CodespacesWorkspace() {
               <button type="button" className="button secondary" onClick={() => setDialog(null)} disabled={creating}>Cancel</button>
               <button type="button" className="button danger" onClick={() => void remove()} disabled={creating}>{creating ? <><Icon icon={LoaderCircle} className="spin" /> Deleting…</> : 'Delete'}</button>
             </div>
+          </div>
+        </Dialog>
+      )}
+      {authOpen && (
+        <Dialog
+          title="GitHub account"
+          subtitle={device ? 'Authorize this device in GitHub' : tokenMode ? 'Use a personal access token' : github?.connected ? `Connected as ${github.login ?? 'GitHub user'}` : 'Sign in to list and clone repositories'}
+          busy={authBusy}
+          onClose={() => { setAuthOpen(false); setDevice(null); setTokenMode(false); }}
+        >
+          <div className="codespaces-form">
+            {authError && <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{authError}</span></div>}
+            {device ? (
+              <>
+                <p className="codespaces-auth-copy">Open <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a> and enter this code:</p>
+                <div className="codespaces-device-code" aria-live="polite">{device.userCode}</div>
+                <div className="dialog-actions">
+                  <button type="button" className="button secondary" onClick={() => void copyDeviceCode()}>
+                    <Icon icon={authCopied ? Check : Copy} /> {authCopied ? 'Copied' : 'Copy code'}
+                  </button>
+                  <button type="button" className="button secondary" onClick={() => setDevice(null)}>Cancel</button>
+                </div>
+                <p className="codespaces-auth-status" role="status"><Icon icon={LoaderCircle} className="spin" /> Waiting for GitHub authorization…</p>
+              </>
+            ) : tokenMode ? (
+              <form className="codespaces-form" onSubmit={event => { event.preventDefault(); void signInWithToken(); }}>
+                <p className="codespaces-auth-copy">Paste a GitHub personal access token. It is stored encrypted on the Forge server and never sent to the browser again.</p>
+                <label htmlFor="github-token">Personal access token</label>
+                <input
+                  id="github-token"
+                  data-dialog-initial-focus
+                  type="password"
+                  value={tokenInput}
+                  onChange={event => setTokenInput(event.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                />
+                <div className="dialog-actions">
+                  <button type="button" className="button secondary" onClick={() => { setTokenMode(false); setTokenInput(''); setAuthError(''); }} disabled={authBusy}>Back</button>
+                  <button type="submit" className="button primary" disabled={authBusy || !tokenInput.trim()}>
+                    {authBusy ? <><Icon icon={LoaderCircle} className="spin" /> Connecting…</> : 'Connect token'}
+                  </button>
+                </div>
+              </form>
+            ) : github?.connected ? (
+              <>
+                <p className="codespaces-auth-copy">
+                  Signed in as <strong>{github.login ?? 'GitHub user'}</strong>
+                  {github.source === 'environment' ? ' using the server GITHUB_TOKEN.' : '.'}
+                </p>
+                {github.scopes?.length ? <p className="codespaces-auth-copy">Scopes: {github.scopes.join(', ')}</p> : null}
+                <div className="dialog-actions">
+                  {github.source === 'account' && <button type="button" className="button secondary" onClick={() => void signOutGitHub()} disabled={authBusy}><Icon icon={LogOut} /> Sign out</button>}
+                  {(github.webFlowAvailable || github.deviceFlowAvailable) && <button type="button" className="button primary" onClick={startGitHubSignIn} disabled={authBusy}>{github.source === 'account' ? 'Use a different account' : 'Sign in with GitHub'}</button>}
+                </div>
+                <button type="button" className="text-button codespaces-auth-link" onClick={() => { setTokenMode(true); setAuthError(''); }} disabled={authBusy}><Icon icon={KeyRound} /> Use a personal access token</button>
+              </>
+            ) : (
+              <>
+                <p className="codespaces-auth-copy">Sign in with your GitHub account to list repositories and create codespaces. The token stays on the Forge server.</p>
+                {github?.webFlowAvailable || github?.deviceFlowAvailable ? (
+                  <button type="button" className="button primary" onClick={startGitHubSignIn} disabled={authBusy}>
+                    {authBusy ? <><Icon icon={LoaderCircle} className="spin" /> Starting…</> : <><Icon icon={Globe} /> Sign in with GitHub</>}
+                  </button>
+                ) : (
+                  <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{github?.message ?? 'GitHub sign-in is not configured. Set GITHUB_CLIENT_ID or use a personal access token.'}</span></div>
+                )}
+                <button type="button" className="text-button codespaces-auth-link" onClick={() => { setTokenMode(true); setAuthError(''); }} disabled={authBusy}><Icon icon={KeyRound} /> Use a personal access token</button>
+              </>
+            )}
           </div>
         </Dialog>
       )}

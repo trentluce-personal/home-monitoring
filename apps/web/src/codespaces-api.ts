@@ -22,8 +22,26 @@ export interface GitHubStatus {
   connected: boolean;
   login?: string;
   name?: string;
+  source?: 'account' | 'environment';
+  scopes?: string[];
+  webFlowAvailable?: boolean;
+  deviceFlowAvailable?: boolean;
   reason?: string;
   message?: string;
+}
+
+export interface GitHubDeviceStart {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface GitHubDevicePoll {
+  status: 'pending' | 'connected';
+  interval?: number;
+  github?: GitHubStatus;
 }
 
 export interface GitHubRepo {
@@ -73,4 +91,8 @@ export const codespacesApi = {
   open: (id: string) => request<{ codespace: Codespace }>(`/codespaces/${encodeURIComponent(id)}/open`, 'POST'),
   githubStatus: () => request<GitHubStatus>('/github/status'),
   githubRepos: (page = 1, perPage = 100) => request<{ repos: GitHubRepo[] }>(`/github/repos?page=${page}&per_page=${perPage}`),
+  githubDeviceStart: () => request<GitHubDeviceStart>('/github/device/start', 'POST'),
+  githubDevicePoll: (flowId: string) => request<GitHubDevicePoll>('/github/device/poll', 'POST', { flowId }),
+  githubSignIn: (token: string) => request<GitHubStatus>('/github/token', 'POST', { token }),
+  githubLogout: () => request<GitHubStatus>('/github/logout', 'POST'),
 };

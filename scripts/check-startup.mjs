@@ -37,6 +37,7 @@ function start(script, database = dbPath) {
     env: {
       ...process.env, PORT: String(apiPort), BACKLOG_WEB_PORT: String(webPort), BACKLOG_DB_PATH: database,
       BACKLOG_MODEL_PATH: join(directory, 'models', basename(database) + '.json'), BACKLOG_NAMED_MODEL_STORAGE: 'file',
+      BACKLOG_STORE: 'sqlite',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

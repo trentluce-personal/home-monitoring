@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { createApp } from '../src/server.ts';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, env?: NodeJS.ProcessEnv) {
   const directory = await mkdtemp(join(tmpdir(), 'backlog-api-test-'));
   const dbPath = join(directory, 'test.sqlite');
   const modelPath = join(directory, 'model.json');
-  let server = createApp({ dbPath, modelPath, webRoot: directory });
+  let server = createApp({ dbPath, modelPath, webRoot: directory, env });
   let base = '';
   async function start() {
     server.listen(0, '127.0.0.1');
@@ -34,7 +34,7 @@ async function fixture(t: TestContext) {
   return {
     directory,
     origin: () => base,
-    async restart() { await close(); server = createApp({ dbPath, modelPath, webRoot: directory }); await start(); },
+    async restart() { await close(); server = createApp({ dbPath, modelPath, webRoot: directory, env }); await start(); },
     async request(path: string, method = 'GET', body?: unknown, headers?: Record<string, string>) {
       if (headers?.Host) {
         return new Promise<{ status: number; data: any; headers: unknown }>((resolve, reject) => {
@@ -181,7 +181,7 @@ test('status reports the SQLite store without a graph connection', async (t) => 
   const f = await fixture(t);
   const response = await f.request('/api/status');
   assert.equal(response.status, 200);
-  assert.deepEqual(response.data, { ok: true, store: 'sqlite', graph: 'not-applicable' });
+  assert.deepEqual(response.data, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess: false });
 });
 
 test('graph monitoring reports unavailable without the Neo4j store', async (t) => {
@@ -425,4 +425,25 @@ for (const host of [undefined, '0.0.0.0']) test(`standalone Node entrypoint (${h
   });
   assert.equal(invalidHostStatus, 403);
   assert.deepEqual(await (await fetch(base + '/api/projects')).json(), { projects: [project] });
+});
+
+test('public origin allows the Cloudflare host, reports public access and hides codespaces', async (t) => {
+  const f = await fixture(t, { PUBLIC_ORIGIN: 'https://forge.example.com' });
+  const publicHeaders = { Host: 'forge.example.com', 'X-Forwarded-Proto': 'https' };
+
+  const status = await f.request('/api/status', 'GET', undefined, publicHeaders);
+  assert.equal(status.status, 200);
+  assert.equal(status.data.publicAccess, true);
+
+  const codespaces = await f.request('/api/codespaces', 'GET', undefined, publicHeaders);
+  assert.equal(codespaces.status, 403);
+
+  const created = await f.request('/api/projects', 'POST', { name: 'Public' }, { ...publicHeaders, Origin: 'https://forge.example.com' });
+  assert.equal(created.status, 201);
+
+  const rejected = await f.request('/api/projects', 'POST', { name: 'Evil' }, { ...publicHeaders, Origin: 'https://evil.example.com' });
+  assert.equal(rejected.status, 403);
+
+  const local = await f.request('/api/status');
+  assert.equal(local.data.publicAccess, false);
 });

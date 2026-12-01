@@ -15,9 +15,10 @@ interface Command {
   run: () => void;
 }
 
-export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags }: {
+export function CommandPalette({ tasks, projects, hideCodespaces = false, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags }: {
   tasks: Task[];
   projects: Project[];
+  hideCodespaces?: boolean;
   onClose: () => void;
   onNavigate: (workspace: Workspace) => void;
   onOpenTask: (task: Task) => void;
@@ -33,8 +34,8 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
       ['backlog', 'Backlog', LayoutDashboard],
       ['data-modeling', 'Data Modeling', GitFork],
       ['monitor', 'Monitoring', Activity],
-      ['codespaces', 'Codespaces', Boxes],
-      ['vault', 'Password vault', KeyRound],
+      ...(hideCodespaces ? [] : [['codespaces', 'Codespaces', Boxes] as [Workspace, string, LucideIcon]]),
+      ['vault', 'Secrets', KeyRound],
     ];
     const items: Command[] = navigation.map(([workspace, label, icon]) => ({
       id: `go-${workspace}`,
@@ -71,7 +72,7 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
     return value
       ? items.filter(item => `${item.label}\n${item.keywords}`.toLocaleLowerCase().includes(value))
       : items;
-  }, [onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
+  }, [hideCodespaces, onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
 
   useEffect(() => {
     setActiveIndex(0);
