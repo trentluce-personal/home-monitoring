@@ -4,6 +4,7 @@ import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openStore } from './store.ts';
 import { openConfiguredBacklogStore } from './neo4j-store.ts';
+import { resolveBacklogEnvironment, type EventSink } from './backlog-events.ts';
 import type { BacklogStore } from './backlog-store.ts';
 import { body, json } from './http.ts';
 import { createGitHubService } from './github.ts';
@@ -108,14 +109,17 @@ function errorRedirect(response: ServerResponse, request: IncomingMessage, retur
   redirect(response, target.toString());
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; env?: NodeJS.ProcessEnv; secretsKeyPath?: string }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const publicOrigins = configuredPublicOrigins(env);
   const agentOrigin = configuredAgentOrigin(env);
   if (agentOrigin && !publicOrigins.includes(agentOrigin)) publicOrigins.push(agentOrigin);
   const agentHost = agentOrigin ? new URL(agentOrigin).host : '';
-  const store = openStore(options.dbPath, sqliteModels);
+  const store = openStore(options.dbPath, sqliteModels, {
+    sink: options.eventSink,
+    environment: resolveBacklogEnvironment(env.ENVIRONMENT),
+  });
   const backlog: BacklogStore = options.backlogStore ?? store;
   const modelPath = options.modelPath ?? resolve(root, 'data/models/model.json');
   const namedModelStore = openNamedModelStore(modelPath, { documents: store.modelDocuments?.graphs });

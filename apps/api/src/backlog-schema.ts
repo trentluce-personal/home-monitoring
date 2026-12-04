@@ -24,4 +24,10 @@ export const backlogSchemaStatements = [
   'CREATE CONSTRAINT `secret_audit_id_unique` IF NOT EXISTS FOR (a:`SecretAudit`) REQUIRE (a.`id`) IS UNIQUE',
   'CREATE RANGE INDEX `secret_environment_id_idx` IF NOT EXISTS FOR (s:`Secret`) ON (s.`environmentId`)',
   'CREATE RANGE INDEX `secret_audit_created_at_idx` IF NOT EXISTS FOR (a:`SecretAudit`) ON (a.`createdAt`)',
+  'CREATE CONSTRAINT `app_event_id` IF NOT EXISTS FOR (e:`AppEvent`) REQUIRE (e.`id`) IS UNIQUE',
+  'CREATE CONSTRAINT `app_event_seq` IF NOT EXISTS FOR (e:`AppEvent`) REQUIRE (e.`seq`) IS UNIQUE',
+  'CREATE RANGE INDEX `app_event_type` IF NOT EXISTS FOR (e:`AppEvent`) ON (e.`type`)',
+  'CREATE RANGE INDEX `app_event_published` IF NOT EXISTS FOR (e:`AppEvent`) ON (e.`publishedAt`)',
+  'CREATE CONSTRAINT `event_counter_id` IF NOT EXISTS FOR (c:`EventCounter`) REQUIRE (c.`id`) IS UNIQUE',
+  'CREATE CONSTRAINT `ingestion_run_id` IF NOT EXISTS FOR (r:`IngestionRun`) REQUIRE (r.`id`) IS UNIQUE',
 ] as const;

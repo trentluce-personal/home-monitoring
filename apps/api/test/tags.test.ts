@@ -76,6 +76,10 @@ test('tag CRUD trims names, enforces case-insensitive uniqueness and validates i
   assert.equal((await f.request(`/api/tags/${second.id}`, 'DELETE')).status, 204);
   assert.equal((await f.request(`/api/tags/${second.id}`, 'DELETE')).status, 404);
   assert.deepEqual((await f.request('/api/tags')).data.tags.map((item: { name: string }) => item.name), ['Personal']);
+  const reused = await f.request('/api/tags', 'POST', { name: 'Home', color: 'gold' });
+  assert.equal(reused.status, 201);
+  assert.notEqual(reused.data.tag.id, second.id);
+  assert.deepEqual((await f.request('/api/tags')).data.tags.map((item: { name: string }) => item.name), ['Home', 'Personal']);
 });
 
 test('task tag assignments roundtrip, preserve on partial updates and cascade with deletions', async (t) => {
@@ -144,7 +148,7 @@ test('a v3 database gains task to-dos without changing existing rows', async (t)
   }
   const store = openStore(path);
   try {
-    assert.equal(store.backendSchema().userVersion, 4);
+    assert.equal(store.backendSchema().userVersion, 5);
     assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
       dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated',
       tagIds: ['tag1'], todos: [] }]);
@@ -186,7 +190,7 @@ test('a v2 database upgrades to tags without changing existing rows', async (t) 
   }
   const store = openStore(path);
   try {
-    assert.equal(store.backendSchema().userVersion, 4);
+    assert.equal(store.backendSchema().userVersion, 5);
     assert.deepEqual(store.projects().map(row => ({ ...row })), [{ id: 'p1', name: 'Project', createdAt: 'created' }]);
     assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
       dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated', tagIds: [], todos: [] }]);

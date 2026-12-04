@@ -2,6 +2,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  createBacklogEventDraft,
+  noopEventSink,
+  projectEventSnapshot,
+  tagEventSnapshot,
+  taskEventSnapshot,
+  type BacklogEnvironment,
+  type BacklogEventDraft,
+  type EventSink,
+} from './backlog-events.ts';
 import { HttpError, resolveDueTime, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import { checkModelDatabaseFiles, checkSqliteModelStartup, importModelDocuments, openExistingDatabase, openModelDocuments, refuseFileModeAfterCutover, sqliteModelNotReady, type ModelDocuments } from './model-sqlite.ts';
 import { bootstrapSqlite } from './sqlite-bootstrap.ts';
@@ -26,7 +36,7 @@ function migrateBacklog(db: DatabaseSync) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = db.prepare('PRAGMA user_version').get()?.user_version;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('Unsupported database schema version.');
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('Unsupported database schema version.');
     if (version === 0) db.exec(`
       CREATE TABLE projects (
         id TEXT PRIMARY KEY,
@@ -83,6 +93,26 @@ function migrateBacklog(db: DatabaseSync) {
       CREATE INDEX task_todos_taskId ON task_todos(taskId, position);
       PRAGMA user_version = 4;
     `);
+    if (version < 5) {
+      const hasColumn = (table: string, column: string) =>
+        db.prepare(`PRAGMA table_info(${table})`).all().some(row => String(row.name) === column);
+      for (const [table, column, type] of [
+        ['projects', 'updatedAt', 'TEXT'],
+        ['projects', 'deletedAt', 'TEXT'],
+        ['tags', 'updatedAt', 'TEXT'],
+        ['tags', 'deletedAt', 'TEXT'],
+        ['tasks', 'deletedAt', 'TEXT'],
+      ] as const) {
+        if (!hasColumn(table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
+      db.exec(`
+        UPDATE projects SET updatedAt = createdAt WHERE updatedAt IS NULL;
+        UPDATE tags SET updatedAt = createdAt WHERE updatedAt IS NULL;
+        DROP INDEX IF EXISTS tags_name_unique;
+        CREATE UNIQUE INDEX IF NOT EXISTS tags_name_active_unique ON tags(name COLLATE NOCASE) WHERE deletedAt IS NULL;
+        PRAGMA user_version = 5;
+      `);
+    }
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
@@ -90,8 +120,14 @@ function migrateBacklog(db: DatabaseSync) {
   }
 }
 
-export function openStore(path: string, sqliteModels = false) {
+export function openStore(
+  path: string,
+  sqliteModels = false,
+  options: { sink?: EventSink; environment?: BacklogEnvironment } = {},
+) {
   const db = sqliteModels ? openEnabledDatabase(path) : openFileModeDatabase(path);
+  const eventSink = options.sink ?? noopEventSink;
+  const environment = options.environment ?? 'dev';
   let modelDocuments: ModelDocuments | undefined;
   try {
     db.exec('PRAGMA busy_timeout = 5000;');
@@ -100,44 +136,88 @@ export function openStore(path: string, sqliteModels = false) {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     // The backlog schema is independent of the model marker and is upgraded
     // whenever it is behind the current version.
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== 4) migrateBacklog(db);
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 5) migrateBacklog(db);
   } catch (error) {
     db.close();
     throw error;
   }
 
+  function projectFromRow(row: Record<string, unknown>): Project {
+    return { id: String(row.id), name: String(row.name), createdAt: String(row.createdAt) };
+  }
+  function tagFromRow(row: Record<string, unknown>): Tag {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      color: String(row.color) as Tag['color'],
+      createdAt: String(row.createdAt),
+    };
+  }
+  function projectRaw(id: string): Record<string, unknown> | undefined {
+    return db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  }
+  function tagRaw(id: string): Record<string, unknown> | undefined {
+    return db.prepare('SELECT * FROM tags WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  }
+  function taskRaw(id: string): Record<string, unknown> | undefined {
+    return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  }
+  function activeProjectRow(id: string): Record<string, unknown> {
+    const row = projectRaw(id);
+    if (!row || row.deletedAt != null) throw new HttpError(404, 'Project not found.');
+    return row;
+  }
+  function activeTagRow(id: string): Record<string, unknown> {
+    const row = tagRaw(id);
+    if (!row || row.deletedAt != null) throw new HttpError(404, 'Tag not found.');
+    return row;
+  }
   function project(id: string): Project {
-    const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
-    if (!row) throw new HttpError(404, 'Project not found.');
-    return row as unknown as Project;
+    return projectFromRow(activeProjectRow(id));
   }
   function tagRow(id: string): Tag {
-    const row = db.prepare('SELECT * FROM tags WHERE id = ?').get(id);
-    if (!row) throw new HttpError(404, 'Tag not found.');
-    return row as unknown as Tag;
+    return tagFromRow(activeTagRow(id));
   }
   function taskTags(id: string): string[] {
-    return db.prepare('SELECT tagId FROM task_tags WHERE taskId = ? ORDER BY tagId').all(id).map(row => String(row.tagId));
+    return db.prepare(`
+      SELECT tt.tagId FROM task_tags tt
+      JOIN tags g ON g.id = tt.tagId
+      WHERE tt.taskId = ? AND g.deletedAt IS NULL
+      ORDER BY tt.tagId
+    `).all(id).map(row => String(row.tagId));
   }
   function taskTodos(id: string): TodoItem[] {
     return db.prepare('SELECT id, text, done FROM task_todos WHERE taskId = ? ORDER BY position, id').all(id)
       .map(row => ({ id: String(row.id), text: String(row.text), done: Boolean(row.done) }));
   }
   function task(id: string): Task {
-    const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
-    if (!row) throw new HttpError(404, 'Task not found.');
-    return { ...(row as unknown as Task), tagIds: taskTags(id), todos: taskTodos(id) };
+    const row = taskRaw(id);
+    if (!row || row.deletedAt != null) throw new HttpError(404, 'Task not found.');
+    return {
+      id: String(row.id),
+      projectId: String(row.projectId),
+      title: String(row.title),
+      description: String(row.description),
+      priority: String(row.priority) as Task['priority'],
+      dueDate: row.dueDate == null ? null : String(row.dueDate),
+      dueTime: row.dueTime == null ? null : String(row.dueTime),
+      status: String(row.status) as Task['status'],
+      tagIds: taskTags(id),
+      todos: taskTodos(id),
+      createdAt: String(row.createdAt),
+      updatedAt: String(row.updatedAt),
+    };
   }
   function requireProject(id: string) {
-    if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(id)) throw new HttpError(400, 'Project does not exist.');
+    if (!db.prepare('SELECT id FROM projects WHERE id = ? AND deletedAt IS NULL').get(id)) throw new HttpError(400, 'Project does not exist.');
   }
   function requireTags(ids: string[]) {
-    const exists = db.prepare('SELECT id FROM tags WHERE id = ?');
+    const exists = db.prepare('SELECT id FROM tags WHERE id = ? AND deletedAt IS NULL');
     for (const tagId of ids) if (!exists.get(tagId)) throw new HttpError(400, 'Tag does not exist.');
     return ids;
   }
   function requireUniqueTagName(name: string, excludeId = '') {
-    if (db.prepare('SELECT id FROM tags WHERE name = ? COLLATE NOCASE AND id != ?').get(name, excludeId)) {
+    if (db.prepare('SELECT id FROM tags WHERE name = ? COLLATE NOCASE AND id != ? AND deletedAt IS NULL').get(name, excludeId)) {
       throw new HttpError(400, 'A tag with that name already exists.');
     }
   }
@@ -173,6 +253,9 @@ export function openStore(path: string, sqliteModels = false) {
       throw error;
     }
   }
+  function emit(event: BacklogEventDraft) {
+    eventSink(event);
+  }
 
   return {
     modelDocuments,
@@ -207,11 +290,22 @@ export function openStore(path: string, sqliteModels = false) {
         }),
       };
     },
-    projects: () => db.prepare('SELECT * FROM projects ORDER BY createdAt, id').all() as unknown as Project[],
-    tags: () => db.prepare('SELECT * FROM tags ORDER BY name COLLATE NOCASE, id').all() as unknown as Tag[],
+    projects: () => db.prepare(
+      'SELECT id, name, createdAt FROM projects WHERE deletedAt IS NULL ORDER BY createdAt, id',
+    ).all().map(row => projectFromRow(row as Record<string, unknown>)),
+    tags: () => db.prepare(
+      'SELECT id, name, color, createdAt FROM tags WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE, id',
+    ).all().map(row => tagFromRow(row as Record<string, unknown>)),
     tasks() {
-      const rows = db.prepare('SELECT * FROM tasks ORDER BY createdAt, id').all();
-      const links = db.prepare('SELECT taskId, tagId FROM task_tags ORDER BY tagId').all();
+      const rows = db.prepare(`
+        SELECT id, projectId, title, description, priority, dueDate, dueTime, status, createdAt, updatedAt
+        FROM tasks WHERE deletedAt IS NULL ORDER BY createdAt, id
+      `).all();
+      const links = db.prepare(`
+        SELECT tt.taskId, tt.tagId FROM task_tags tt
+        JOIN tags g ON g.id = tt.tagId
+        WHERE g.deletedAt IS NULL ORDER BY tt.tagId
+      `).all();
       const byTask = new Map<string, string[]>();
       for (const link of links) {
         const taskId = String(link.taskId);
@@ -226,75 +320,215 @@ export function openStore(path: string, sqliteModels = false) {
         }]);
       }
       return rows.map(row => ({
-        ...(row as unknown as Task),
+        id: String(row.id),
+        projectId: String(row.projectId),
+        title: String(row.title),
+        description: String(row.description),
+        priority: String(row.priority) as Task['priority'],
+        dueDate: row.dueDate == null ? null : String(row.dueDate),
+        dueTime: row.dueTime == null ? null : String(row.dueTime),
+        status: String(row.status) as Task['status'],
+        createdAt: String(row.createdAt),
+        updatedAt: String(row.updatedAt),
         tagIds: byTask.get(String(row.id)) ?? [],
         todos: todosByTask.get(String(row.id)) ?? [],
       })) as Task[];
     },
     createProject(name: string) {
-      const id = randomUUID();
-      db.prepare('INSERT INTO projects (id, name, createdAt) VALUES (?, ?, ?)').run(id, name, new Date().toISOString());
-      return project(id);
+      return transaction(() => {
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        db.prepare('INSERT INTO projects (id, name, createdAt, updatedAt) VALUES (?, ?, ?, ?)')
+          .run(id, name, now, now);
+        const created = project(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.project.created',
+          environment,
+          subject: `project:${id}`,
+          occurredAt: now,
+          payload: { after: projectEventSnapshot(created, now) },
+        }));
+        return created;
+      });
     },
     updateProject(id: string, name: string) {
-      project(id);
-      db.prepare('UPDATE projects SET name = ? WHERE id = ?').run(name, id);
-      return project(id);
+      return transaction(() => {
+        const row = activeProjectRow(id);
+        const now = new Date().toISOString();
+        db.prepare('UPDATE projects SET name = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL')
+          .run(name, now, id);
+        const updated = project(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.project.updated',
+          environment,
+          subject: `project:${id}`,
+          occurredAt: now,
+          payload: {
+            before: projectEventSnapshot(projectFromRow(row), String(row.updatedAt ?? row.createdAt)),
+            after: projectEventSnapshot(updated, now),
+          },
+        }));
+        return updated;
+      });
     },
     deleteProject(id: string) {
       transaction(() => {
-        const result = db.prepare('DELETE FROM projects WHERE id = ?').run(id);
-        if (!result.changes) throw new HttpError(404, 'Project not found.');
+        const row = activeProjectRow(id);
+        const now = new Date().toISOString();
+        const taskIds = db.prepare('SELECT id FROM tasks WHERE projectId = ? AND deletedAt IS NULL ORDER BY id')
+          .all(id).map(task => String(task.id));
+        db.prepare('UPDATE projects SET deletedAt = ?, updatedAt = ? WHERE id = ?').run(now, now, id);
+        db.prepare('UPDATE tasks SET deletedAt = ?, updatedAt = ? WHERE projectId = ? AND deletedAt IS NULL')
+          .run(now, now, id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.project.deleted',
+          environment,
+          subject: `project:${id}`,
+          occurredAt: now,
+          payload: {
+            after: projectEventSnapshot(projectFromRow(row), now, now),
+            taskIds,
+          },
+        }));
       });
     },
     createTag(input: TagInput) {
-      requireUniqueTagName(input.name);
-      const id = randomUUID();
-      db.prepare('INSERT INTO tags (id, name, color, createdAt) VALUES (?, ?, ?, ?)').run(id, input.name, input.color, new Date().toISOString());
-      return tagRow(id);
+      return transaction(() => {
+        requireUniqueTagName(input.name);
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        const nameKey = input.name.toLowerCase();
+        db.prepare('INSERT INTO tags (id, name, color, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)')
+          .run(id, input.name, input.color, now, now);
+        const created = tagRow(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.tag.created',
+          environment,
+          subject: `tag:${id}`,
+          occurredAt: now,
+          payload: { after: tagEventSnapshot(created, { nameKey, updatedAt: now }) },
+        }));
+        return created;
+      });
     },
     updateTag(id: string, input: Partial<TagInput>) {
-      const previous = tagRow(id);
-      const name = input.name ?? previous.name;
-      const color = input.color ?? previous.color;
-      requireUniqueTagName(name, id);
-      db.prepare('UPDATE tags SET name = ?, color = ? WHERE id = ?').run(name, color, id);
-      return tagRow(id);
+      return transaction(() => {
+        const row = activeTagRow(id);
+        const previous = tagFromRow(row);
+        const name = input.name ?? previous.name;
+        const color = input.color ?? previous.color;
+        const nameKey = name.toLowerCase();
+        requireUniqueTagName(name, id);
+        const now = new Date().toISOString();
+        db.prepare('UPDATE tags SET name = ?, color = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL')
+          .run(name, color, now, id);
+        const updated = tagRow(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.tag.updated',
+          environment,
+          subject: `tag:${id}`,
+          occurredAt: now,
+          payload: {
+            before: tagEventSnapshot(previous, {
+              nameKey: previous.name.toLowerCase(),
+              updatedAt: String(row.updatedAt ?? row.createdAt),
+            }),
+            after: tagEventSnapshot(updated, { nameKey, updatedAt: now }),
+          },
+        }));
+        return updated;
+      });
     },
     deleteTag(id: string) {
-      if (!db.prepare('DELETE FROM tags WHERE id = ?').run(id).changes) throw new HttpError(404, 'Tag not found.');
+      transaction(() => {
+        const row = activeTagRow(id);
+        const previous = tagFromRow(row);
+        const now = new Date().toISOString();
+        const nameKey = previous.name.toLowerCase();
+        db.prepare('UPDATE tags SET deletedAt = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL')
+          .run(now, now, id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.tag.deleted',
+          environment,
+          subject: `tag:${id}`,
+          occurredAt: now,
+          payload: {
+            after: tagEventSnapshot(previous, {
+              nameKey: `deleted:${id}`,
+              deletedNameKey: nameKey,
+              updatedAt: now,
+              deletedAt: now,
+            }),
+          },
+        }));
+      });
     },
     createTask(input: Partial<TaskInput>) {
-      const data = { description: '', priority: 'medium', dueDate: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
-      requireProject(data.projectId);
-      const tagIds = requireTags(data.tagIds ?? []);
+      const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
       const dueTime = resolveDueTime(data.dueDate, input.dueTime);
       const id = randomUUID();
       const now = new Date().toISOString();
-      transaction(() => {
+      return transaction(() => {
+        requireProject(data.projectId);
+        const tagIds = requireTags(data.tagIds ?? []);
+        const todos = data.todos ?? [];
+        const todoIds = todos.map(todo => todo.id);
+        if (new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
         db.prepare(`INSERT INTO tasks (id, projectId, title, description, priority, dueDate, dueTime, status, createdAt, updatedAt)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, now);
         replaceTaskTags(id, tagIds);
-        replaceTaskTodos(id, data.todos ?? []);
+        replaceTaskTodos(id, todos);
+        const created = task(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.task.created',
+          environment,
+          subject: `task:${id}`,
+          occurredAt: now,
+          payload: { after: taskEventSnapshot(created) },
+        }));
+        return created;
       });
-      return task(id);
     },
     updateTask(id: string, input: Partial<TaskInput>) {
-      const previous = task(id);
-      const data = { ...previous, ...input };
-      requireProject(data.projectId);
-      const tagIds = input.tagIds === undefined ? previous.tagIds : requireTags(input.tagIds);
-      const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
-      transaction(() => {
-        db.prepare(`UPDATE tasks SET projectId = ?, title = ?, description = ?, priority = ?, dueDate = ?, dueTime = ?, status = ?, updatedAt = ? WHERE id = ?`)
-          .run(data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, new Date().toISOString(), id);
+      return transaction(() => {
+        const previous = task(id);
+        const data = { ...previous, ...input };
+        requireProject(data.projectId);
+        const tagIds = input.tagIds === undefined ? previous.tagIds : requireTags(input.tagIds);
+        const todos = input.todos === undefined ? previous.todos : input.todos;
+        const todoIds = todos.map(todo => todo.id);
+        if (input.todos !== undefined && new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
+        const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
+        const now = new Date().toISOString();
+        db.prepare(`UPDATE tasks SET projectId = ?, title = ?, description = ?, priority = ?, dueDate = ?, dueTime = ?, status = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL`)
+          .run(data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, id);
         if (input.tagIds !== undefined) replaceTaskTags(id, tagIds);
         if (input.todos !== undefined) replaceTaskTodos(id, input.todos);
+        const updated = task(id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.task.updated',
+          environment,
+          subject: `task:${id}`,
+          occurredAt: now,
+          payload: { before: taskEventSnapshot(previous), after: taskEventSnapshot(updated) },
+        }));
+        return updated;
       });
-      return task(id);
     },
     deleteTask(id: string) {
-      if (!db.prepare('DELETE FROM tasks WHERE id = ?').run(id).changes) throw new HttpError(404, 'Task not found.');
+      transaction(() => {
+        const previous = task(id);
+        const now = new Date().toISOString();
+        db.prepare('UPDATE tasks SET deletedAt = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL')
+          .run(now, now, id);
+        emit(createBacklogEventDraft({
+          type: 'backlog.task.deleted',
+          environment,
+          subject: `task:${id}`,
+          occurredAt: now,
+          payload: { after: taskEventSnapshot(previous, now) },
+        }));
+      });
     },
   };
 }

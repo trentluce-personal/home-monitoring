@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import neo4j, { type Driver, type ManagedTransaction, type Session } from 'neo4j-driver';
+import {
+  createBacklogEventDraft,
+  projectEventSnapshot,
+  resolveBacklogEnvironment,
+  tagEventSnapshot,
+  taskEventSnapshot,
+  type BacklogEnvironment,
+  type BacklogEventDraft,
+  type BacklogEventPayload,
+  type BacklogEventType,
+} from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
 import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
@@ -14,6 +25,9 @@ export interface Neo4jConfig {
   user: string;
   password: string;
   database: string;
+  environment?: BacklogEnvironment;
+  writeMode?: 'direct' | 'events';
+  writeTimeoutMs?: number;
 }
 
 export interface Neo4jBacklogStore extends BacklogStore {
@@ -31,6 +45,62 @@ function properties(value: unknown): Record<string, unknown> {
     if (candidate && typeof candidate === 'object') return candidate as Record<string, unknown>;
   }
   return {};
+}
+
+function projectSnapshot(value: unknown, updatedAt: string, deletedAt?: string): Record<string, unknown> {
+  const p = properties(value);
+  return projectEventSnapshot(
+    { id: String(p.id), name: String(p.name), createdAt: String(p.createdAt) },
+    updatedAt,
+    deletedAt,
+  );
+}
+
+function tagSnapshot(
+  value: unknown,
+  overrides: { nameKey?: string; updatedAt?: string; deletedAt?: string; deletedNameKey?: string } = {},
+): Record<string, unknown> {
+  const p = properties(value);
+  const color = tagColors.includes(p.color as TagColor) ? p.color as TagColor : 'slate';
+  const deletedAt = overrides.deletedAt ?? (p.deletedAt == null ? undefined : String(p.deletedAt));
+  const deletedNameKey = overrides.deletedNameKey
+    ?? (p.deletedNameKey == null ? undefined : String(p.deletedNameKey));
+  return tagEventSnapshot(
+    { id: String(p.id), name: String(p.name), color, createdAt: String(p.createdAt) },
+    {
+      nameKey: overrides.nameKey ?? String(p.nameKey ?? String(p.name).toLowerCase()),
+      updatedAt: overrides.updatedAt ?? String(p.updatedAt ?? p.createdAt),
+      ...(deletedAt === undefined ? {} : { deletedAt }),
+      ...(deletedNameKey === undefined ? {} : { deletedNameKey }),
+    },
+  );
+}
+
+function taskSnapshot(task: Task, deletedAt?: string): Record<string, unknown> {
+  return taskEventSnapshot(task, deletedAt);
+}
+
+export async function appendEvent(tx: ManagedTransaction, event: BacklogEventDraft): Promise<void> {
+  await tx.run(`
+    MERGE (c:EventCounter {id:'global'}) ON CREATE SET c.value = 0
+    SET c.value = c.value + 1
+    CREATE (e:AppEvent {
+      id:$id, seq:c.value, type:$type, version:$version, source:$source,
+      environment:$environment, subject:$subject, occurredAt:$occurredAt,
+      correlationId:$correlationId, causationId:$causationId, payloadJson:$payloadJson
+    })
+  `, {
+    id: event.id,
+    type: event.type,
+    version: event.version,
+    source: event.source,
+    environment: event.environment,
+    subject: event.subject,
+    occurredAt: event.occurredAt,
+    correlationId: event.correlationId,
+    causationId: event.causationId,
+    payloadJson: JSON.stringify(event.payload),
+  });
 }
 
 function projectFrom(value: unknown): Project {
@@ -227,12 +297,22 @@ function agentTokenConflict(error: unknown): boolean {
 }
 
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
+  const environment = config.environment ?? 'dev';
   const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
     connectionTimeout: 10_000,
     maxConnectionPoolSize: 10,
   });
   const session = (database = config.database): Session => driver.session({ database });
+
+  function event(
+    type: BacklogEventType,
+    subject: string,
+    occurredAt: string,
+    payload: BacklogEventPayload,
+  ): BacklogEventDraft {
+    return createBacklogEventDraft({ type, environment, subject, occurredAt, payload });
+  }
 
   function fail(error: unknown): never {
     if (error instanceof HttpError) throw error;
@@ -254,13 +334,19 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
   }
 
   async function assertProject(tx: ManagedTransaction, projectId: string) {
-    const result = await tx.run('MATCH (p:BacklogProject {id:$projectId}) RETURN p LIMIT 1', { projectId });
+    const result = await tx.run(
+      'MATCH (p:BacklogProject {id:$projectId}) WHERE p.deletedAt IS NULL RETURN p LIMIT 1',
+      { projectId },
+    );
     if (!result.records.length) throw new HttpError(400, 'Project does not exist.');
   }
 
   async function assertTags(tx: ManagedTransaction, tagIds: string[]) {
     if (!tagIds.length) return;
-    const result = await tx.run('MATCH (g:BacklogTag) WHERE g.id IN $tagIds RETURN count(g) AS count', { tagIds });
+    const result = await tx.run(
+      'MATCH (g:BacklogTag) WHERE g.id IN $tagIds AND g.deletedAt IS NULL RETURN count(g) AS count',
+      { tagIds },
+    );
     if (Number(result.records[0]?.get('count') ?? 0) !== tagIds.length) throw new HttpError(400, 'Tag does not exist.');
   }
 
@@ -268,7 +354,10 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     return run(async () => {
       const current = session();
       try {
-        const result = await current.executeRead(tx => tx.run('MATCH (g:BacklogTag {id:$id}) RETURN g LIMIT 1', { id }));
+        const result = await current.executeRead(tx => tx.run(
+          'MATCH (g:BacklogTag {id:$id}) WHERE g.deletedAt IS NULL RETURN g LIMIT 1',
+          { id },
+        ));
         if (!result.records.length) throw new HttpError(404, 'Tag not found.');
         return tagFrom(result.records[0]!.get('g'));
       } finally { await current.close(); }
@@ -280,8 +369,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       const current = session();
       try {
         const result = await current.executeRead(tx => tx.run(`
-          MATCH (t:BacklogTask {id:$id})
-          OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag)
+          MATCH (t:BacklogTask {id:$id}) WHERE t.deletedAt IS NULL
+          OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag) WHERE g.deletedAt IS NULL
           WITH t, collect(DISTINCT g.id) AS tagIds
           OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
           RETURN t, tagIds, collect(todo) AS todos
@@ -321,7 +410,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           const result = await current.executeRead(tx => tx.run(
-            'MATCH (p:BacklogProject) RETURN p ORDER BY p.createdAt, p.id',
+            'MATCH (p:BacklogProject) WHERE p.deletedAt IS NULL RETURN p ORDER BY p.createdAt, p.id',
           ));
           return result.records.map(record => projectFrom(record.get('p')));
         } finally { await current.close(); }
@@ -333,7 +422,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           const result = await current.executeRead(tx => tx.run(
-            'MATCH (g:BacklogTag) RETURN g ORDER BY g.nameKey, g.id',
+            'MATCH (g:BacklogTag) WHERE g.deletedAt IS NULL RETURN g ORDER BY g.nameKey, g.id',
           ));
           return result.records.map(record => tagFrom(record.get('g')));
         } finally { await current.close(); }
@@ -345,8 +434,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           const result = await current.executeRead(tx => tx.run(`
-            MATCH (t:BacklogTask)
-            OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag)
+            MATCH (t:BacklogTask) WHERE t.deletedAt IS NULL
+            OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag) WHERE g.deletedAt IS NULL
             WITH t, collect(DISTINCT g.id) AS tagIds
             OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
             WITH t, tagIds, collect(todo) AS todos
@@ -364,10 +453,18 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const createdAt = new Date().toISOString();
         const current = session();
         try {
-          await current.executeWrite(tx => tx.run(
-            'CREATE (p:BacklogProject {id:$id, name:$name, createdAt:$createdAt})',
-            { id, name, createdAt },
-          ));
+          await current.executeWrite(async tx => {
+            await tx.run(
+              'CREATE (p:BacklogProject {id:$id, name:$name, createdAt:$createdAt, updatedAt:$createdAt})',
+              { id, name, createdAt },
+            );
+            await appendEvent(tx, event(
+              'backlog.project.created',
+              `project:${id}`,
+              createdAt,
+              { after: projectEventSnapshot({ id, name, createdAt }, createdAt) },
+            ));
+          });
           return { id, name, createdAt };
         } finally { await current.close(); }
       });
@@ -377,12 +474,31 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       return run(async () => {
         const current = session();
         try {
-          const result = await current.executeWrite(tx => tx.run(
-            'MATCH (p:BacklogProject {id:$id}) SET p.name=$name RETURN p',
-            { id, name },
-          ));
-          if (!result.records.length) throw new HttpError(404, 'Project not found.');
-          return projectFrom(result.records[0]!.get('p'));
+          const result = await current.executeWrite(async tx => {
+            const existing = await tx.run(
+              'MATCH (p:BacklogProject {id:$id}) WHERE p.deletedAt IS NULL RETURN p LIMIT 1',
+              { id },
+            );
+            if (!existing.records.length) throw new HttpError(404, 'Project not found.');
+            const before = existing.records[0]!.get('p');
+            const updatedAt = new Date().toISOString();
+            const updated = await tx.run(
+              'MATCH (p:BacklogProject {id:$id}) WHERE p.deletedAt IS NULL SET p.name=$name, p.updatedAt=$updatedAt RETURN p',
+              { id, name, updatedAt },
+            );
+            const after = updated.records[0]!.get('p');
+            await appendEvent(tx, event(
+              'backlog.project.updated',
+              `project:${id}`,
+              updatedAt,
+              {
+                before: projectSnapshot(before, String(properties(before).updatedAt ?? properties(before).createdAt)),
+                after: projectSnapshot(after, updatedAt),
+              },
+            ));
+            return after;
+          });
+          return projectFrom(result);
         } finally { await current.close(); }
       });
     },
@@ -392,15 +508,36 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           await current.executeWrite(async tx => {
-            const existing = await tx.run('MATCH (p:BacklogProject {id:$id}) RETURN p LIMIT 1', { id });
+            const existing = await tx.run(
+              'MATCH (p:BacklogProject {id:$id}) WHERE p.deletedAt IS NULL RETURN p LIMIT 1',
+              { id },
+            );
             if (!existing.records.length) throw new HttpError(404, 'Project not found.');
+            const projectNode = existing.records[0]!.get('p');
+            const tasks = await tx.run(
+              'MATCH (t:BacklogTask)-[:IN_PROJECT]->(p:BacklogProject {id:$id}) WHERE t.deletedAt IS NULL RETURN t.id AS id ORDER BY t.id',
+              { id },
+            );
+            const taskIds = tasks.records.map(record => String(record.get('id')));
+            const deletedAt = new Date().toISOString();
+            await tx.run(
+              'MATCH (p:BacklogProject {id:$id}) WHERE p.deletedAt IS NULL SET p.deletedAt=$deletedAt, p.updatedAt=$deletedAt',
+              { id, deletedAt },
+            );
             await tx.run(`
               MATCH (t:BacklogTask)-[:IN_PROJECT]->(p:BacklogProject {id:$id})
-              MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
-              DETACH DELETE todo
-            `, { id });
-            await tx.run('MATCH (t:BacklogTask)-[:IN_PROJECT]->(p:BacklogProject {id:$id}) DETACH DELETE t', { id });
-            await tx.run('MATCH (p:BacklogProject {id:$id}) DETACH DELETE p', { id });
+              WHERE t.deletedAt IS NULL
+              SET t.deletedAt=$deletedAt, t.updatedAt=$deletedAt
+            `, { id, deletedAt });
+            await appendEvent(tx, event(
+              'backlog.project.deleted',
+              `project:${id}`,
+              deletedAt,
+              {
+                after: projectSnapshot(projectNode, deletedAt, deletedAt),
+                taskIds,
+              },
+            ));
           });
         } finally { await current.close(); }
       });
@@ -414,12 +551,26 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           await current.executeWrite(async tx => {
-            const existing = await tx.run('MATCH (g:BacklogTag {nameKey:$nameKey}) RETURN g LIMIT 1', { nameKey });
+            const existing = await tx.run(
+              'MATCH (g:BacklogTag {nameKey:$nameKey}) WHERE g.deletedAt IS NULL RETURN g LIMIT 1',
+              { nameKey },
+            );
             if (existing.records.length) throw new HttpError(400, 'A tag with that name already exists.');
             await tx.run(
-              'CREATE (g:BacklogTag {id:$id, name:$name, nameKey:$nameKey, color:$color, createdAt:$createdAt})',
+              'CREATE (g:BacklogTag {id:$id, name:$name, nameKey:$nameKey, color:$color, createdAt:$createdAt, updatedAt:$createdAt})',
               { id, name: input.name, nameKey, color: input.color, createdAt },
             );
+            await appendEvent(tx, event(
+              'backlog.tag.created',
+              `tag:${id}`,
+              createdAt,
+              {
+                after: tagEventSnapshot(
+                  { id, name: input.name, color: input.color, createdAt },
+                  { nameKey, updatedAt: createdAt },
+                ),
+              },
+            ));
           });
           return { id, name: input.name, color: input.color, createdAt };
         } finally { await current.close(); }
@@ -428,24 +579,39 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
 
     updateTag(id: string, input: Partial<TagInput>) {
       return run(async () => {
-        const previous = await readTag(id);
-        const name = input.name ?? previous.name;
-        const color = input.color ?? previous.color;
-        const nameKey = name.toLowerCase();
         const current = session();
         try {
           const result = await current.executeWrite(async tx => {
+            const existing = await tx.run(
+              'MATCH (g:BacklogTag {id:$id}) WHERE g.deletedAt IS NULL RETURN g LIMIT 1',
+              { id },
+            );
+            if (!existing.records.length) throw new HttpError(404, 'Tag not found.');
+            const before = existing.records[0]!.get('g');
+            const previous = tagFrom(before);
+            const name = input.name ?? previous.name;
+            const color = input.color ?? previous.color;
+            const nameKey = name.toLowerCase();
             const collision = await tx.run(
-              'MATCH (g:BacklogTag {nameKey:$nameKey}) WHERE g.id <> $id RETURN g LIMIT 1',
+              'MATCH (g:BacklogTag {nameKey:$nameKey}) WHERE g.id <> $id AND g.deletedAt IS NULL RETURN g LIMIT 1',
               { nameKey, id },
             );
             if (collision.records.length) throw new HttpError(400, 'A tag with that name already exists.');
-            return tx.run(
-              'MATCH (g:BacklogTag {id:$id}) SET g.name=$name, g.nameKey=$nameKey, g.color=$color RETURN g',
-              { id, name, nameKey, color },
+            const updatedAt = new Date().toISOString();
+            const updated = await tx.run(
+              'MATCH (g:BacklogTag {id:$id}) WHERE g.deletedAt IS NULL SET g.name=$name, g.nameKey=$nameKey, g.color=$color, g.updatedAt=$updatedAt RETURN g',
+              { id, name, nameKey, color, updatedAt },
             );
+            const after = updated.records[0]!.get('g');
+            await appendEvent(tx, event(
+              'backlog.tag.updated',
+              `tag:${id}`,
+              updatedAt,
+              { before: tagSnapshot(before), after: tagSnapshot(after) },
+            ));
+            return after;
           });
-          return tagFrom(result.records[0]!.get('g'));
+          return tagFrom(result);
         } finally { await current.close(); }
       });
     },
@@ -454,11 +620,26 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       return run(async () => {
         const current = session();
         try {
-          const result = await current.executeWrite(tx => tx.run(
-            'MATCH (g:BacklogTag {id:$id}) WITH g DETACH DELETE g RETURN count(*) AS deleted',
-            { id },
-          ));
-          if (Number(result.records[0]?.get('deleted') ?? 0) === 0) throw new HttpError(404, 'Tag not found.');
+          await current.executeWrite(async tx => {
+            const existing = await tx.run(
+              'MATCH (g:BacklogTag {id:$id}) WHERE g.deletedAt IS NULL RETURN g LIMIT 1',
+              { id },
+            );
+            if (!existing.records.length) throw new HttpError(404, 'Tag not found.');
+            const tagNode = existing.records[0]!.get('g');
+            const nameKey = String(properties(tagNode).nameKey ?? String(properties(tagNode).name).toLowerCase());
+            const deletedAt = new Date().toISOString();
+            const deleted = await tx.run(
+              'MATCH (g:BacklogTag {id:$id}) WHERE g.deletedAt IS NULL SET g.deletedAt=$deletedAt, g.updatedAt=$deletedAt, g.deletedNameKey=$nameKey, g.nameKey=$tombstone RETURN g',
+              { id, deletedAt, nameKey, tombstone: `deleted:${id}` },
+            );
+            await appendEvent(tx, event(
+              'backlog.tag.deleted',
+              `tag:${id}`,
+              deletedAt,
+              { after: tagSnapshot(deleted.records[0]!.get('g')) },
+            ));
+          });
         } finally { await current.close(); }
       });
     },
@@ -483,7 +664,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               if (existing.records.length) throw new HttpError(400, 'To-do ID is already in use.');
             }
             await tx.run(`
-              MATCH (p:BacklogProject {id:$projectId})
+              MATCH (p:BacklogProject {id:$projectId}) WHERE p.deletedAt IS NULL
               CREATE (t:BacklogTask {
                 id:$id, projectId:$projectId, title:$title, description:$description,
                 priority:$priority, dueDate:$dueDate, dueTime:$dueTime, status:$status,
@@ -497,7 +678,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             });
             if (tagIds.length) {
               await tx.run(
-                'MATCH (t:BacklogTask {id:$id}), (g:BacklogTag) WHERE g.id IN $tagIds MERGE (t)-[:TAGGED_WITH]->(g)',
+                'MATCH (t:BacklogTask {id:$id}), (g:BacklogTag) WHERE g.id IN $tagIds AND g.deletedAt IS NULL MERGE (t)-[:TAGGED_WITH]->(g)',
                 { id, tagIds },
               );
             }
@@ -513,6 +694,27 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 CREATE (t)-[:HAS_TODO]->(todo)
               `, { todos: todos.map((todo, position) => ({ ...todo, position })), id, createdAt });
             }
+            await appendEvent(tx, event(
+              'backlog.task.created',
+              `task:${id}`,
+              createdAt,
+              {
+                after: taskEventSnapshot({
+                  id,
+                  projectId: data.projectId,
+                  title: data.title,
+                  description: data.description,
+                  priority: data.priority,
+                  dueDate: data.dueDate,
+                  dueTime,
+                  status: data.status,
+                  tagIds,
+                  todos,
+                  createdAt,
+                  updatedAt: createdAt,
+                }),
+              },
+            ));
           });
           return {
             id, projectId: data.projectId, title: data.title, description: data.description,
@@ -535,7 +737,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const updatedAt = new Date().toISOString();
         const current = session();
         try {
-          await current.executeWrite(async tx => {
+          const after = await current.executeWrite(async tx => {
             await assertProject(tx, data.projectId);
             if (input.tagIds !== undefined) await assertTags(tx, tagIds);
             if (input.todos !== undefined && todoIds.length) {
@@ -547,7 +749,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               if (conflict.records.length) throw new HttpError(400, 'To-do ID is already in use.');
             }
             await tx.run(`
-              MATCH (t:BacklogTask {id:$id})
+              MATCH (t:BacklogTask {id:$id}) WHERE t.deletedAt IS NULL
               SET t.projectId=$projectId, t.title=$title, t.description=$description,
                   t.priority=$priority, t.dueDate=$dueDate, t.dueTime=$dueTime,
                   t.status=$status, t.updatedAt=$updatedAt
@@ -558,7 +760,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             if (data.projectId !== previous.projectId) {
               await tx.run('MATCH (t:BacklogTask {id:$id}) OPTIONAL MATCH (t)-[r:IN_PROJECT]->() DELETE r', { id });
               await tx.run(
-                'MATCH (t:BacklogTask {id:$id}), (p:BacklogProject {id:$projectId}) CREATE (t)-[:IN_PROJECT]->(p)',
+                'MATCH (t:BacklogTask {id:$id}), (p:BacklogProject {id:$projectId}) WHERE p.deletedAt IS NULL CREATE (t)-[:IN_PROJECT]->(p)',
                 { id, projectId: data.projectId },
               );
             }
@@ -566,7 +768,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               await tx.run('MATCH (t:BacklogTask {id:$id}) OPTIONAL MATCH (t)-[r:TAGGED_WITH]->() DELETE r', { id });
               if (tagIds.length) {
                 await tx.run(
-                  'MATCH (t:BacklogTask {id:$id}), (g:BacklogTag) WHERE g.id IN $tagIds MERGE (t)-[:TAGGED_WITH]->(g)',
+                  'MATCH (t:BacklogTask {id:$id}), (g:BacklogTag) WHERE g.id IN $tagIds AND g.deletedAt IS NULL MERGE (t)-[:TAGGED_WITH]->(g)',
                   { id, tagIds },
                 );
               }
@@ -589,12 +791,23 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 DETACH DELETE todo
               `, { id, todoIds });
             }
+            const result = {
+              id, projectId: data.projectId, title: data.title, description: data.description,
+              priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
+              tagIds, todos, createdAt: previous.createdAt, updatedAt,
+            };
+            await appendEvent(tx, event(
+              'backlog.task.updated',
+              `task:${id}`,
+              updatedAt,
+              {
+                before: taskEventSnapshot(previous),
+                after: taskEventSnapshot(result),
+              },
+            ));
+            return result;
           });
-          return {
-            id, projectId: data.projectId, title: data.title, description: data.description,
-            priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
-            tagIds, todos, createdAt: previous.createdAt, updatedAt,
-          };
+          return after;
         } finally { await current.close(); }
       });
     },
@@ -604,10 +817,30 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const current = session();
         try {
           await current.executeWrite(async tx => {
-            const existing = await tx.run('MATCH (t:BacklogTask {id:$id}) RETURN t LIMIT 1', { id });
+            const existing = await tx.run(`
+              MATCH (t:BacklogTask {id:$id}) WHERE t.deletedAt IS NULL
+              OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag) WHERE g.deletedAt IS NULL
+              WITH t, collect(DISTINCT g.id) AS tagIds
+              RETURN t, tagIds
+              LIMIT 1
+            `, { id });
             if (!existing.records.length) throw new HttpError(404, 'Task not found.');
-            await tx.run('MATCH (t:BacklogTask {id:$id})-[:HAS_TODO]->(todo:BacklogTodo) DETACH DELETE todo', { id });
-            await tx.run('MATCH (t:BacklogTask {id:$id}) DETACH DELETE t', { id });
+            const before = taskFrom(
+              existing.records[0]!.get('t'),
+              existing.records[0]!.get('tagIds'),
+              [],
+            );
+            const deletedAt = new Date().toISOString();
+            await tx.run(
+              'MATCH (t:BacklogTask {id:$id}) WHERE t.deletedAt IS NULL SET t.deletedAt=$deletedAt, t.updatedAt=$deletedAt',
+              { id, deletedAt },
+            );
+            await appendEvent(tx, event(
+              'backlog.task.deleted',
+              `task:${id}`,
+              deletedAt,
+              { after: taskEventSnapshot(before, deletedAt) },
+            ));
           });
         } finally { await current.close(); }
       });
@@ -1199,17 +1432,34 @@ export async function openConfiguredBacklogStore(env: NodeJS.ProcessEnv = proces
   if (!uri) throw new Error('NEO4J_URI is required when BACKLOG_STORE=neo4j.');
   const password = env.NEO4J_PASSWORD;
   if (!password) throw new Error('NEO4J_PASSWORD is required when using the Neo4j backlog store.');
-  const store = openNeo4jBacklogStore({
+  const writeMode = env.BACKLOG_WRITE_MODE ?? 'direct';
+  if (writeMode !== 'direct' && writeMode !== 'events') {
+    throw new Error('BACKLOG_WRITE_MODE must be direct or events.');
+  }
+  const rawTimeout = env.BACKLOG_WRITE_TIMEOUT_MS;
+  const writeTimeoutMs = rawTimeout === undefined ? 2000 : Number(rawTimeout);
+  if (!Number.isInteger(writeTimeoutMs) || writeTimeoutMs < 100 || writeTimeoutMs > 30000) {
+    throw new Error('BACKLOG_WRITE_TIMEOUT_MS must be an integer between 100 and 30000.');
+  }
+  const config: Neo4jConfig = {
     uri,
     user: env.NEO4J_USER || 'neo4j',
     password,
     database: env.NEO4J_DATABASE || 'neo4j',
-  });
+    environment: resolveBacklogEnvironment(env.ENVIRONMENT),
+    writeMode,
+    writeTimeoutMs,
+  };
+  const store = openNeo4jBacklogStore(config);
   try {
     await store.ready();
   } catch (error) {
     await store.close();
     throw new Error(`Unable to initialize the Neo4j backlog store: ${(error as Error).message}`);
+  }
+  if (writeMode === 'events') {
+    const { createEventsBacklogStore } = await import('./neo4j-events-store.ts');
+    return createEventsBacklogStore(store, config);
   }
   return store;
 }

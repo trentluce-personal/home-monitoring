@@ -239,7 +239,7 @@ export function DeleteConfirmation({ kind, name, taskCount, onClose, onConfirm }
     finally { pending.current = false; setBusy(false); }
   }
   return <Dialog title={`Delete this ${kind}?`} onClose={onClose} busy={busy}>
-    <p className="delete-description">“<strong>{name}</strong>” will be permanently deleted.{kind === 'project' && taskCount === 1 && <> Its 1 task will also be deleted.</>}{kind === 'project' && (taskCount ?? 0) > 1 && <> All {taskCount} tasks in this project will also be deleted.</>}{kind === 'tag' && taskCount === 1 && <> It will be removed from 1 task.</>}{kind === 'tag' && (taskCount ?? 0) > 1 && <> It will be removed from {taskCount} tasks.</>} This cannot be undone.</p>
+    <p className="delete-description">“<strong>{name}</strong>” will be deleted.{kind === 'project' && taskCount === 1 && <> Its 1 task will also be deleted.</>}{kind === 'project' && (taskCount ?? 0) > 1 && <> All {taskCount} tasks in this project will also be deleted.</>}{kind === 'tag' && taskCount === 1 && <> It will be removed from 1 task.</>}{kind === 'tag' && (taskCount ?? 0) > 1 && <> It will be removed from {taskCount} tasks.</>} This cannot be undone in the app.</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions"><div className="action-spacer" /><button className="button secondary" data-dialog-initial-focus disabled={busy} onClick={onClose}>Keep {kind}</button><button ref={deleteRef} className="button danger" aria-disabled={busy} onClick={remove}>{busy ? 'Deleting…' : `Delete ${kind}`}</button></div>
   </Dialog>;

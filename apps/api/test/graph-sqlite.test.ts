@@ -119,7 +119,7 @@ test('fresh dry-run is read-only and apply preserves exact bytes of named and le
     assert.deepEqual(Buffer.from(rows[0]!.bytes as Uint8Array), source.get(f.file(a)));
     assert.deepEqual(Buffer.from(rows[1]!.bytes as Uint8Array), source.get(f.file(c)));
     assert.deepEqual(Buffer.from(db.prepare('SELECT CAST(document AS BLOB) AS bytes FROM legacy_graph_document').get()!.bytes as Uint8Array), source.get(f.modelPath));
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4);
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 5);
   } finally { db.close(); }
   for (const [path, bytes] of source) assert.deepEqual(await readFile(path), bytes);
   const api = await f.serve('sqlite');
@@ -210,7 +210,7 @@ test('consistent backlog v1 can cut over and migrate dueTime on startup', async 
   assert.equal(readVersion(), 1);
   const api = await f.serve('sqlite');
   assert.equal((await api('models')).status, 200);
-  assert.equal(readVersion(), 4);
+  assert.equal(readVersion(), 5);
 });
 
 test('unused index corruption blocks import preflight and the write transaction without changing bytes', async t => {

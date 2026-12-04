@@ -86,8 +86,9 @@ in order (frontend stops first); a failed restart stops the development session.
 Frontend hot reload remains handled by Vite.
 
 Start by creating a project, then add tasks to it. The database starts empty.
-Deleting a project also permanently deletes its tasks; the interface asks for
-confirmation. Search and filters run locally over the loaded tasks.
+Deleting a project soft-deletes its tasks; they disappear from reads and remain
+restorable. The interface asks for confirmation. Search and filters run locally
+over the loaded tasks.
 
 ### Theme and motion
 
@@ -128,7 +129,14 @@ Projects, tasks, and tags live in Neo4j when `BACKLOG_STORE=neo4j` or when
 `NEO4J_URI` is set. Data-model graphs stay in SQLite and model JSON. The API
 applies the backlog uniqueness constraints and indexes with `IF NOT EXISTS`
 before it starts listening, and startup fails if Neo4j is selected but
-unreachable.
+unreachable. Every successful backlog mutation appends an immutable `:AppEvent`
+in the same transaction; set `ENVIRONMENT` to `dev`, `nonprod`, or `prod` so
+events carry the right environment. Phase 2 (`BACKLOG_WRITE_MODE=events`)
+requires `graph-consumer` with `PROJECTION_MODE=delegated`; the app appends
+events only and waits up to `BACKLOG_WRITE_TIMEOUT_MS` for the projection before
+responding. If the consumer is unavailable, the write returns 503 after the
+timeout; the event remains in `:AppEvent` and is projected when the consumer
+recovers. Clients may retry; projections are idempotent.
 
 Server-side configuration only:
 
@@ -694,6 +702,9 @@ Optional environment variables for the API:
 | `NEO4J_USER` | `neo4j` | Neo4j username |
 | `NEO4J_PASSWORD` | none | Neo4j password; required for Neo4j |
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
+| `BACKLOG_WRITE_MODE` | `direct` | `direct` (app writes domain nodes) or `events` (Phase 2: append only; the consumer projects `Backlog*`) |
+| `BACKLOG_WRITE_TIMEOUT_MS` | `2000` | Phase 2 wait for the consumer projection |
+| `ENVIRONMENT` | `dev` | Event envelope environment: `dev`, `nonprod`, or `prod` |
 | `SECRETS_KEY_PATH` | `/var/lib/forge/secrets.key` | Secrets encryption key; create the file with mode `0600` |
 | `PUBLIC_ORIGINS` | none | Comma-separated allowed UI/agent origins; `PUBLIC_ORIGIN` remains a single-origin fallback |
 | `AGENT_ORIGIN` | none | Agent host origin; enables agent routes on that host |
@@ -860,11 +871,11 @@ workspaces.
 JSON endpoints under `/api`:
 
 - `GET /projects`, `POST /projects` with `{name}`.
-- `PATCH /projects/:id` with `{name}`, `DELETE /projects/:id` (cascades tasks).
+- `PATCH /projects/:id` with `{name}`, `DELETE /projects/:id` (soft-deletes the project and its tasks).
 - `GET /tags`, `POST /tags` with `{name,color}`.
-- `PATCH /tags/:id` with `{name?,color?}`, `DELETE /tags/:id` (removes its task assignments).
+- `PATCH /tags/:id` with `{name?,color?}`, `DELETE /tags/:id` (soft-deletes the tag; task assignments are retained but filtered).
 - `GET /tasks`, `POST /tasks` with `{projectId,title,description?,priority?,dueDate?,dueTime?,status?,tagIds?,todos?}`.
-- `PATCH /tasks/:id` with any of those task fields; `DELETE /tasks/:id`.
+- `PATCH /tasks/:id` with any of those task fields; `DELETE /tasks/:id` (soft-deletes the task).
 - Tasks include an ordered `todos` list of `{id,text,done}` items. Up to 100
   items are allowed per task, each text is at most 500 characters, and each ID
   is a unique UUIDv4 across all tasks. Omitting `todos` from a PATCH preserves

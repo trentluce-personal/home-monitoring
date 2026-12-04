@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thelucelab.com/schemas/backlog-event.v1.json",
+  "title": "Backlog event envelope",
+  "description": "Immutable AppEvent envelope stored in Graph and delivered through Redis Streams.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "seq",
+    "type",
+    "version",
+    "source",
+    "environment",
+    "subject",
+    "occurredAt",
+    "correlationId",
+    "causationId",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "seq": { "type": "integer", "minimum": 1 },
+    "type": {
+      "type": "string",
+      "enum": [
+        "backlog.project.created",
+        "backlog.project.updated",
+        "backlog.project.deleted",
+        "backlog.tag.created",
+        "backlog.tag.updated",
+        "backlog.tag.deleted",
+        "backlog.task.created",
+        "backlog.task.updated",
+        "backlog.task.deleted"
+      ]
+    },
+    "version": { "const": 1 },
+    "source": { "const": "backlog-tracker" },
+    "environment": { "type": "string", "enum": ["dev", "nonprod", "prod"] },
+    "subject": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*:[^\\s]+$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "correlationId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "causationId": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["after"],
+      "properties": {
+        "before": { "type": "object" },
+        "after": { "type": "object" },
+        "taskIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

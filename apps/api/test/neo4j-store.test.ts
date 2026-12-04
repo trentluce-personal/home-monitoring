@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import neo4j from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
 import { openNeo4jBacklogStore } from '../src/neo4j-store.ts';
 import { assert } from './expected-v3.ts';
@@ -38,6 +39,21 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   const base = `http://127.0.0.1:${address.port}`;
   const projects: string[] = [];
   const tags: string[] = [];
+  const database = process.env.NEO4J_TEST_DATABASE ?? 'neo4j';
+  const driver = neo4j.driver(
+    uri!,
+    neo4j.auth.basic(process.env.NEO4J_TEST_USER ?? 'neo4j', password!),
+    { disableLosslessIntegers: true },
+  );
+
+  async function read(cypher: string, params: Record<string, unknown> = {}) {
+    const session = driver.session({ database });
+    try {
+      return (await session.run(cypher, params)).records;
+    } finally {
+      await session.close();
+    }
+  }
 
   async function request(path: string, method = 'GET', body?: unknown) {
     const response = await fetch(base + path, {
@@ -55,6 +71,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     server.close();
     server.closeAllConnections();
     await closed;
+    await driver.close();
     await backlogStore.close();
     await rm(directory, { recursive: true, force: true });
   });
@@ -101,6 +118,26 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     { id: secondTodo.id, text: 'Second step', done: true },
   ]);
 
+  const createdEvents = await read(`
+    MATCH (e:AppEvent) WHERE e.subject IN $subjects
+    RETURN e.type AS type, e.seq AS seq, e.payloadJson AS payloadJson
+    ORDER BY e.seq
+  `, {
+    subjects: [
+      `project:${project.data.project.id}`,
+      `tag:${tag.data.tag.id}`,
+      `task:${task.data.task.id}`,
+    ],
+  });
+  assert.deepEqual(createdEvents.map(record => record.get('type')), [
+    'backlog.project.created',
+    'backlog.tag.created',
+    'backlog.task.created',
+  ]);
+  assert.ok(createdEvents.every((record, index) => index === 0 || Number(record.get('seq')) > Number(createdEvents[index - 1]!.get('seq'))));
+  const taskPayload = JSON.parse(String(createdEvents[2]!.get('payloadJson'))) as { after: { title: string } };
+  assert.equal(taskPayload.after.title, 'Neo4j task');
+
   const listed = await request('/api/tasks');
   assert.equal(listed.status, 200);
   assert.deepEqual(listed.data.tasks.find((candidate: { id: string }) => candidate.id === task.data.task.id), task.data.task);
@@ -139,6 +176,25 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   const remaining = await request('/api/tasks');
   assert.equal(remaining.data.tasks.some((candidate: { id: string }) => candidate.id === task.data.task.id), false);
 
+  const deletedNodes = await read(`
+    MATCH (p:BacklogProject {id:$projectId})
+    MATCH (t:BacklogTask {id:$taskId})
+    OPTIONAL MATCH (t)-[:IN_PROJECT]->(p)
+    OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
+    RETURN p.deletedAt AS projectDeletedAt, t.deletedAt AS taskDeletedAt,
+           count(DISTINCT todo) AS todos, count(DISTINCT p) AS projects
+  `, { projectId: second.data.project.id, taskId: task.data.task.id });
+  assert.notEqual(deletedNodes[0]?.get('projectDeletedAt'), null);
+  assert.notEqual(deletedNodes[0]?.get('taskDeletedAt'), null);
+  assert.ok(Number(deletedNodes[0]?.get('todos')) >= 1);
+  assert.equal(Number(deletedNodes[0]?.get('projects')), 1);
+  const deletedEvent = await read(
+    'MATCH (e:AppEvent {type:"backlog.project.deleted", subject:$subject}) RETURN e.payloadJson AS payloadJson',
+    { subject: `project:${second.data.project.id}` },
+  );
+  const deletedPayload = JSON.parse(String(deletedEvent[0]?.get('payloadJson'))) as { taskIds: string[] };
+  assert.deepEqual(deletedPayload.taskIds, [task.data.task.id]);
+
   const fourth = await request('/api/projects', 'POST', { name: `Neo4j project four ${suffix}` });
   assert.equal(fourth.status, 201);
   projects.push(fourth.data.project.id);
@@ -147,11 +203,38 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     title: 'Reused todo',
     todos: [{ id: cascadeTodo.id, text: 'Fresh after cascade', done: false }],
   });
-  assert.equal(reusedTodo.status, 201);
-  assert.deepEqual(reusedTodo.data.task.todos, [{ id: cascadeTodo.id, text: 'Fresh after cascade', done: false }]);
+  assert.equal(reusedTodo.status, 400);
+  const freshTodoId = randomUUID();
+  const freshTodo = await request('/api/tasks', 'POST', {
+    projectId: fourth.data.project.id,
+    title: 'Fresh todo',
+    todos: [{ id: freshTodoId, text: 'Fresh after soft delete', done: false }],
+  });
+  assert.equal(freshTodo.status, 201);
+  assert.deepEqual(freshTodo.data.task.todos, [
+    { id: freshTodoId, text: 'Fresh after soft delete', done: false },
+  ]);
 
   assert.equal((await request(`/api/tags/${tag.data.tag.id}`, 'DELETE')).status, 204);
   assert.equal((await request(`/api/tags/${tag.data.tag.id}`, 'DELETE')).status, 404);
+  const tagNode = (await read('MATCH (g:BacklogTag {id:$id}) RETURN g', { id: tag.data.tag.id }))[0]?.get('g');
+  assert.equal(tagNode.properties.nameKey, `deleted:${tag.data.tag.id}`);
+  assert.equal(tagNode.properties.deletedNameKey, `neo4j-tag-${suffix}`);
+  const reusedTag = await request('/api/tags', 'POST', { name: `neo4j-tag-${suffix}`, color: 'gold' });
+  assert.equal(reusedTag.status, 201);
+  tags.push(reusedTag.data.tag.id);
+
+  const restoredAt = new Date().toISOString();
+  await read(
+    'MATCH (p:BacklogProject {id:$projectId}) SET p.deletedAt = null, p.updatedAt = $now',
+    { projectId: second.data.project.id, now: restoredAt },
+  );
+  await read(
+    'MATCH (t:BacklogTask {id:$taskId}) SET t.deletedAt = null, t.updatedAt = $now',
+    { taskId: task.data.task.id, now: restoredAt },
+  );
+  const restored = await request('/api/tasks');
+  assert.ok(restored.data.tasks.some((candidate: { id: string }) => candidate.id === task.data.task.id));
 
   const missingProject = await request('/api/tasks', 'POST', { projectId: randomUUID(), title: 'Missing project' });
   assert.equal(missingProject.status, 400);
@@ -163,7 +246,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
 
   const status = await request('/api/status');
   assert.equal(status.status, 200);
-  assert.deepEqual(status.data, { ok: true, store: 'neo4j', graph: 'connected' });
+  assert.deepEqual(status.data, { ok: true, store: 'neo4j', graph: 'connected', publicAccess: false });
 
   const monitorDatabase = process.env.NEO4J_TEST_DATABASE ?? 'neo4j';
   const monitor = await request('/api/graph/monitor');
