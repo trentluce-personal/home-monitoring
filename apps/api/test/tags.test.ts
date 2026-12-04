@@ -151,7 +151,7 @@ test('a v3 database gains task to-dos without changing existing rows', async (t)
     assert.equal(store.backendSchema().userVersion, 5);
     assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
       dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated',
-      tagIds: ['tag1'], todos: [] }]);
+      tagIds: ['tag1'], blockedBy: [], todos: [] }]);
     const todo = { id: randomUUID(), text: 'First', done: false };
     assert.deepEqual(store.updateTask('t1', { todos: [todo] }).todos, [todo]);
     assert.deepEqual(store.updateTask('t1', { todos: [] }).todos, []);
@@ -193,7 +193,7 @@ test('a v2 database upgrades to tags without changing existing rows', async (t) 
     assert.equal(store.backendSchema().userVersion, 5);
     assert.deepEqual(store.projects().map(row => ({ ...row })), [{ id: 'p1', name: 'Project', createdAt: 'created' }]);
     assert.deepEqual(store.tasks(), [{ id: 't1', projectId: 'p1', title: 'Task', description: 'Details', priority: 'high',
-      dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated', tagIds: [], todos: [] }]);
+      dueDate: '2028-02-29', dueTime: null, status: 'in_progress', createdAt: 'created', updatedAt: 'updated', tagIds: [], blockedBy: [], todos: [] }]);
     const tag = store.createTag({ name: 'Migrated', color: 'teal' });
     assert.deepEqual(store.updateTask('t1', { tagIds: [tag.id] }).tagIds, [tag.id]);
   } finally { store.close(); }

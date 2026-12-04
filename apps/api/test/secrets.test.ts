@@ -203,6 +203,12 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await service.authorize(created.token, 'read:secrets', environment.id);
   await assert.rejects(service.authorize(created.token, 'read:secrets', other.id), (error: unknown) => error instanceof HttpError && error.status === 403);
   await assert.rejects(service.authorize(created.token, 'read:models'), (error: unknown) => error instanceof HttpError && error.status === 403);
+  await assert.rejects(service.authorize(created.token, 'write:backlog'), (error: unknown) => error instanceof HttpError && error.status === 403);
+
+  const writer = await service.createToken({ name: 'Writer', scopes: ['write:backlog'] });
+  await service.authorize(writer.token, 'read:backlog');
+  await service.authorize(writer.token, 'write:backlog');
+  await assert.rejects(service.authorize(writer.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
 
   await service.revokeToken(created.id);
   await assert.rejects(service.validateToken(created.token), (error: unknown) => error instanceof HttpError && error.status === 401);

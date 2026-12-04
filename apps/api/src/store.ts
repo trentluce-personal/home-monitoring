@@ -110,6 +110,13 @@ function migrateBacklog(db: DatabaseSync) {
         UPDATE tags SET updatedAt = createdAt WHERE updatedAt IS NULL;
         DROP INDEX IF EXISTS tags_name_unique;
         CREATE UNIQUE INDEX IF NOT EXISTS tags_name_active_unique ON tags(name COLLATE NOCASE) WHERE deletedAt IS NULL;
+        CREATE TABLE task_blockers (
+          taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          blockerId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          PRIMARY KEY (taskId, blockerId),
+          CHECK (taskId <> blockerId)
+        );
+        CREATE INDEX task_blockers_blockerId ON task_blockers(blockerId);
         PRAGMA user_version = 5;
       `);
     }
@@ -190,6 +197,14 @@ export function openStore(
     return db.prepare('SELECT id, text, done FROM task_todos WHERE taskId = ? ORDER BY position, id').all(id)
       .map(row => ({ id: String(row.id), text: String(row.text), done: Boolean(row.done) }));
   }
+  function taskBlockers(id: string): string[] {
+    return db.prepare(`
+      SELECT tb.blockerId FROM task_blockers tb
+      JOIN tasks b ON b.id = tb.blockerId
+      WHERE tb.taskId = ? AND b.deletedAt IS NULL
+      ORDER BY tb.blockerId
+    `).all(id).map(row => String(row.blockerId));
+  }
   function task(id: string): Task {
     const row = taskRaw(id);
     if (!row || row.deletedAt != null) throw new HttpError(404, 'Task not found.');
@@ -203,6 +218,7 @@ export function openStore(
       dueTime: row.dueTime == null ? null : String(row.dueTime),
       status: String(row.status) as Task['status'],
       tagIds: taskTags(id),
+      blockedBy: taskBlockers(id),
       todos: taskTodos(id),
       createdAt: String(row.createdAt),
       updatedAt: String(row.updatedAt),
@@ -225,6 +241,37 @@ export function openStore(
     db.prepare('DELETE FROM task_tags WHERE taskId = ?').run(taskId);
     const insert = db.prepare('INSERT INTO task_tags (taskId, tagId) VALUES (?, ?)');
     for (const tagId of ids) insert.run(taskId, tagId);
+  }
+  function requireBlockers(taskId: string, ids: string[]) {
+    if (!ids.length) return;
+    if (ids.includes(taskId)) throw new HttpError(400, 'A task cannot block itself.');
+    const exists = db.prepare('SELECT id FROM tasks WHERE id = ? AND deletedAt IS NULL');
+    for (const blockerId of ids) if (!exists.get(blockerId)) throw new HttpError(400, 'Blocked-by task does not exist.');
+    const byTask = new Map<string, string[]>();
+    for (const edge of db.prepare('SELECT taskId, blockerId FROM task_blockers').all()) {
+      const from = String(edge.taskId);
+      byTask.set(from, [...(byTask.get(from) ?? []), String(edge.blockerId)]);
+    }
+    function reaches(start: string, target: string) {
+      const seen = new Set<string>();
+      const stack = [start];
+      while (stack.length) {
+        const current = stack.pop()!;
+        if (current === target) return true;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        stack.push(...(byTask.get(current) ?? []));
+      }
+      return false;
+    }
+    for (const blockerId of ids) {
+      if (reaches(blockerId, taskId)) throw new HttpError(400, 'Blocked-by tasks would create a cycle.');
+    }
+  }
+  function replaceTaskBlockers(taskId: string, ids: string[]) {
+    db.prepare('DELETE FROM task_blockers WHERE taskId = ?').run(taskId);
+    const insert = db.prepare('INSERT INTO task_blockers (taskId, blockerId) VALUES (?, ?)');
+    for (const blockerId of ids) insert.run(taskId, blockerId);
   }
   function replaceTaskTodos(taskId: string, todos: TodoItem[]) {
     const now = new Date().toISOString();
@@ -319,6 +366,17 @@ export function openStore(
           id: String(row.id), text: String(row.text), done: Boolean(row.done),
         }]);
       }
+      const blockerRows = db.prepare(`
+        SELECT tb.taskId, tb.blockerId FROM task_blockers tb
+        JOIN tasks b ON b.id = tb.blockerId
+        WHERE b.deletedAt IS NULL
+        ORDER BY tb.blockerId
+      `).all();
+      const blockersByTask = new Map<string, string[]>();
+      for (const row of blockerRows) {
+        const taskId = String(row.taskId);
+        blockersByTask.set(taskId, [...(blockersByTask.get(taskId) ?? []), String(row.blockerId)]);
+      }
       return rows.map(row => ({
         id: String(row.id),
         projectId: String(row.projectId),
@@ -331,6 +389,7 @@ export function openStore(
         createdAt: String(row.createdAt),
         updatedAt: String(row.updatedAt),
         tagIds: byTask.get(String(row.id)) ?? [],
+        blockedBy: blockersByTask.get(String(row.id)) ?? [],
         todos: todosByTask.get(String(row.id)) ?? [],
       })) as Task[];
     },
@@ -464,19 +523,22 @@ export function openStore(
       });
     },
     createTask(input: Partial<TaskInput>) {
-      const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
+      const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], blockedBy: [], todos: [], ...input } as TaskInput;
       const dueTime = resolveDueTime(data.dueDate, input.dueTime);
       const id = randomUUID();
       const now = new Date().toISOString();
       return transaction(() => {
         requireProject(data.projectId);
         const tagIds = requireTags(data.tagIds ?? []);
+        const blockedBy = data.blockedBy ?? [];
+        requireBlockers(id, blockedBy);
         const todos = data.todos ?? [];
         const todoIds = todos.map(todo => todo.id);
         if (new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
         db.prepare(`INSERT INTO tasks (id, projectId, title, description, priority, dueDate, dueTime, status, createdAt, updatedAt)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, now);
         replaceTaskTags(id, tagIds);
+        replaceTaskBlockers(id, blockedBy);
         replaceTaskTodos(id, todos);
         const created = task(id);
         emit(createBacklogEventDraft({
@@ -495,14 +557,17 @@ export function openStore(
         const data = { ...previous, ...input };
         requireProject(data.projectId);
         const tagIds = input.tagIds === undefined ? previous.tagIds : requireTags(input.tagIds);
+        const blockedBy = input.blockedBy === undefined ? previous.blockedBy : input.blockedBy;
         const todos = input.todos === undefined ? previous.todos : input.todos;
         const todoIds = todos.map(todo => todo.id);
         if (input.todos !== undefined && new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
         const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
         const now = new Date().toISOString();
+        if (input.blockedBy !== undefined) requireBlockers(id, blockedBy);
         db.prepare(`UPDATE tasks SET projectId = ?, title = ?, description = ?, priority = ?, dueDate = ?, dueTime = ?, status = ?, updatedAt = ? WHERE id = ? AND deletedAt IS NULL`)
           .run(data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, id);
         if (input.tagIds !== undefined) replaceTaskTags(id, tagIds);
+        if (input.blockedBy !== undefined) replaceTaskBlockers(id, blockedBy);
         if (input.todos !== undefined) replaceTaskTodos(id, input.todos);
         const updated = task(id);
         emit(createBacklogEventDraft({

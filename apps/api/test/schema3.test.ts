@@ -9,6 +9,7 @@ import { emptyModel, modelInput, MODEL_BODY_LIMIT, MAX_MODEL_CONSTRAINTS, MAX_MO
 import { parsePropertyType } from '../src/model-types.ts';
 import { quoteIdentifier } from '../src/model-export.ts';
 import { openModelStore, openNamedModelStore } from '../src/model-store.ts';
+import { openStore } from '../src/store.ts';
 
 const uuid = '11111111-1111-4111-8111-111111111111';
 const prop = (name = 'id', dataType = 'STRING') => ({ name, dataType, description: '' });
@@ -18,16 +19,17 @@ const graph = (): ModelInput => ({ ...emptyModel(), nodes: [node()], relationshi
 const target = { kind: 'node' as const, definitionId: 'node-1' };
 const constraint = (kind: ModelConstraint['kind'] = 'KEY', properties = ['id', 'other']): ModelConstraint => ({ id: 'constraint-1', name: 'person key', draft: false, kind, target, properties });
 const index = (kind: ModelIndex['kind'] = 'TEXT', properties = ['id']): ModelIndex => ({ id: 'index-1', name: `${kind} index`, draft: false, kind, targets: [target], properties, filterProperties: [], config: {} });
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, backlogStore?: Parameters<typeof createApp>[0]['backlogStore']) {
   const directory = await mkdtemp(join(tmpdir(), 'backlog-schema3-'));
   const modelPath = join(directory, 'models', 'model.json');
-  let server = createApp({ dbPath: join(directory, 'db.sqlite'), modelPath, webRoot: directory });
+  const options = { dbPath: join(directory, 'db.sqlite'), modelPath, webRoot: directory, ...(backlogStore ? { backlogStore } : {}) };
+  let server = createApp(options);
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address === 'object');
   let base = `http://127.0.0.1:${address.port}`;
   async function restart() {
     const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed;
-    server = createApp({ dbPath: join(directory, 'db.sqlite'), modelPath, webRoot: directory });
+    server = createApp(options);
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const address = server.address(); assert.ok(address && typeof address === 'object');
     base = `http://127.0.0.1:${address.port}`;
@@ -432,4 +434,34 @@ test('native UUID export requirements include version, Enterprise and block form
     assert.equal(result.status, 200);
     assert.ok(result.body.requirements.some((s: string) => s.includes('UUID') && s.includes('2026.08') && s.includes('Enterprise') && s.includes('block format') && s.includes('Aura')));
   }
+});
+
+test('model-apply previews generated DDL and applies it through the graph store', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'backlog-apply-'));
+  const dbPath = join(directory, 'db.sqlite');
+  const baseStore = openStore(dbPath);
+  const seen: string[][] = [];
+  const backlogStore = { ...baseStore, applySchema: async (statements: string[]) => { seen.push(statements); return { applied: statements.length }; } };
+  const server = createApp({ dbPath, modelPath: join(directory, 'model.json'), webRoot: directory, backlogStore });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed; await rm(directory, { recursive: true, force: true }); });
+  const post = async (value: unknown) => {
+    const response = await fetch(base + '/api/model-apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) });
+    return { status: response.status, body: await response.json() };
+  };
+  const model = graph();
+  model.constraints = [constraint('UNIQUE', ['id'])];
+  model.indexes = [index('RANGE', ['other'])];
+  const preview = await post({ modelId: 'legacy', model, mode: 'preview' });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.applied, undefined);
+  assert.equal(preview.body.statements.length, 2);
+  assert.equal(seen.length, 0);
+  const applied = await post({ modelId: 'legacy', model, mode: 'apply' });
+  assert.equal(applied.status, 200);
+  assert.equal(applied.body.applied, 2);
+  assert.deepEqual(seen, [preview.body.statements]);
+  assert.equal((await post({ modelId: 'legacy', model, mode: 'bogus' })).status, 400);
 });

@@ -17,12 +17,13 @@ import {
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import { secretsApi, type AgentToken, type AgentTokenCreated, type SecretEnvironment, type SecretMetadata, type SecretValue } from '../secrets-api';
+import { useLive } from '../live';
 import './VaultWorkspace.css';
 import './SecretsWorkspace.css';
 
 type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
 
-const allScopes = ['read:secrets', 'read:backlog', 'read:models', 'read:graph'];
+const allScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'];
 
 function message(cause: unknown, fallback: string) {
   return cause instanceof Error ? cause.message : fallback;
@@ -73,6 +74,7 @@ export function SecretsWorkspace() {
   const [tokenEnvironmentIds, setTokenEnvironmentIds] = useState<string[]>([]);
   const [createdToken, setCreatedToken] = useState<AgentTokenCreated | null>(null);
   const valueRef = useRef<HTMLTextAreaElement>(null);
+  const live = useLive('secrets');
 
   const selectedEnv = environments.find(environment => environment.id === selectedEnvId) ?? null;
   const filteredSecrets = useMemo(() => {
@@ -104,8 +106,8 @@ export function SecretsWorkspace() {
     return () => cancelAnimationFrame(frame);
   }, [dialog]);
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const status = await secretsApi.status();
@@ -117,9 +119,27 @@ export function SecretsWorkspace() {
     } catch (cause) {
       setError(message(cause, 'Could not load secrets.'));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
+
+  async function loadTokens() {
+    try {
+      const result = await secretsApi.tokens();
+      setTokens(result.tokens);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not load agent tokens.'));
+    }
+  }
+
+  useEffect(() => {
+    if (live === 0) return;
+    void (async () => {
+      await load(true);
+      if (selectedEnvId) await loadSecrets(selectedEnvId);
+      if (dialog === 'tokens') await loadTokens();
+    })();
+  }, [live]);
 
   async function loadSecrets(environmentId: string) {
     setSecretsLoading(true);

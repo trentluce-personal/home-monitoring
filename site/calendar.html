@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Calendar — The Luce Lab</title>
+    <meta name="theme-color" content="#0a0c12" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="stylesheet" href="/styles.css?v=11" />
+    <noscript><style>.site-nav { display: flex !important; position: static !important; } .menu-button { display: none !important; }</style></noscript>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="The Luce Lab home">
+        <img src="/mark.svg" alt="" width="42" height="42" />
+        <span class="brand-name">The <em>Luce</em> Lab</span>
+      </a>
+      <nav class="page-selector" aria-label="Pages">
+        <a class="page-option" href="/">Home</a>
+        <span class="page-divider" aria-hidden="true">|</span>
+        <a class="page-option" href="/calendar" aria-current="page">Calendar</a>
+      </nav>
+      <div class="site-header-actions">
+        <nav class="site-nav" id="site-nav" aria-label="Primary">
+          <a href="/#projects">Projects</a>
+          <a href="/#notes">Notes</a>
+          <a href="/#about">About</a>
+          <a class="forge-link" href="https://forge.thelucelab.com">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+            Forge
+          </a>
+        </nav>
+        <div class="account-menu" data-account-menu hidden>
+          <button class="account-trigger" type="button" data-account-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" aria-label="Account menu">
+            <span class="account-avatar" data-account-avatar aria-hidden="true">·</span>
+          </button>
+          <div class="account-popover" id="account-popover" role="menu" aria-label="Account" data-account-popover hidden>
+            <p class="account-name" data-account-name></p>
+            <a role="menuitem" href="/profile">Profile</a>
+            <button role="menuitem" type="button" data-account-signout>Sign out</button>
+          </div>
+        </div>
+        <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="site-nav">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path class="menu-open-icon" d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            <path class="menu-close-icon" d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="main" class="calendar-page">
+      <header class="account-hero">
+        <p class="eyebrow">CALENDAR</p>
+        <h1>Calendar</h1>
+        <p class="account-subtitle">Events and to-dos for the lab.</p>
+        <noscript><p class="profile-error">JavaScript is required to view the calendar.</p></noscript>
+      </header>
+
+      <div class="calendar-toolbar">
+        <div class="calendar-nav">
+          <button class="icon-button calendar-prev" type="button" aria-label="Previous">‹</button>
+          <h2 class="calendar-label" data-calendar-label>…</h2>
+          <button class="icon-button calendar-next" type="button" aria-label="Next">›</button>
+        </div>
+        <div class="calendar-view-switch" role="group" aria-label="Calendar view">
+          <button type="button" data-view="month" aria-pressed="true">Month</button>
+          <button type="button" data-view="week" aria-pressed="false">Week</button>
+          <button type="button" data-view="workweek" aria-pressed="false">Work week</button>
+          <button type="button" data-view="day" aria-pressed="false">Day</button>
+        </div>
+        <button class="button ghost calendar-today" type="button" data-calendar-today>Today</button>
+      </div>
+
+      <div class="calendar-layout">
+        <section class="calendar-panel" aria-label="Calendar">
+          <div class="calendar-view" data-calendar-view></div>
+          <p class="calendar-status" role="status" data-calendar-status></p>
+        </section>
+
+        <aside class="calendar-rail">
+          <section class="calendar-panel calendar-editor" aria-labelledby="event-editor-title">
+            <div class="calendar-editor-head">
+              <h2 id="event-editor-title" data-editor-title>Add event</h2>
+              <button type="button" class="text-button" data-editor-cancel hidden>Cancel</button>
+            </div>
+            <form class="calendar-form" data-event-form>
+              <label for="event-title">Title</label>
+              <input id="event-title" name="title" maxlength="200" required />
+              <div class="calendar-form-row">
+                <div><label for="event-date">Date</label><input id="event-date" name="date" type="date" required /></div>
+                <label class="calendar-check" for="event-allday"><input id="event-allday" name="allDay" type="checkbox" /> All day</label>
+              </div>
+              <div class="calendar-form-row" data-times>
+                <div><label for="event-start">Start</label><input id="event-start" name="startTime" type="time" /></div>
+                <div><label for="event-end">End</label><input id="event-end" name="endTime" type="time" /></div>
+              </div>
+              <label for="event-description">Description</label>
+              <textarea id="event-description" name="description" rows="3" maxlength="2000"></textarea>
+              <p class="profile-error" role="alert" data-event-error hidden></p>
+              <div class="profile-actions">
+                <button class="button primary" type="submit" data-event-submit>Add event</button>
+                <button class="button ghost danger-text" type="button" data-event-delete hidden>Delete</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="calendar-panel calendar-todos" aria-labelledby="todos-title">
+            <h2 id="todos-title">To-do</h2>
+            <form class="calendar-todo-add" data-todo-form>
+              <label class="sr-only" for="todo-text">New to-do</label>
+              <input id="todo-text" name="text" maxlength="500" placeholder="Add a to-do" autocomplete="off" required />
+              <button class="button secondary" type="submit" aria-label="Add to-do">+</button>
+            </form>
+            <ul class="calendar-todo-list" data-todo-list></ul>
+            <p class="calendar-empty" data-todo-empty hidden>No to-dos yet.</p>
+            <p class="profile-error" role="alert" data-todo-error hidden></p>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <p>© <span id="year">2026</span> The Luce Lab</p>
+      <nav aria-label="Footer">
+        <a href="https://forge.thelucelab.com">Forge</a>
+        <a href="mailto:hello@thelucelab.com">Say hello</a>
+      </nav>
+      <p class="draft-note">Draft — content coming soon.</p>
+    </footer>
+
+    <script src="/main.js?v=9" defer></script>
+    <script src="/calendar.js?v=2" defer></script>
+  </body>
+</html>

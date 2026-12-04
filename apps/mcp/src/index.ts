@@ -10,6 +10,32 @@ const port = Number(process.env.PORT ?? '3002');
 type Environment = { id: string; name: string };
 type Secret = { id: string; key: string };
 
+const tagColorSchema = z.enum(['slate', 'blue', 'teal', 'gold', 'purple', 'red']);
+const prioritySchema = z.enum(['low', 'medium', 'high']);
+const statusSchema = z.enum(['backlog', 'in_progress', 'done']);
+const todoSchema = z.object({
+  id: z.string().describe('UUIDv4 for the to-do'),
+  text: z.string().describe('To-do text'),
+  done: z.boolean().describe('Whether the to-do is complete'),
+});
+const taskFields = {
+  projectId: z.string().describe('Project UUID'),
+  title: z.string().describe('Task title'),
+  description: z.string().optional().describe('Task description'),
+  priority: prioritySchema.optional().describe('Task priority'),
+  status: statusSchema.optional().describe('Task status'),
+  dueDate: z.string().nullable().optional().describe('Due date as YYYY-MM-DD or null'),
+  dueTime: z.string().nullable().optional().describe('Due time as HH:mm or null'),
+  tagIds: z.array(z.string()).optional().describe('Tag UUIDs'),
+  blockedBy: z.array(z.string()).optional().describe('Task UUIDs that must be done first'),
+  todos: z.array(todoSchema).optional().describe('Ordered to-do items'),
+};
+const taskPatchFields = {
+  ...taskFields,
+  projectId: z.string().optional().describe('Project UUID'),
+  title: z.string().optional().describe('Task title'),
+};
+
 function text(value: string) {
   return { content: [{ type: 'text' as const, text: value }] };
 }
@@ -21,9 +47,15 @@ function failure(error: unknown) {
   };
 }
 
-async function call(token: string, path: string): Promise<Response> {
+async function call(token: string, path: string, method = 'GET', payload?: unknown): Promise<Response> {
   const response = await fetch(`${apiBase}${path}`, {
-    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    method,
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(payload === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   if (!response.ok) {
     const body = await response.text();
@@ -34,6 +66,10 @@ async function call(token: string, path: string): Promise<Response> {
 
 async function readJson(token: string, path: string): Promise<unknown> {
   return (await call(token, path)).json();
+}
+
+async function writeJson(token: string, method: 'POST' | 'PATCH', path: string, payload: unknown): Promise<unknown> {
+  return (await call(token, path, method, payload)).json();
 }
 
 async function environments(token: string): Promise<Environment[]> {
@@ -136,6 +172,87 @@ function createMcpServer(token: string): McpServer {
   }, async () => {
     try {
       return text(JSON.stringify(await readJson(token, '/api/agent/backlog/tags'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_projects_create', {
+    description: 'Create a backlog project.',
+    inputSchema: { name: z.string().describe('Project name') },
+  }, async ({ name }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/backlog/projects', { name }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_projects_update', {
+    description: 'Rename a backlog project.',
+    inputSchema: { id: z.string().describe('Project UUID'), name: z.string().describe('New project name') },
+  }, async ({ id, name }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'PATCH', `/api/agent/backlog/projects/${encodeURIComponent(id)}`, { name }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_tags_create', {
+    description: 'Create a backlog tag.',
+    inputSchema: { name: z.string().describe('Tag name'), color: tagColorSchema.describe('Tag color') },
+  }, async ({ name, color }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/backlog/tags', { name, color }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_tags_update', {
+    description: 'Update a backlog tag.',
+    inputSchema: {
+      id: z.string().describe('Tag UUID'),
+      name: z.string().optional().describe('New tag name'),
+      color: tagColorSchema.optional().describe('New tag color'),
+    },
+  }, async ({ id, name, color }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'PATCH', `/api/agent/backlog/tags/${encodeURIComponent(id)}`, { name, color }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_tasks_get', {
+    description: 'Read one backlog task.',
+    inputSchema: { id: z.string().describe('Task UUID') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await readJson(token, `/api/agent/backlog/tasks/${encodeURIComponent(id)}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_tasks_create', {
+    description: 'Create a backlog task. To close work, update status to done instead of deleting.',
+    inputSchema: taskFields,
+  }, async (args) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/backlog/tasks', args), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('backlog_tasks_update', {
+    description: 'Update a backlog task. To close work, set status to done instead of deleting.',
+    inputSchema: { id: z.string().describe('Task UUID'), ...taskPatchFields },
+  }, async ({ id, ...patch }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'PATCH', `/api/agent/backlog/tasks/${encodeURIComponent(id)}`, patch), null, 2));
     } catch (error) {
       return failure(error);
     }

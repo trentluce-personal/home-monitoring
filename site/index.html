@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>The Luce Lab</title>
+    <meta name="description" content="A small home lab for projects, notes, and the things we build together." />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="theme-color" content="#0a0c12" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="stylesheet" href="/styles.css?v=11" />
+    <noscript><style>.site-nav { display: flex !important; position: static !important; } .menu-button { display: none !important; } .reveal { opacity: 1 !important; transform: none !important; }</style></noscript>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="The Luce Lab home">
+        <img src="/mark.svg" alt="" width="42" height="42" />
+        <span class="brand-name">The <em>Luce</em> Lab</span>
+      </a>
+      <nav class="page-selector" aria-label="Pages">
+        <a class="page-option" href="/" aria-current="page">Home</a>
+        <span class="page-divider" aria-hidden="true">|</span>
+        <a class="page-option" href="/calendar">Calendar</a>
+      </nav>
+      <div class="site-header-actions">
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#projects">Projects</a>
+        <a href="#notes">Notes</a>
+        <a href="#about">About</a>
+        <a class="forge-link" href="https://forge.thelucelab.com">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+          Forge
+        </a>
+      </nav>
+      <div class="account-menu" data-account-menu hidden>
+        <button class="account-trigger" type="button" data-account-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" aria-label="Account menu">
+          <span class="account-avatar" data-account-avatar aria-hidden="true">·</span>
+        </button>
+        <div class="account-popover" id="account-popover" role="menu" aria-label="Account" data-account-popover hidden>
+          <p class="account-name" data-account-name></p>
+          <a role="menuitem" href="/profile">Profile</a>
+          <button role="menuitem" type="button" data-account-signout>Sign out</button>
+        </div>
+      </div>
+      <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="site-nav">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path class="menu-open-icon" d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <path class="menu-close-icon" d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+      </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <p class="eyebrow reveal">THELUCELAB.COM</p>
+        <h1 class="reveal">Small experiments,<br /><span>carefully kept.</span></h1>
+        <p class="lede reveal">A home for projects, notes, and the things we build together. Welcome to the lab.</p>
+        <div class="hero-actions reveal">
+          <a class="button primary" href="#projects">See what's here</a>
+          <a class="button ghost" href="https://forge.thelucelab.com">Open Forge <span aria-hidden="true">↗</span></a>
+        </div>
+        <span class="draft-pill reveal">Draft site</span>
+      </section>
+
+      <section id="projects" class="section" aria-labelledby="projects-title">
+        <div class="section-heading reveal">
+          <p class="eyebrow">PROJECTS</p>
+          <h2 id="projects-title">Things in motion</h2>
+        </div>
+        <div class="cards">
+          <article class="card reveal">
+            <span class="card-mark" aria-hidden="true">F</span>
+            <h3>Forge</h3>
+            <p>A private workbench for projects, tasks, models, and the tools that keep the lab moving.</p>
+            <a class="card-link" href="https://forge.thelucelab.com">Owner workspace <span aria-hidden="true">↗</span></a>
+          </article>
+          <article class="card reveal">
+            <span class="card-mark" aria-hidden="true">H</span>
+            <h3>Home Monitoring</h3>
+            <p>A quiet view of the systems around the house, from sensors to services.</p>
+            <span class="card-note">Private</span>
+          </article>
+          <article class="card reveal">
+            <span class="card-mark" aria-hidden="true">G</span>
+            <h3>Graph</h3>
+            <p>A living map of how the lab's services, data, and ideas fit together.</p>
+            <span class="card-note">Private</span>
+          </article>
+        </div>
+      </section>
+
+      <section id="notes" class="section" aria-labelledby="notes-title">
+        <div class="section-heading reveal">
+          <p class="eyebrow">NOTES</p>
+          <h2 id="notes-title">From the workbench</h2>
+        </div>
+        <div class="notes">
+          <article class="note reveal">
+            <time datetime="2026-12-01">Dec 1, 2026</time>
+            <h3>A quieter workbench</h3>
+            <p>Placeholder note — swap this for a short update from the lab.</p>
+          </article>
+          <article class="note reveal">
+            <time datetime="2026-11-18">Nov 18, 2026</time>
+            <h3>Keeping the lab connected</h3>
+            <p>Placeholder note — a sentence or two about what's being wired up.</p>
+          </article>
+          <article class="note reveal">
+            <time datetime="2026-10-30">Oct 30, 2026</time>
+            <h3>What's next</h3>
+            <p>Placeholder note — the next small experiment on the bench.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="about" class="section about" aria-labelledby="about-title">
+        <div class="about-copy reveal">
+          <p class="eyebrow">ABOUT</p>
+          <h2 id="about-title">A small lab, kept at home.</h2>
+          <p>The Luce Lab is a place for software, hardware, and the occasional weekend experiment. This site is a shared front door for family and friends — a glimpse of what's being built and what's coming next.</p>
+        </div>
+        <dl class="about-facts reveal">
+          <div><dt>Home base</dt><dd>The Luce Lab</dd></div>
+          <div><dt>Focus</dt><dd>Software &amp; systems</dd></div>
+          <div><dt>Currently</dt><dd>Building Forge</dd></div>
+          <div><dt>Access</dt><dd>Family &amp; friends</dd></div>
+        </dl>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>© <span id="year">2026</span> The Luce Lab</p>
+      <nav aria-label="Footer">
+        <a href="https://forge.thelucelab.com">Forge</a>
+        <a href="mailto:hello@thelucelab.com">Say hello</a>
+      </nav>
+      <p class="draft-note">Draft — content coming soon.</p>
+    </footer>
+
+    <script src="/main.js?v=9" defer></script>
+  </body>
+</html>

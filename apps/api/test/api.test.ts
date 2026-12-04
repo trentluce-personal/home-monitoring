@@ -76,7 +76,7 @@ test('empty database, project CRUD, defaults, task editing and individual deleti
   const task = result.data.task;
   assert.deepEqual(task, {
     id: task.id, projectId: project.id, title: 'Start tracker', description: '', priority: 'medium',
-    dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], createdAt: task.createdAt, updatedAt: task.createdAt,
+    dueDate: null, dueTime: null, status: 'backlog', tagIds: [], blockedBy: [], todos: [], createdAt: task.createdAt, updatedAt: task.createdAt,
   });
   const second = (await f.request('/api/projects', 'POST', { name: 'Work' })).data.project;
   const changed = await f.request(`/api/tasks/${task.id}`, 'PATCH', {
@@ -175,6 +175,39 @@ test('task to-do lists roundtrip, reorder, toggle and validate', async (t) => {
   });
   assert.equal(reused.status, 201);
   assert.deepEqual(reused.data.task.todos, [{ id: first.id, text: 'Fresh start', done: false }]);
+});
+
+test('blocked-by dependencies roundtrip and reject self, missing tasks, and cycles', async (t) => {
+  const f = await fixture(t);
+  const project = (await f.request('/api/projects', 'POST', { name: 'Dependencies' })).data.project;
+  async function create(title: string) {
+    const response = await f.request('/api/tasks', 'POST', { projectId: project.id, title });
+    assert.equal(response.status, 201);
+    return response.data.task;
+  }
+  const first = await create('First');
+  const second = await create('Second');
+  const third = await create('Third');
+  assert.deepEqual(first.blockedBy, []);
+
+  const secondBlocked = await f.request(`/api/tasks/${second.id}`, 'PATCH', { blockedBy: [first.id] });
+  assert.equal(secondBlocked.status, 200);
+  assert.deepEqual(secondBlocked.data.task.blockedBy, [first.id]);
+  const thirdBlocked = await f.request(`/api/tasks/${third.id}`, 'PATCH', { blockedBy: [second.id] });
+  assert.deepEqual(thirdBlocked.data.task.blockedBy, [second.id]);
+
+  assert.equal((await f.request(`/api/tasks/${first.id}`, 'PATCH', { blockedBy: [first.id] })).status, 400);
+  assert.equal((await f.request(`/api/tasks/${first.id}`, 'PATCH', { blockedBy: [randomUUID()] })).status, 400);
+  assert.equal((await f.request(`/api/tasks/${first.id}`, 'PATCH', { blockedBy: [third.id] })).status, 400);
+
+  const deduped = await f.request(`/api/tasks/${second.id}`, 'PATCH', { blockedBy: [first.id, first.id] });
+  assert.deepEqual(deduped.data.task.blockedBy, [first.id]);
+  const cleared = await f.request(`/api/tasks/${third.id}`, 'PATCH', { blockedBy: [] });
+  assert.deepEqual(cleared.data.task.blockedBy, []);
+
+  assert.equal((await f.request(`/api/tasks/${first.id}`, 'DELETE')).status, 204);
+  const remaining = (await f.request('/api/tasks')).data.tasks as { id: string; blockedBy: string[] }[];
+  assert.deepEqual(remaining.find(task => task.id === second.id)?.blockedBy, []);
 });
 
 test('status reports the SQLite store without a graph connection', async (t) => {
@@ -427,7 +460,7 @@ for (const host of [undefined, '0.0.0.0']) test(`standalone Node entrypoint (${h
   assert.deepEqual(await (await fetch(base + '/api/projects')).json(), { projects: [project] });
 });
 
-test('public origin allows the Cloudflare host, reports public access and hides codespaces', async (t) => {
+test('public origin allows the Cloudflare host, reports public access and does not block codespaces', async (t) => {
   const f = await fixture(t, { PUBLIC_ORIGIN: 'https://forge.example.com' });
   const publicHeaders = { Host: 'forge.example.com', 'X-Forwarded-Proto': 'https' };
 
@@ -436,7 +469,7 @@ test('public origin allows the Cloudflare host, reports public access and hides 
   assert.equal(status.data.publicAccess, true);
 
   const codespaces = await f.request('/api/codespaces', 'GET', undefined, publicHeaders);
-  assert.equal(codespaces.status, 403);
+  assert.equal(codespaces.status, 503);
 
   const created = await f.request('/api/projects', 'POST', { name: 'Public' }, { ...publicHeaders, Origin: 'https://forge.example.com' });
   assert.equal(created.status, 201);
@@ -446,4 +479,39 @@ test('public origin allows the Cloudflare host, reports public access and hides 
 
   const local = await f.request('/api/status');
   assert.equal(local.data.publicAccess, false);
+});
+
+test('live event stream sends ready and broadcasts backlog changes', async (t) => {
+  const f = await fixture(t);
+  async function within<T>(promise: Promise<T>, message: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), 5000); })]);
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  let resolveReady!: () => void;
+  let resolveChange!: (value: { domains?: string[] }) => void;
+  const ready = new Promise<void>(resolve => { resolveReady = resolve; });
+  const change = new Promise<{ domains?: string[] }>(resolve => { resolveChange = resolve; });
+  const live = httpRequest(f.origin() + '/api/events', { headers: { Accept: 'text/event-stream' } }, (response) => {
+    assert.equal(response.statusCode, 200);
+    assert.match(String(response.headers['content-type']), /text\/event-stream/);
+    response.setEncoding('utf8');
+    let buffer = '';
+    response.on('data', (chunk) => {
+      buffer += chunk;
+      if (buffer.includes('event: ready')) resolveReady();
+      const match = /event: change\ndata: (.+)\n\n/.exec(buffer);
+      if (match) resolveChange(JSON.parse(match[1]));
+    });
+  });
+  live.on('error', () => {});
+  live.end();
+  t.after(() => live.destroy());
+  await within(ready, 'Timed out waiting for the ready event.');
+  const created = await f.request('/api/projects', 'POST', { name: 'Live project' });
+  assert.equal(created.status, 201);
+  const event = await within(change, 'Timed out waiting for the change event.');
+  assert.ok(event.domains?.includes('backlog'));
+  live.destroy();
 });

@@ -112,6 +112,11 @@ function isBacklogDatabase(db: DatabaseSync) {
       if (!hasColumns(todos, ['id', 'taskId', 'text', 'done', 'position', 'createdAt', 'updatedAt'])) return false;
     }
     if (version === 5 && (!hasColumns(projects, ['updatedAt', 'deletedAt']) || !hasColumns(tasks, ['deletedAt']))) return false;
+    if (version === 5) {
+      if (!tables.some(table => table.name === 'task_blockers' && table.type === 'table')) return false;
+      const blockers = db.prepare('PRAGMA main.table_xinfo(task_blockers)').all();
+      if (!hasColumns(blockers, ['taskId', 'blockerId'])) return false;
+    }
     return true;
   } catch {
     return false;

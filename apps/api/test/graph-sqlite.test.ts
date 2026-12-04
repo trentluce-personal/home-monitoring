@@ -197,7 +197,7 @@ test('consistent backlog v1 can cut over and migrate dueTime on startup', async 
   const f = await fixture(t);
   {
     using db = new DatabaseSync(f.dbPath);
-    db.exec('DROP TABLE task_todos; DROP TABLE task_tags; DROP TABLE tags; ALTER TABLE tasks DROP COLUMN dueTime; PRAGMA user_version = 1');
+    db.exec('DROP TABLE task_blockers; DROP TABLE task_todos; DROP TABLE task_tags; DROP TABLE tags; ALTER TABLE tasks DROP COLUMN dueTime; PRAGMA user_version = 1');
   }
   for (const action of ['--dry-run', '--apply'] as const) {
     const result = f.run(action);

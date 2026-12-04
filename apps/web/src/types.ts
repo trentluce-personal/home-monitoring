@@ -1,6 +1,6 @@
 export type Status = 'backlog' | 'in_progress' | 'done';
 export type Priority = 'low' | 'medium' | 'high';
-export type Workspace = 'backlog' | 'data-modeling' | 'monitor' | 'codespaces' | 'vault';
+export type Workspace = 'backlog' | 'data-modeling' | 'monitor' | 'codespaces' | 'vault' | 'admin';
 export const tagColors = ['slate', 'blue', 'teal', 'gold', 'purple', 'red'] as const;
 export type TagColor = (typeof tagColors)[number];
 export interface Project { id: string; name: string; createdAt: string }
@@ -16,11 +16,12 @@ export interface Task {
   dueTime: string | null;
   status: Status;
   tagIds: string[];
+  blockedBy: string[];
   todos: TodoItem[];
   createdAt: string;
   updatedAt: string;
 }
-export type TaskInput = Pick<Task, 'projectId' | 'title' | 'description' | 'priority' | 'dueDate' | 'status'> & Partial<Pick<Task, 'dueTime' | 'tagIds' | 'todos'>>;
+export type TaskInput = Pick<Task, 'projectId' | 'title' | 'description' | 'priority' | 'dueDate' | 'status'> & Partial<Pick<Task, 'dueTime' | 'tagIds' | 'blockedBy' | 'todos'>>;
 export const statuses: { value: Status; label: string; description: string }[] = [
   { value: 'backlog', label: 'Backlog', description: 'Ideas and next steps' },
   { value: 'in_progress', label: 'In progress', description: 'What’s moving forward' },
@@ -52,3 +53,5 @@ export type ReferenceCatalogModel = { id: string; name: string } & ({ available:
 export type ValidationResult = { valid: boolean; excludeDrafts: boolean; issues: { severity: 'error' | 'warning'; code: string; modelId: string; path: string; message: string; related?: unknown }[]; dependencies: { modelId: string; revision: number }[] };
 export type ExportFormat = 'json' | 'cypher' | 'graph-type';
 export type ModelExport = { format: ExportFormat; filename: string; mediaType: string; content: string; validation: ValidationResult; requirements: string[] };
+export type ModelApplyPreview = { statements: string[]; validation: ValidationResult; requirements: string[] };
+export type ModelApplyResult = ModelApplyPreview & { applied: number; failure?: { statement: string; message: string } };

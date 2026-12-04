@@ -1,46 +1,46 @@
 # The Forge design guide
 
-This is the canonical UI reference for home-monitoring. It records the established
-direction in the current React/CSS implementation and README; it is not a redesign.
-Preserve existing user work and verify uncertain current behavior in source and,
-when relevant, an approved running reference before changing it.
+This is the canonical UI reference for **Forge 2.0**, the layered, warm-steel
+redesign of the home-monitoring workspace. It records the current React/CSS
+implementation and the intent behind it.
 
 Primary sources are [README.md](../README.md), [AGENTS.md](../AGENTS.md),
 [styles.css](../apps/web/src/styles.css), and the component files named below.
 
 ## Visual direction
 
-**The Forge** is a quiet, local personal workspace for projects and next steps, with
-graph modeling workspace alongside the Backlog. Its identity combines
-steel-gray structure with warm forge-orange accents from the anvil/gear logo. The
-result is compact and workmanlike rather than glossy: crisp borders, restrained
-shadows, small dense type, generous dark/light neutral fields, and orange reserved
-for identity, primary action, selection, and focus.
+**The Forge** is a quiet, local personal workspace for projects and next steps,
+with a graph modeling workspace alongside the Backlog. Forge 2.0 keeps the
+steel-and-ember identity but gives it depth: layered ink surfaces, a warm forge
+glow, crisp hairline borders, refined type, and motion that explains change
+rather than decorating it. Orange remains the identity and action color; it is
+never used for warnings or errors.
 
-The two broad workspace types deliberately differ:
+The broad workspace types still differ:
 
-- **Backlog** is a readable page flow: branded sidebar, project/task summary,
-  search/filter toolbar, three status columns, cards, and a footer. Supportive empty
-  states and concise feedback soften the utilitarian structure. Tags use small
-  pill chips that reuse the existing dot/status/error tokens; the tag filter and
-  task-form picker follow the surrounding toolbar and form patterns.
+- **Backlog** is a readable page flow: a grouped navigation rail, a compact
+  workspace header with primary actions, stat cards, a command-style filter deck,
+  and three status columns of cards with clear hierarchy. Cards carry priority
+  accents, drag affordances, due/tag/todo indicators, hover lift, and staggered
+  entrance.
 - **Data Modeling** is a denser, viewport-bound tool: compact headers and
   toolstrips, a pan/zoom canvas, and side sheets/panels for stored models and details.
   It reuses the same palette and controls without forcing the Backlog's card grid
   or page scrolling onto a canvas.
 - **Graph monitoring** is a read-only, viewport-bound dashboard: a compact toolbar,
-  summary cards, status pills, and count breakdown bars. It reuses the same palette
-  and controls without adding a charting library or a separate visual language.
+  summary cards, status pills, and count breakdown bars.
+- **Secrets, Codespaces, and Admin** reuse the same shell, palette, controls, and
+  motion language.
 
-Do not replace this with a different brand, typography system, color scheme,
-component library, or arbitrary spacing scale. Extend the nearest existing pattern.
+Extend the nearest existing pattern. New surfaces should reuse the semantic
+tokens below rather than adding one-off hex values.
 
 ## Existing layout and component map
 
 | Area | Established pieces | Implementation reference |
 | --- | --- | --- |
-| Application shell/navigation | `.app-shell`, sticky `.sidebar`, `.brand`, `.nav-item`, collapsible 72 px navigation, skip link, appearance controls | [App.tsx](../apps/web/src/App.tsx), [styles.css](../apps/web/src/styles.css) |
-| Backlog | `.workspace`, `.workspace-header`, `.workspace-summary`, `.toolbar`, `.board`, `.column`, `.task-card`, `.tag-chip`, `.state-panel`, `.workspace-footer` | [App.tsx](../apps/web/src/App.tsx), [TaskBoard.tsx](../apps/web/src/components/TaskBoard.tsx), [TagCollection.tsx](../apps/web/src/components/TagCollection.tsx), [styles.css](../apps/web/src/styles.css) |
+| Application shell/navigation | `.app-shell`, sticky `.sidebar`, `.sidebar-head`, `.sidebar-body`, `.sidebar-footer`, `.brand`, grouped `.sidebar-section-heading`, `.nav-item.active`, `.connection-status`, `.auth-badge`, collapsible 76 px navigation, skip link, appearance controls | [App.tsx](../apps/web/src/App.tsx), [styles.css](../apps/web/src/styles.css) |
+| Backlog | `.workspace`, `.workspace-header`, `.workspace-actions`, `.workspace-summary`, `.summary-stat`, `.summary-progress`, `.live-pill`, `.toolbar`, `.board`, `.column`, `.task-card`, `.tag-chip`, `.skeleton-board`, `.state-panel`, `.workspace-footer` | [App.tsx](../apps/web/src/App.tsx), [TaskBoard.tsx](../apps/web/src/components/TaskBoard.tsx), [TagCollection.tsx](../apps/web/src/components/TagCollection.tsx), [styles.css](../apps/web/src/styles.css) |
 | Shared forms/dialogs | Native `dialog` with `.dialog`, `.dialog-heading`, labeled fields, `.dialog-actions`, `.form-error`, destructive confirmation | [Dialog.tsx](../apps/web/src/components/Dialog.tsx), [Forms.tsx](../apps/web/src/components/Forms.tsx) |
 | Buttons/icons/feedback | `.button`, `.primary`, `.secondary`, `.text-button`, `.icon-button`, `.danger`, `.danger-text`, `.announcement`, `.error-banner` | [styles.css](../apps/web/src/styles.css), [Icon.tsx](../apps/web/src/components/Icon.tsx) |
 | Data Modeling | `.modeling`, `.modeling-stage`, graph canvas and grid, node/edge focus styles, model browser, details sheet, schema panels | [DataModeling.tsx](../apps/web/src/components/DataModeling.tsx), [DataModeling.css](../apps/web/src/components/DataModeling.css), [Models.css](../apps/web/src/components/Models.css) |
@@ -54,44 +54,63 @@ content into artifacts.
 ## Color system
 
 Root custom properties in `styles.css` are the shared palette. Use the semantic
-variable rather than new hex values in component CSS. If a genuinely new token is
-needed, define its dark and light values together and check both themes. Existing
-component-scoped variables are appropriate for canvas-specific behavior.
+variable rather than new hex values in component CSS. Define dark and light values
+together and check both themes.
 
-### Core neutrals and Forge accent
+### Surfaces and text
 
-| Token | Dark | Light | Established role |
+| Token | Dark | Light | Role |
 | --- | --- | --- | --- |
-| `--background` | `#10121b` | `#f1f2f3` | Main page/workspace field |
-| `--surface` | `#22252e` | `#ffffff` | Cards, dialogs, toolbars, elevated panels |
-| `--sidebar` | `#171922` | `#e8eaed` | Navigation rail |
-| `--control` | `#2b2e38` | `#f1f2f4` | Inputs, selects, secondary hover/control fields |
-| `--column` | `#1a1d26` | `#e4e6e9` | Board columns and canvas-adjacent regions |
-| `--text` | `#f1f1f2` | `#22252c` | Primary text |
-| `--muted` | `#b7bac2` | `#565c66` | Secondary text and quiet icons |
-| `--accent` | `#ff9a42` | `#a84208` | Forge-orange action, selection, focus |
-| `--accent-hover` | `#ffb36b` | `#883504` | Primary/text accent hover |
-| `--accent-active` | `#f18026` | `#702b03` | Primary pressed state |
-| `--on-accent` | `#21130b` | `#ffffff` | Text/icons on primary accent fill |
-| `--selected` | `#3c2b23` | `#fbe9dc` | Accent-tinted selected/navigation background |
-| `--line` | `#40434d` | `#cdd0d5` | Dividers and ordinary surface borders |
-| `--control-border` | `#858994` | `#777d87` | Interactive field/dialog outlines |
-| `--badge` | `#32353f` | `#d9dce1` | Counts and quiet icon-button hover |
+| `--background` | `#0a0c12` | `#eef1f5` | Page field |
+| `--background-2` | `#0e1119` | `#f6f8fb` | Secondary field |
+| `--surface` | `#141821` | `#ffffff` | Cards, dialogs, panels |
+| `--surface-2` | `#1a1f2a` | `#f7f8fa` | Raised/secondary surfaces |
+| `--surface-3` | `#212734` | `#eef0f4` | Inset wells, badges |
+| `--surface-raised` | `#262d3a` | `#ffffff` | Hover/popover surfaces |
+| `--sidebar` | `#0d1017` | `#e6eaf0` | Navigation rail |
+| `--control` | `#1f2531` | `#f0f2f6` | Inputs and selects |
+| `--column` | `#10141c` | `#e8ecf1` | Board columns |
+| `--text` | `#f2f4f8` | `#1b1f27` | Primary text |
+| `--muted` | `#a6adbb` | `#5a6270` | Secondary text |
+| `--faint` | `#7a8292` | `#7b8492` | Tertiary labels and icons |
+
+### Accent, status, and feedback
+
+| Token | Dark | Light | Role |
+| --- | --- | --- | --- |
+| `--accent` | `#ff9d4d` | `#a84208` | Forge action/identity |
+| `--accent-hover` | `#ffb97a` | `#8a3505` | Hover |
+| `--accent-active` | `#ef8a33` | `#712b03` | Pressed |
+| `--accent-soft` | accent @ 15% | accent @ 10% | Tinted fills |
+| `--accent-line` | accent @ 38% | accent @ 30% | Tinted borders/glow |
+| `--on-accent` | `#23140a` | `#ffffff` | Text on accent |
+| `--selected` | `#2a211a` | `#fbe9dc` | Selected nav/row |
+| `--line` | `#272e3b` | `#d5d9e0` | Hairlines |
+| `--line-strong` | `#394354` | `#c2c8d2` | Hover borders |
+| `--control-border` | `#525d72` | `#7c8494` | Field outlines |
+| `--badge` | `#232a36` | `#dde2e9` | Counts/quiet hovers |
+| `--success` | `#63d39a` | `#1f7a4d` | Connected/live/done |
+| `--status` | `#7cc7e0` | `#2f6d80` | Progress/links |
+| `--backlog-status` | `#a6adbb` | `#5f6774` | Backlog lane |
+| `--warning` / `--warning-bg` | `#f0c46a` / `#3a2f1c` | `#7a5510` / `#fbf0d6` | In progress/medium |
+| `--error` / `--error-bg` / `--error-border` | `#ff9f90` / `#3d2523` / `#a8665c` | `#9e2f24` / `#fce9e5` / `#bb756c` | Errors/overdue |
+| `--danger` / `--danger-hover` / `--on-danger` | `#ff9f90` / `#ffb7aa` / `#3a1512` | `#9e2f24` / `#81241c` / `#ffffff` | Destructive actions |
+| `--shadow-sm` / `--shadow-md` / `--shadow-lg` | layered ink shadows | layered light shadows | Elevation |
+| `--glow` | accent ring + bloom | accent ring + soft bloom | Focus/active emphasis |
+
+Motion, shape, and atmosphere tokens are shared across themes:
+
+| Token | Value | Role |
+| --- | --- | --- |
+| `--r-sm` / `--r-md` / `--r-lg` / `--r-xl` / `--r-pill` | 6 / 9 / 14 / 20 / 999 px | Shape scale |
+| `--ease-out` | `cubic-bezier(.2,.8,.2,1)` | Standard motion |
+| `--ease-spring` | `cubic-bezier(.34,1.56,.64,1)` | Playful hover/icon motion |
+| `--dur-fast` / `--dur-med` / `--dur-slow` | 140 / 240 / 420 ms | Motion scale |
+| `--atmosphere-a` / `--atmosphere-b` | accent/status at 9%/7% (dark) | Page glow |
 
 Dark and light palettes retain the same structure; they are not separate layouts.
 The root also sets the matching `color-scheme`, native `accent-color`, option colors,
 initial background, and browser theme color.
-
-### Status, feedback, and overlays
-
-| Token group | Dark values | Light values | Use |
-| --- | --- | --- | --- |
-| Status | `--status: #8db9c9`; `--backlog-status: #b7bac2` | `#356b7d`; `#686e78` | Progress, graph links, completed/status indication |
-| Priority/project dots | `--dot-purple: #c1a8ca`; `--dot-gold: #edc478`; `--dot-blue: #8db9c9` | `#795c85`; `#79550e`; `#356b7d` | Existing repeated project/status distinctions |
-| Warning | `--warning: #edc478`; `--warning-bg: #3d3321` | `#79550e`; `#f9edcf` | In-progress and medium-priority treatment |
-| Error | `--error: #ffb5a6`; `--error-bg: #402a29`; `--error-border: #a7695f` | `#a02e24`; `#fce9e5`; `#bb756c` | Validation, API errors, overdue/high-priority treatment |
-| Danger | `--danger: #ffb5a6`; `--danger-hover: #ffc9bd`; `--on-danger: #3c1715` | `#a02e24`; `#81241c`; `#ffffff` | Confirmed destructive primary action |
-| Elevation | `--shadow: #00000026`; `--dialog-shadow: #00000066`; `--backdrop: #080a10b3` | `#1519230c`; `#15192340`; `#15192380` | Small card/control shadow, modal shadow, modal backdrop |
 
 These semantic colors already have jobs. Do not turn warnings, errors, or every
 interactive surface orange. Status must also remain understandable through text,
@@ -110,17 +129,18 @@ and focus continue to use shared tokens.
 - The application stack is `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`.
   The brand wordmark alone uses Georgia serif; its small “The” is orange italic.
   Do not introduce a font dependency.
-- Backlog's `h1` is `clamp(26px, 2.5vw, 34px)`, weight 650, with tight tracking and
-  wrapping for long project names. Dialog headings are 22 px; dense section/card
-  labels generally range from 10–14 px. Uppercase orange eyebrows use wide letter
-  spacing. Follow the nearest existing hierarchy rather than enlarging everything.
+- Backlog's `h1` is `clamp(30px, 3vw, 42px)`, weight 700, tracking -1.6px, and wraps
+  long project names. Dialog headings are 22 px; card titles are 13.5–14 px; dense
+  labels are 8.5–10 px. Uppercase eyebrows and section labels use wide tracking.
+  Counts and percentages use tabular numerals.
 - Use the existing `lucide-react` icons through `Icon`: default 18 px, stroke 1.75,
   `aria-hidden` and unfocusable because the surrounding control supplies the name.
-  Some compact text/status icons are 14 px. The logo is `/forge-logo.svg`.
+  Compact text/status icons are 14–17 px. The logo is `/forge-logo.svg`.
   Icon-only buttons need explicit accessible names and, where established, titles.
-- Controls inherit the application font. Shared controls use a 7 px radius; common
-  surfaces use 8–10 px (cards, toolbar, columns), dialogs 14 px, and the theme toggle
-  a 22 px pill. Borders are normally 1 px. Elevation stays subtle except for dialogs.
+- Shape follows the shared radius scale: 6/9/14/20 px plus pills. Cards use `--r-lg`,
+  columns `--r-xl`, controls `--r-md`, and pills/toggles `--r-pill`. Borders are 1 px;
+  elevation is layered but quiet (`--shadow-sm` at rest, `--shadow-md` on hover,
+  `--shadow-lg` for drag/dialog emphasis).
 - Spacing is density-dependent, not a new universal grid. Copy the adjacent header,
   panel, field, and card spacing. Use flexible gaps and `min-width: 0` within grid/flex
   children. Long names and errors use the existing anywhere-wrapping or local
@@ -163,19 +183,19 @@ and focus continue to use shared tokens.
 ## Responsive conventions
 
 The Backlog has a 320 px minimum body width and a centered `.workspace` capped at
-1700 px. Its standard shell columns are 248 px plus a flexible main region; the main
-padding begins at 46 px 42 px and increases slightly above 1450 px.
+1560 px. Its standard shell columns are 272 px plus a flexible main region; the main
+padding begins at 38 px with a `clamp` that grows to 54 px, and the rail narrows to
+232 px at 1150 px and 204 px at 850 px.
 
 Existing breakpoints are behavioral references, not a request to rewrite them:
 
-- **At 1150 px and below:** the sidebar narrows to 210 px, main gutters contract,
-  board gaps tighten, and search takes a full toolbar row above three filters.
-- **At 850 px and below:** the shell uses a 180 px sidebar, the header stacks, board
+- **At 1150 px and below:** the rail narrows to 232 px, main gutters contract,
+  board gaps tighten, and search takes a full toolbar row above the filters.
+- **At 850 px and below:** the shell uses a 204 px rail, the header stacks, board
   columns become one outer column, and each column's task list can use two cards per
-  row. Collapsed navigation uses the existing icon-only 72 px pattern.
-- **At 600 px and below:** the shell becomes a vertical flow with static navigation,
-  project items condense, full-width header actions and single-card task lists apply,
-  dialogs reduce padding, and form grids/actions wrap as already defined.
+  row. Collapsed navigation uses the icon-only 76 px pattern.
+- **At 600 px and below:** the shell becomes a vertical flow with a drawer navigation,
+  full-width header actions, single-card task lists, and a two-column filter deck.
 - **Modeling has its own constraints.** Modeling sheets become native modal
   top-layer panels at 800 px and its header/tools adapt at 600 px. Preserve
   `100dvh`, internal overflow, focused-control reachability, and canvas minima
@@ -202,9 +222,14 @@ Theme and motion are application preferences, not OS-mirroring switches:
   full motion. Reduced app motion switches themes directly and suppresses ornamental
   ripples. OS reduced-motion emulation does not replace testing this app control.
 - Full motion includes 160 ms control color/transform transitions, a small primary
-  button press scale, and a 580 ms ripple from the pointer contact point (or keyboard
-  activation point) on `.button`, `.icon-button`, and `.nav-item`. Effects are hidden
+  button press scale, a 580 ms ripple from the pointer contact point (or keyboard
+  activation point) on `.button`, `.icon-button`, and `.nav-item`, a 10 px rise for
+  workspace sections, a 35 ms-per-card / 70 ms-per-column stagger, hover lift on task
+  cards, a pulsing live/connection dot, and shimmer skeletons. Effects are hidden
   from assistive technology and cleaned up when cancelled or removed.
+- Reduced motion overrides all animation and transition durations to near-zero and
+  keeps the live/connection indicators static. The app motion preference is the
+  source of truth; OS reduced-motion emulation is not a substitute for testing it.
 - Supported browsers reveal a new palette from the theme button's center using one
   sweep over an inert old-palette copy while the live page remains interactive.
   Light→dark is a 2,200 ms charcoal/inky shadow with broad irregular penumbra;

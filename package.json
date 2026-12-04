@@ -12,6 +12,7 @@
     "test:api": "npm run test --workspace apps/api",
     "test:cli": "node --test scripts/forge-secrets.test.mjs",
     "forge-secrets": "node scripts/forge-secrets.mjs",
+    "auth:reset": "node scripts/forge-auth-reset.mjs",
     "test:neo4j": "node scripts/test-neo4j.mjs",
     "test:startup": "node scripts/check-startup.mjs",
     "offline": "node scripts/offline-dev.mjs",

@@ -414,6 +414,97 @@
   font-size: 11px;
 }
 
+.codespaces-setup {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.codespaces-setup-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.codespaces-setup-mark .ui-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.codespaces-setup-eyebrow {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.codespaces-setup h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.codespaces-setup-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.codespaces-setup-bar {
+  width: min(280px, 70%);
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.codespaces-setup-bar span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: codespaces-setup-progress 1.4s ease-in-out infinite;
+}
+
+.codespaces-setup-note {
+  max-width: 46ch;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@keyframes codespaces-setup-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codespaces-setup-bar span {
+    width: 100%;
+    opacity: 0.5;
+    animation: none;
+  }
+}
+
 .codespaces-auth-copy {
   margin: 0;
   color: var(--muted);

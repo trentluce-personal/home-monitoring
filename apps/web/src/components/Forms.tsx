@@ -57,15 +57,15 @@ export function ProjectForm({ project, onClose, onSave, onDelete }: {
   </Dialog>;
 }
 
-export function TaskForm({ task, projects, tags, initialProjectId, initialStatus = 'backlog', onClose, onSave, onTagSaved, onDelete }: {
-  task?: Task; projects: Project[]; tags: Tag[]; initialProjectId: string; initialStatus?: Status; onClose: () => void;
+export function TaskForm({ task, projects, tags, tasks, initialProjectId, initialStatus = 'backlog', onClose, onSave, onTagSaved, onDelete }: {
+  task?: Task; projects: Project[]; tags: Tag[]; tasks: Task[]; initialProjectId: string; initialStatus?: Status; onClose: () => void;
   onSave: (task: Task) => void; onTagSaved: (tag: Tag) => void; onDelete: () => void;
 }) {
   const initial = useRef<Required<TaskInput>>({
     projectId: task?.projectId ?? initialProjectId,
     title: task?.title ?? '', description: task?.description ?? '',
     priority: task?.priority ?? 'medium', dueDate: task?.dueDate ?? null, status: task?.status ?? initialStatus,
-    dueTime: task?.dueTime ?? null, tagIds: task?.tagIds ?? [], todos: task?.todos ?? [],
+    dueTime: task?.dueTime ?? null, tagIds: task?.tagIds ?? [], blockedBy: task?.blockedBy ?? [], todos: task?.todos ?? [],
   }).current;
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -190,6 +190,12 @@ export function TaskForm({ task, projects, tags, initialProjectId, initialStatus
             <button type="button" className="button secondary tag-create-button" disabled={!newTagName.trim() || creatingTag} onClick={() => void createTag()}>{creatingTag ? 'Adding…' : 'Add tag'}</button>
           </div>
           {tagError && <p className="form-error" role="alert">{tagError}</p>}
+        </div>
+        <div>
+          <label htmlFor="task-blocked-by">Blocked by <span className="label-hint">optional</span></label>
+          <select id="task-blocked-by" name="blockedBy" multiple size={Math.min(6, Math.max(3, tasks.length))} value={draft.blockedBy} onChange={event => field('blockedBy', Array.from(event.target.selectedOptions, option => option.value))}>
+            {tasks.filter(candidate => candidate.id !== task?.id).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.title}{candidate.status === 'done' ? ' (done)' : ''}</option>)}
+          </select>
         </div>
          <div className="form-grid task-form-grid">
           <div><label htmlFor="task-priority">Priority</label><select id="task-priority" name="priority" value={draft.priority} onChange={event => field('priority', event.target.value as Task['priority'])}>{priorities.map(priority => <option key={priority} value={priority}>{priority[0].toUpperCase() + priority.slice(1)}</option>)}</select></div>

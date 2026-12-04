@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Activity, CircleAlert, Clock, Copy, Database, GitFork, ListChecks, LoaderCircle, Network, RefreshCw, ShieldCheck } from 'lucide-react';
 import { GraphMonitorApiError, graphMonitorApi, type GraphMonitorCount, type GraphMonitorDatabase, type GraphMonitorResponse, type GraphMonitorSnapshot } from '../graph-monitor-api';
 import { Icon } from './Icon';
+import { useLive } from '../live';
 import './GraphMonitor.css';
 
 type Phase = 'loading' | 'ready' | 'unavailable' | 'disconnected' | 'error';
@@ -85,6 +86,7 @@ export function GraphMonitor({ active }: { active: boolean }) {
   const [refresh, setRefresh] = useState(readRefresh);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const live = useLive('graph');
   const busyRef = useRef(false);
   const pendingRef = useRef(false);
   const selectedRef = useRef(selectedDatabase);
@@ -184,6 +186,10 @@ export function GraphMonitor({ active }: { active: boolean }) {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [active, refresh]);
+  useEffect(() => {
+    if (live === 0 || !active) return;
+    void loadRef.current();
+  }, [live, active]);
 
   async function copySnapshot() {
     if (!snapshot) return;

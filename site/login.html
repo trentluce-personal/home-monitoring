@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Sign in — The Luce Lab</title>
+    <meta name="theme-color" content="#0a0c12" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="stylesheet" href="/styles.css?v=11" />
+  </head>
+  <body>
+    <main class="login-shell">
+      <section class="login-card" aria-labelledby="login-title">
+        <a class="login-brand" href="/login" aria-label="The Luce Lab">
+          <img src="/mark.svg" alt="" width="42" height="42" />
+          <span class="brand-name">The <em>Luce</em> Lab</span>
+        </a>
+        <p class="eyebrow">FAMILY &amp; FRIENDS</p>
+        <h1 id="login-title">Sign in</h1>
+        <p class="login-subtitle">This part of the lab is shared with family and friends.</p>
+        <form class="login-form">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+          <p class="login-error" role="alert" hidden></p>
+          <noscript><p class="login-error">JavaScript is required to sign in.</p></noscript>
+          <p class="login-note">Need access? Ask the owner.</p>
+          <button class="button primary login-submit" type="submit">Sign in</button>
+        </form>
+        <p class="login-owner"><a href="https://forge.thelucelab.com">Owner? Open Forge ↗</a></p>
+      </section>
+    </main>
+    <script src="/login.js?v=7" defer></script>
+  </body>
+</html>

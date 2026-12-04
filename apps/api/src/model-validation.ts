@@ -11,12 +11,13 @@ export interface ComposedDefinition extends Location { kind: 'node' | 'relations
 export interface ComposedConstraint extends Location { constraint: ModelConstraint; definition: ComposedDefinition }
 export interface ComposedIndex extends Location { index: ModelIndex; definitions: ComposedDefinition[] }
 export interface Composition { validation: Validation; definitions: ComposedDefinition[]; constraints: ComposedConstraint[]; indexes: ComposedIndex[]; fragments: { modelId: string; model: ModelInput }[] }
-export function candidate(value: unknown, exporting = false): Candidate & { format?: 'json' | 'cypher' | 'graph-type'; acknowledgeGraphTypeReplacement?: boolean } {
-  const input = object(value, ['modelId', 'model', 'excludeDrafts', ...(exporting ? ['format', 'acknowledgeGraphTypeReplacement'] : [])]);
+export function candidate(value: unknown, exporting = false, applying = false): Candidate & { format?: 'json' | 'cypher' | 'graph-type'; acknowledgeGraphTypeReplacement?: boolean; mode?: 'preview' | 'apply' } {
+  const input = object(value, ['modelId', 'model', 'excludeDrafts', ...(exporting ? ['format', 'acknowledgeGraphTypeReplacement'] : []), ...(applying ? ['mode'] : [])]);
   if (input.excludeDrafts !== undefined && typeof input.excludeDrafts !== 'boolean') throw new HttpError(400, 'excludeDrafts must be a boolean.');
   if (exporting && !['json', 'cypher', 'graph-type'].includes(input.format as string)) throw new HttpError(400, 'Invalid export format.');
+  if (applying && !['preview', 'apply'].includes(input.mode as string)) throw new HttpError(400, 'Invalid apply mode.');
   if (input.acknowledgeGraphTypeReplacement !== undefined && input.acknowledgeGraphTypeReplacement !== true) throw new HttpError(400, 'Replacement acknowledgement must be true.');
-  return { modelId: targetModelId(input.modelId), model: modelInput(input.model), excludeDrafts: input.excludeDrafts !== false, ...(exporting ? { format: input.format as 'json' | 'cypher' | 'graph-type', acknowledgeGraphTypeReplacement: input.acknowledgeGraphTypeReplacement as boolean | undefined } : {}) };
+  return { modelId: targetModelId(input.modelId), model: modelInput(input.model), excludeDrafts: input.excludeDrafts !== false, ...(exporting ? { format: input.format as 'json' | 'cypher' | 'graph-type', acknowledgeGraphTypeReplacement: input.acknowledgeGraphTypeReplacement as boolean | undefined } : {}), ...(applying ? { mode: input.mode as 'preview' | 'apply' } : {}) };
 }
 const tuple = (modelId: string, kind: string, id: string) => JSON.stringify([modelId, kind, id]);
 const vectorFilterTypes = new Set(['INTEGER', 'FLOAT', 'STRING', 'BOOLEAN', 'DATE', 'LOCAL TIME', 'ZONED TIME', 'LOCAL DATETIME', 'ZONED DATETIME', 'DURATION']);

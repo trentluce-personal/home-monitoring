@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Boxes, Check, CircleAlert, Copy, GitBranch, Globe, KeyRound, LoaderCircle, LogOut, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
 import { codespacesApi, type Codespace, type GitHubDeviceStart, type GitHubRepo, type GitHubStatus } from '../codespaces-api';
+import { useLive } from '../live';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import './CodespacesWorkspace.css';
@@ -17,6 +18,7 @@ export function CodespacesWorkspace() {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busyId, setBusyId] = useState('');
+  const [setup, setSetup] = useState<{ name: string; repo: string | null; mode: 'create' | 'start' } | null>(null);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [editing, setEditing] = useState<Codespace | null>(null);
   const [name, setName] = useState('');
@@ -48,6 +50,8 @@ export function CodespacesWorkspace() {
     }
   });
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const live = useLive('codespaces');
+  const githubLive = useLive('github');
 
   useEffect(() => {
     try { localStorage.setItem('forge-codespaces-list-collapsed', listCollapsed ? '1' : '0'); } catch { /* ignore */ }
@@ -69,8 +73,8 @@ export function CodespacesWorkspace() {
     return query ? repos.filter(repo => repo.fullName.toLowerCase().includes(query)) : repos;
   }, [repos, repoQuery]);
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const [list, status] = await Promise.all([codespacesApi.list(), codespacesApi.githubStatus()]);
@@ -80,7 +84,7 @@ export function CodespacesWorkspace() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load codespaces.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -98,6 +102,10 @@ export function CodespacesWorkspace() {
   }
 
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (live === 0 && githubLive === 0) return;
+    void load(true);
+  }, [live, githubLive]);
   useEffect(() => { if (dialog === 'new') void loadRepos(); }, [dialog, github?.connected, github?.login]);
 
   useEffect(() => {
@@ -139,6 +147,12 @@ export function CodespacesWorkspace() {
       if (timer) window.clearTimeout(timer);
     };
   }, [device]);
+
+  function codespaceRepoLabel(codespace: Codespace): string | null {
+    return codespace.repoFullName
+      ? `${codespace.repoFullName}${codespace.repoBranch ? ` · ${codespace.repoBranch}` : ''}`
+      : null;
+  }
 
   function updateCodespace(next: Codespace) {
     setCodespaces(current => current.map(codespace => codespace.id === next.id ? next : codespace));
@@ -260,6 +274,7 @@ export function CodespacesWorkspace() {
       return;
     }
     setBusyId(codespace.id);
+    setSetup({ name: codespace.name, repo: codespaceRepoLabel(codespace), mode: 'start' });
     try {
       const result = await codespacesApi.open(codespace.id);
       updateCodespace(result.codespace);
@@ -267,12 +282,16 @@ export function CodespacesWorkspace() {
       setActionError(cause instanceof Error ? cause.message : 'Could not open the codespace.');
     } finally {
       setBusyId('');
+      setSetup(null);
     }
   }
 
   async function toggle(codespace: Codespace) {
     setActionError('');
     setBusyId(codespace.id);
+    if (codespace.status !== 'running') {
+      setSetup({ name: codespace.name, repo: codespaceRepoLabel(codespace), mode: 'start' });
+    }
     try {
       const result = codespace.status === 'running'
         ? await codespacesApi.stop(codespace.id)
@@ -282,23 +301,29 @@ export function CodespacesWorkspace() {
       setActionError(cause instanceof Error ? cause.message : 'Could not change the codespace state.');
     } finally {
       setBusyId('');
+      setSetup(null);
     }
   }
 
   async function create() {
     if (!name.trim() || creating) return;
+    const setupName = name.trim();
+    const setupRepo = repoFullName ? `${repoFullName}${branch.trim() ? ` · ${branch.trim()}` : ''}` : null;
     setCreating(true);
     setDialogError('');
+    setSetup({ name: setupName, repo: setupRepo, mode: 'create' });
+    setDialog(null);
     try {
       const repo = repoFullName ? { fullName: repoFullName, branch: branch.trim() || undefined } : undefined;
       const result = await codespacesApi.create({ name, description, ...(repo ? { repo } : {}) });
       setCodespaces(current => [result.codespace, ...current]);
       setSelectedId(result.codespace.id);
-      setDialog(null);
     } catch (cause) {
+      setDialog('new');
       setDialogError(cause instanceof Error ? cause.message : 'Could not create the codespace.');
     } finally {
       setCreating(false);
+      setSetup(null);
     }
   }
 
@@ -394,7 +419,16 @@ export function CodespacesWorkspace() {
       </header>
       {error && <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{error}</span></div>}
       {actionError && <div className="codespaces-inline-error" role="alert"><Icon icon={CircleAlert} /><span>{actionError}</span><button type="button" className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
-      {loading ? <div className="codespaces-state loading" role="status"><Icon icon={LoaderCircle} className="spin" /><p>Loading codespaces…</p></div> : (
+      {loading ? <div className="codespaces-state loading" role="status"><Icon icon={LoaderCircle} className="spin" /><p>Loading codespaces…</p></div> : setup ? (
+        <div className="codespaces-setup" role="status" aria-live="polite">
+          <div className="codespaces-setup-mark"><Icon icon={LoaderCircle} className="spin" /></div>
+          <p className="codespaces-setup-eyebrow">{setup.mode === 'create' ? 'Setting up codespace' : 'Starting codespace'}</p>
+          <h2>{setup.name}</h2>
+          {setup.repo && <p className="codespaces-setup-repo"><Icon icon={GitBranch} /> {setup.repo}</p>}
+          <div className="codespaces-setup-bar" aria-hidden="true"><span /></div>
+          <p className="codespaces-setup-note">This can take a minute while the container and workspace start.</p>
+        </div>
+      ) : (
         <div className="codespaces-body">
           <aside className={`codespaces-list${listCollapsed ? ' collapsed' : ''}`} aria-label="Codespaces">
             <div className="codespaces-list-head">

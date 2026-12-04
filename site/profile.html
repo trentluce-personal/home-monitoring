@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Your profile — The Luce Lab</title>
+    <meta name="theme-color" content="#0a0c12" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="stylesheet" href="/styles.css?v=11" />
+    <noscript><style>.site-nav { display: flex !important; position: static !important; } .menu-button { display: none !important; }</style></noscript>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="The Luce Lab home">
+        <img src="/mark.svg" alt="" width="42" height="42" />
+        <span class="brand-name">The <em>Luce</em> Lab</span>
+      </a>
+      <nav class="page-selector" aria-label="Pages">
+        <a class="page-option" href="/">Home</a>
+        <span class="page-divider" aria-hidden="true">|</span>
+        <a class="page-option" href="/calendar">Calendar</a>
+      </nav>
+      <div class="site-header-actions">
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="/#projects">Projects</a>
+        <a href="/#notes">Notes</a>
+        <a href="/#about">About</a>
+        <a class="forge-link" href="https://forge.thelucelab.com">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+          Forge
+        </a>
+      </nav>
+      <div class="account-menu" data-account-menu hidden>
+        <button class="account-trigger" type="button" data-account-trigger aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" aria-label="Account menu">
+          <span class="account-avatar" data-account-avatar aria-hidden="true">·</span>
+        </button>
+        <div class="account-popover" id="account-popover" role="menu" aria-label="Account" data-account-popover hidden>
+          <p class="account-name" data-account-name></p>
+          <a role="menuitem" href="/profile">Profile</a>
+          <button role="menuitem" type="button" data-account-signout>Sign out</button>
+        </div>
+      </div>
+      <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="site-nav">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path class="menu-open-icon" d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <path class="menu-close-icon" d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+      </button>
+      </div>
+    </header>
+
+    <main id="main" class="account-page">
+      <header class="account-hero">
+        <p class="eyebrow">YOUR PROFILE</p>
+        <h1>Your profile</h1>
+        <p class="account-subtitle">Your account details and how you sign in.</p>
+        <p class="profile-notice" data-profile-must-change hidden>Choose a new password to continue.</p>
+        <p class="profile-error" role="alert" data-profile-error hidden></p>
+        <noscript><p class="profile-error">JavaScript is required to view your profile.</p></noscript>
+      </header>
+
+      <div class="account-grid">
+        <section class="account-panel" aria-label="Identity">
+          <div class="account-panel-heading">
+            <span class="profile-avatar" data-profile-avatar aria-hidden="true">·</span>
+            <div>
+              <p class="account-username" data-profile-name>Loading…</p>
+              <p class="profile-role" data-profile-role></p>
+            </div>
+          </div>
+        </section>
+
+        <section class="account-panel" aria-labelledby="details-title">
+          <h2 id="details-title">Account details</h2>
+          <dl class="profile-meta">
+            <div><dt>Member since</dt><dd data-profile-created>—</dd></div>
+            <div><dt>Last sign-in</dt><dd data-profile-last-login>—</dd></div>
+          </dl>
+        </section>
+
+        <section class="account-panel account-panel-wide" aria-labelledby="profile-details-title">
+          <h2 id="profile-details-title">Profile details</h2>
+          <form class="profile-form" data-profile-details>
+            <label for="profile-username">Username</label>
+            <input id="profile-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" required />
+            <label for="profile-first">First name</label>
+            <input id="profile-first" name="firstName" autocomplete="given-name" maxlength="60" />
+            <label for="profile-last">Last name</label>
+            <input id="profile-last" name="lastName" autocomplete="family-name" maxlength="60" />
+            <label for="profile-email">Email</label>
+            <input id="profile-email" name="email" type="email" autocomplete="email" maxlength="254" />
+            <p class="profile-error" role="alert" hidden></p>
+            <p class="profile-success" role="status" hidden></p>
+            <div class="profile-actions">
+              <button class="button primary" type="submit">Save profile</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="account-panel account-panel-wide" aria-labelledby="password-title">
+          <h2 id="password-title">Change password</h2>
+          <form class="profile-form" data-profile-password>
+            <label for="profile-current">Current password</label>
+            <input id="profile-current" name="currentPassword" type="password" autocomplete="current-password" required />
+            <label for="profile-new">New password</label>
+            <input id="profile-new" name="newPassword" type="password" autocomplete="new-password" minlength="10" required />
+            <label for="profile-confirm">Confirm new password</label>
+            <input id="profile-confirm" name="confirmPassword" type="password" autocomplete="new-password" minlength="10" required />
+            <p class="profile-hint">At least 10 characters.</p>
+            <p class="profile-error" role="alert" hidden></p>
+            <p class="profile-success" role="status" hidden></p>
+            <div class="profile-actions">
+              <button class="button primary" type="submit">Update password</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="account-panel account-panel-wide" aria-labelledby="session-title">
+          <h2 id="session-title">Session</h2>
+          <div class="account-actions">
+            <button class="button ghost" type="button" data-profile-signout>Sign out</button>
+          </div>
+          <p class="account-links">
+            <a href="/">Back to site</a>
+            <a href="https://forge.thelucelab.com">Owner? Open Forge ↗</a>
+          </p>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <p>© <span id="year">2026</span> The Luce Lab</p>
+      <nav aria-label="Footer">
+        <a href="https://forge.thelucelab.com">Forge</a>
+        <a href="mailto:hello@thelucelab.com">Say hello</a>
+      </nav>
+      <p class="draft-note">Draft — content coming soon.</p>
+    </footer>
+
+    <script src="/main.js?v=9" defer></script>
+    <script src="/profile.js?v=4" defer></script>
+  </body>
+</html>

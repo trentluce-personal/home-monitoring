@@ -1,4 +1,6 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import { connect as netConnect } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -11,10 +13,14 @@ import { createGitHubService } from './github.ts';
 import { createCodespaceService } from './codespaces.ts';
 import { SecretsService } from './secrets.ts';
 import { VaultService } from './vault.ts';
+import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
+import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
 import { openModelStore, openNamedModelStore } from './model-store.ts';
 import { MODEL_BODY_LIMIT } from './model-schema.ts';
 import { candidate, compose } from './model-validation.ts';
-import { exportModel } from './model-export.ts';
+import { exportModel, modelSchemaStatements } from './model-export.ts';
+import { calendarEventInput, calendarTodoInput } from './calendar-input.ts';
+import type { CalendarEventInput, CalendarTodoInput } from './calendar-store.ts';
 import { HttpError, id, projectInput, tagInput, type TagInput, taskInput } from './validation.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -23,6 +29,20 @@ const mime: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
+type LiveDomain = 'backlog' | 'models' | 'secrets' | 'vault' | 'codespaces' | 'graph' | 'github';
+function liveDomains(path: string): LiveDomain[] {
+  if (path === '/api/model-validation' || path === '/api/model-export') return [];
+  if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
+  if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
+  if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
+    return path === '/api/model-apply' ? ['models', 'graph'] : ['models'];
+  }
+  if (/^\/api\/(agent\/)?secrets(\/|$)/.test(path)) return ['secrets'];
+  if (/^\/api\/vault(\/|$)/.test(path)) return ['vault'];
+  if (/^\/api\/codespaces(\/|$)/.test(path)) return ['codespaces'];
+  if (/^\/api\/github(\/|$)/.test(path)) return ['github'];
+  return [];
+}
 
 function parseOrigin(value: string, field: string): string {
   try {
@@ -92,6 +112,38 @@ function bearerToken(request: IncomingMessage): string {
   return token;
 }
 
+function sessionToken(request: IncomingMessage): string | null {
+  const header = request.headers.cookie;
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name !== sessionCookie) continue;
+    try { return decodeURIComponent(rest.join('=')); }
+    catch { return null; }
+  }
+  return null;
+}
+
+function requestMeta(request: IncomingMessage): AuthRequestMeta {
+  return {
+    ip: request.socket.remoteAddress ?? '',
+    userAgent: String(request.headers['user-agent'] ?? ''),
+  };
+}
+
+function authPublicPath(pathname: string): boolean {
+  return pathname === '/api/status' || pathname.startsWith('/api/auth/');
+}
+
+function requiredCapability(method: string | undefined, pathname: string): ForgeCapability {
+  if (pathname.startsWith('/api/admin/')) return 'admin';
+  if (pathname.startsWith('/api/github/oauth/')) return 'write';
+  if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
+  if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
+  return 'write';
+}
+
 function redirect(response: ServerResponse, location: string) {
   response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
   response.end();
@@ -109,7 +161,7 @@ function errorRedirect(response: ServerResponse, request: IncomingMessage, retur
   redirect(response, target.toString());
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const publicOrigins = configuredPublicOrigins(env);
@@ -130,13 +182,147 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     keyPath: resolve(dirname(options.dbPath), 'github-auth.key'),
   });
   const codespaces = createCodespaceService(backlog.codespaces, env, () => github.token());
+  function codespacePath(pathname: string): { id: string; rest: string } | null {
+    const match = /^\/codespaces\/([0-9a-f-]{36})(\/.*)?$/.exec(pathname);
+    if (!match) return null;
+    return { id: match[1]!, rest: match[2] ?? '/' };
+  }
+  async function proxyCodespaceHttp(request: IncomingMessage, response: ServerResponse, id: string, rest: string, search: string): Promise<void> {
+    const port = await codespaces.proxyTarget(id);
+    const proxy = httpRequest({
+      hostname: '127.0.0.1',
+      port,
+      path: `${rest}${search}`,
+      method: request.method,
+      headers: request.headers,
+    });
+    proxy.setTimeout(120_000, () => proxy.destroy(new Error('Codespace proxy timed out.')));
+    proxy.on('response', (upstream) => {
+      response.writeHead(upstream.statusCode ?? 502, upstream.headers);
+      upstream.pipe(response);
+    });
+    proxy.on('error', (error) => {
+      if (response.headersSent) response.destroy(error);
+      else json(response, 502, { error: 'The codespace is not reachable.' });
+    });
+    request.on('aborted', () => proxy.destroy());
+    request.pipe(proxy);
+  }
+  function proxyCodespaceUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, id: string, rest: string, search: string): void {
+    void (async () => {
+      let port: number;
+      try {
+        port = await codespaces.proxyTarget(id);
+      } catch {
+        socket.destroy();
+        return;
+      }
+      const target = netConnect(port, '127.0.0.1');
+      target.setTimeout(120_000, () => target.destroy());
+      target.on('connect', () => {
+        target.write(`${request.method} ${rest}${search} HTTP/${request.httpVersion}\r\n`);
+        for (let index = 0; index < request.rawHeaders.length; index += 2) {
+          target.write(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}\r\n`);
+        }
+        target.write('\r\n');
+        if (head.length) target.write(head);
+        target.pipe(socket);
+        socket.pipe(target);
+      });
+      target.on('error', () => socket.destroy());
+      socket.on('error', () => target.destroy());
+      socket.on('close', () => target.destroy());
+    })();
+  }
   const secrets = backlog.secrets
     ? new SecretsService(backlog.secrets, {
         keyPath: options.secretsKeyPath ?? env.SECRETS_KEY_PATH ?? resolve(dirname(options.dbPath), 'secrets.key'),
       })
     : undefined;
   const vault = backlog.vault ? new VaultService(backlog.vault) : undefined;
+  const authPersistence = options.authStore ?? backlog.auth;
+  const authDisabled = env.AUTH_MODE === 'off';
+  const authEnabled = Boolean(authPersistence) && !authDisabled;
+  const sessionTtlHours = Number(env.SESSION_TTL_HOURS ?? 12);
+  if (!Number.isFinite(sessionTtlHours) || sessionTtlHours <= 0 || sessionTtlHours > 24 * 365) {
+    throw new Error('SESSION_TTL_HOURS must be a positive number of hours.');
+  }
+  const sessionTtlMs = sessionTtlHours * 60 * 60 * 1000;
+  const auth = authPersistence ? new AuthService({ persistence: authPersistence, sessionTtlMs }) : undefined;
+  function requireAuth() {
+    if (!auth) throw new HttpError(503, 'User management requires the Neo4j store.');
+    return auth;
+  }
+  function setSessionCookie(response: ServerResponse, request: IncomingMessage, token: string) {
+    const secure = requestProtocol(request) === 'https' || env.COOKIE_SECURE === 'true';
+    response.setHeader('Set-Cookie', `${sessionCookie}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(sessionTtlMs / 1000)}${secure ? '; Secure' : ''}`);
+  }
+  function clearSessionCookie(response: ServerResponse, request: IncomingMessage) {
+    const secure = requestProtocol(request) === 'https' || env.COOKIE_SECURE === 'true';
+    response.setHeader('Set-Cookie', `${sessionCookie}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`);
+  }
   const webRoot = resolve(options.webRoot ?? resolve(root, 'apps/web/dist'));
+  const publicSiteRoot = resolve(options.publicSiteRoot ?? resolve(root, 'site'));
+  const publicSiteHosts = new Set((env.PUBLIC_SITE_HOSTS ?? 'thelucelab.com,www.thelucelab.com')
+    .split(',').map(value => value.trim().toLowerCase()).filter(Boolean));
+  for (const siteHost of publicSiteHosts) {
+    const origin = `https://${siteHost}`;
+    if (!publicOrigins.includes(origin)) publicOrigins.push(origin);
+  }
+  async function servePublicSite(request: IncomingMessage, response: ServerResponse, url: URL) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' });
+      response.end();
+      return;
+    }
+    let pathname: string;
+    try { pathname = decodeURIComponent(url.pathname); }
+    catch { response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); response.end('Bad request'); return; }
+    if (pathname === '/settings') {
+      response.writeHead(302, { Location: '/profile', 'Cache-Control': 'no-store' });
+      response.end();
+      return;
+    }
+    const publicAsset = pathname === '/login' || pathname === '/login.html' || pathname === '/login.js'
+      || pathname === '/styles.css' || pathname === '/main.js' || pathname === '/mark.svg';
+    if (!publicAsset && authEnabled && auth) {
+      let user: Awaited<ReturnType<AuthService['authenticate']>> = null;
+      try { user = await auth.authenticate(sessionToken(request)); }
+      catch { user = null; }
+      if (!user) {
+        response.writeHead(302, { Location: '/login', 'Cache-Control': 'no-store' });
+        response.end();
+        return;
+      }
+      if (user.mustChangePassword && pathname !== '/profile' && pathname !== '/profile.js') {
+        response.writeHead(302, { Location: '/profile', 'Cache-Control': 'no-store' });
+        response.end();
+        return;
+      }
+    }
+    const relative = pathname === '/' ? 'index.html'
+      : pathname === '/login' ? 'login.html'
+        : pathname === '/profile' ? 'profile.html'
+          : pathname === '/calendar' ? 'calendar.html'
+            : pathname.replace(/^\/+/, '');
+    const file = resolve(publicSiteRoot, relative);
+    if (file !== publicSiteRoot && !file.startsWith(publicSiteRoot + sep)) {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      response.end('Not found');
+      return;
+    }
+    try {
+      const content = await readFile(file);
+      response.writeHead(200, {
+        'Content-Type': mime[extname(file)] ?? 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      response.end(request.method === 'HEAD' ? undefined : content);
+    } catch {
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      response.end('Not found');
+    }
+  }
   function requireVault() {
     if (!vault) throw new HttpError(503, 'The password vault requires the Neo4j store.');
     return vault;
@@ -144,6 +330,10 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function requireSecrets() {
     if (!secrets) throw new HttpError(503, 'Secrets require the Neo4j store.');
     return secrets;
+  }
+  function requireCalendar() {
+    if (!backlog.calendar) throw new HttpError(503, 'The calendar requires the Neo4j store.');
+    return backlog.calendar;
   }
   async function agentAudit(record: { id: string; name: string }, request: IncomingMessage, action: string, environmentId: string | null = null, keyCount = 0) {
     await requireSecrets().audit({
@@ -156,15 +346,36 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       userAgent: String(request.headers['user-agent'] ?? '').slice(0, 500),
     });
   }
+  const liveClients = new Set<ServerResponse>();
+  const liveHeartbeat = setInterval(() => {
+    for (const client of liveClients) {
+      try { client.write(': ping\n\n'); }
+      catch { liveClients.delete(client); }
+    }
+  }, 25_000);
+  liveHeartbeat.unref();
+  function broadcast(domains: LiveDomain[], path: string) {
+    if (!domains.length) return;
+    const payload = `event: change\ndata: ${JSON.stringify({ domains, path, at: new Date().toISOString() })}\n\n`;
+    for (const client of liveClients) {
+      try { client.write(payload); }
+      catch { liveClients.delete(client); }
+    }
+  }
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     try {
+      const url = new URL(request.url || '/', 'http://localhost');
+      const host = requestHost(request);
+      const hostname = host.split(':')[0]!.toLowerCase();
+      if (publicSiteHosts.has(hostname) && !url.pathname.startsWith('/api/')) {
+        await servePublicSite(request, response, url);
+        return;
+      }
       protect(request, publicOrigins);
       const publicAccess = publicRequest(request, publicOrigins);
-      const url = new URL(request.url || '/', 'http://localhost');
       const method = request.method;
-      const host = requestHost(request);
       const onAgentHost = Boolean(agentHost && host === agentHost);
       const onLocalHost = localHost(host);
       if (url.pathname.startsWith('/api/agent/')) {
@@ -172,8 +383,111 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       } else if (onAgentHost) {
         throw new HttpError(404, 'API route not found.');
       }
-      if (publicAccess && (url.pathname === '/api/codespaces' || url.pathname.startsWith('/api/codespaces/'))) {
-        throw new HttpError(403, 'Codespaces are only available from localhost.');
+      if (publicSiteHosts.has(hostname) && url.pathname.startsWith('/api/')) {
+        const allowed = new Set(['/api/auth/status', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/api/auth/password', '/api/auth/profile']);
+        if (!allowed.has(url.pathname) && url.pathname !== '/api/calendar' && !url.pathname.startsWith('/api/calendar/')) throw new HttpError(404, 'API route not found.');
+      }
+      const meta = requestMeta(request);
+      if (url.pathname === '/api/auth/status' && method === 'GET') {
+        if (!auth) return json(response, 200, { enabled: false, setupRequired: false, user: null });
+        const status = await auth.status(sessionToken(request));
+        return json(response, 200, { ...status, enabled: authEnabled });
+      }
+      if (url.pathname === '/api/auth/setup' && method === 'POST') {
+        const result = await requireAuth().setup(await body(request), meta);
+        setSessionCookie(response, request, result.token);
+        return json(response, 201, { user: result.user });
+      }
+      if (url.pathname === '/api/auth/login' && method === 'POST') {
+        const result = await requireAuth().login(await body(request), meta);
+        setSessionCookie(response, request, result.token);
+        return json(response, 200, { user: result.user });
+      }
+      if (url.pathname === '/api/auth/logout' && method === 'POST') {
+        if (auth) await auth.logout(sessionToken(request), meta);
+        clearSessionCookie(response, request);
+        return json(response, 200, { ok: true });
+      }
+      if (url.pathname === '/api/auth/me' && method === 'GET') {
+        if (!authEnabled) return json(response, 200, { enabled: false, user: null });
+        return json(response, 200, { enabled: true, user: await requireAuth().me(sessionToken(request)) });
+      }
+      if (url.pathname === '/api/auth/password' && method === 'POST') {
+        const result = await requireAuth().changePassword(sessionToken(request), await body(request), meta);
+        setSessionCookie(response, request, result.token);
+        return json(response, 200, { user: result.user });
+      }
+      if (url.pathname === '/api/auth/profile' && method === 'PATCH') {
+        const user = await requireAuth().updateProfile(sessionToken(request), await body(request), meta);
+        return json(response, 200, { user });
+      }
+      const isApiPath = url.pathname === '/api' || url.pathname.startsWith('/api/');
+      const codespaceProxy = codespacePath(url.pathname);
+      const protectedPath = Boolean(codespaceProxy) || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
+      let currentUser: ForgeUserRecord | null = null;
+      if (authEnabled && protectedPath) {
+        currentUser = await requireAuth().authenticate(sessionToken(request));
+        if (!currentUser) throw new HttpError(401, 'Sign in to continue.');
+        if (currentUser.mustChangePassword) throw new HttpError(403, 'Change your password to continue.');
+        requireAuth().requireCapability(currentUser, codespaceProxy ? 'write' : requiredCapability(method, url.pathname));
+      }
+      if (url.pathname === '/api/admin/users' && (method === 'GET' || method === 'POST')) {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        if (method === 'GET') {
+          requireAuth().requireCapability(actor, 'admin');
+          return json(response, 200, { users: await requireAuth().listUsers() });
+        }
+        return json(response, 201, { user: await requireAuth().createUser(actor, await body(request), meta) });
+      }
+      const adminPasswordMatch = /^\/api\/admin\/users\/([0-9a-f-]{36})\/password$/.exec(url.pathname);
+      if (adminPasswordMatch && method === 'POST') {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        await requireAuth().resetPassword(actor, adminPasswordMatch[1]!, await body(request), meta);
+        return json(response, 204);
+      }
+      const adminSessionsMatch = /^\/api\/admin\/users\/([0-9a-f-]{36})\/sessions$/.exec(url.pathname);
+      if (adminSessionsMatch && method === 'GET') {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        return json(response, 200, { sessions: await requireAuth().listSessions(actor, adminSessionsMatch[1]!) });
+      }
+      const adminRevokeMatch = /^\/api\/admin\/users\/([0-9a-f-]{36})\/sessions\/revoke$/.exec(url.pathname);
+      if (adminRevokeMatch && method === 'POST') {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        await requireAuth().revokeSessions(actor, adminRevokeMatch[1]!, meta);
+        return json(response, 204);
+      }
+      const adminUserMatch = /^\/api\/admin\/users\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (adminUserMatch && method === 'PATCH') {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        return json(response, 200, { user: await requireAuth().updateUser(actor, adminUserMatch[1]!, await body(request), meta) });
+      }
+      if (url.pathname === '/api/admin/audit' && method === 'GET') {
+        const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        requireAuth().requireCapability(actor, 'admin');
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        return json(response, 200, { audit: await requireAuth().audits(limit) });
+      }
+      if (codespaceProxy) {
+        if (url.pathname === `/codespaces/${codespaceProxy.id}`) {
+          response.writeHead(302, { Location: `/codespaces/${codespaceProxy.id}/${url.search}`, 'Cache-Control': 'no-store' });
+          response.end();
+          return;
+        }
+        await proxyCodespaceHttp(request, response, codespaceProxy.id, codespaceProxy.rest, url.search);
+        return;
+      }
+      if (url.pathname === '/api/events' && method === 'GET') {
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        response.write('retry: 3000\n\n');
+        response.write('event: ready\ndata: {}\n\n');
+        liveClients.add(response);
+        response.on('close', () => { liveClients.delete(response); });
+        return;
       }
       if (url.pathname === '/api/github/status' && method === 'GET') {
         json(response, 200, await github.status());
@@ -446,6 +760,53 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, { tags });
         return;
       }
+      if (url.pathname === '/api/agent/backlog/projects' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const project = await backlog.createProject(projectInput(await body(request)));
+        await agentAudit(record, request, 'backlog.project.create', null, 1);
+        return json(response, 201, { project });
+      }
+      const agentProjectMatch = /^\/api\/agent\/backlog\/projects\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentProjectMatch && method === 'PATCH') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const project = await backlog.updateProject(id(agentProjectMatch[1]!), projectInput(await body(request)));
+        await agentAudit(record, request, 'backlog.project.update', null, 1);
+        return json(response, 200, { project });
+      }
+      if (url.pathname === '/api/agent/backlog/tags' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const tag = await backlog.createTag(tagInput(await body(request)) as TagInput);
+        await agentAudit(record, request, 'backlog.tag.create', null, 1);
+        return json(response, 201, { tag });
+      }
+      const agentTagMatch = /^\/api\/agent\/backlog\/tags\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentTagMatch && method === 'PATCH') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const tag = await backlog.updateTag(id(agentTagMatch[1]!), tagInput(await body(request), true));
+        await agentAudit(record, request, 'backlog.tag.update', null, 1);
+        return json(response, 200, { tag });
+      }
+      const agentTaskMatch = /^\/api\/agent\/backlog\/tasks\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentTaskMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
+        const tasks = await backlog.tasks();
+        const task = tasks.find(candidate => candidate.id === id(agentTaskMatch[1]!));
+        if (!task) throw new HttpError(404, 'Task not found.');
+        await agentAudit(record, request, 'backlog.task.get', null, 1);
+        return json(response, 200, { task });
+      }
+      if (url.pathname === '/api/agent/backlog/tasks' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const task = await backlog.createTask(taskInput(await body(request)));
+        await agentAudit(record, request, 'backlog.task.create', null, 1);
+        return json(response, 201, { task });
+      }
+      if (agentTaskMatch && method === 'PATCH') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const task = await backlog.updateTask(id(agentTaskMatch[1]!), taskInput(await body(request), true));
+        await agentAudit(record, request, 'backlog.task.update', null, 1);
+        return json(response, 200, { task });
+      }
       if (url.pathname === '/api/agent/models' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:models');
         const models = await namedModelStore.list();
@@ -553,6 +914,22 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const result = exportModel(composition, input.modelId, input.format!, input.acknowledgeGraphTypeReplacement);
         return json(response, result.status, result.body);
       }
+      if (url.pathname === '/api/model-apply' && method === 'POST') {
+        const applySchema = backlog.applySchema;
+        if (!applySchema) throw new HttpError(503, 'Applying model schema requires the Neo4j store.');
+        const input = candidate(await body(request, MODEL_BODY_LIMIT), false, true);
+        const composition = await compose(input, namedModelStore);
+        const exported = exportModel(composition, input.modelId, 'cypher');
+        if (exported.status !== 200) return json(response, exported.status, exported.body);
+        const preview = {
+          statements: modelSchemaStatements(composition),
+          validation: composition.validation,
+          requirements: (exported.body as { requirements: string[] }).requirements,
+        };
+        if (input.mode === 'preview') return json(response, 200, preview);
+        const result = await applySchema(preview.statements);
+        return json(response, 200, { ...preview, ...result });
+      }
       if (url.pathname === '/api/model-node-definitions' && method === 'GET') {
         return json(response, 200, { models: await namedModelStore.definitions() });
       }
@@ -610,6 +987,30 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           return json(response, 204);
         }
       }
+      if (url.pathname === '/api/calendar/events') {
+        const calendar = requireCalendar();
+        if (method === 'GET') return json(response, 200, { events: await calendar.events() });
+        if (method === 'POST') return json(response, 201, { event: await calendar.createEvent(calendarEventInput(await body(request)) as CalendarEventInput) });
+      }
+      const calendarEventMatch = /^\/api\/calendar\/events\/([^/]+)$/.exec(url.pathname);
+      if (calendarEventMatch) {
+        const calendar = requireCalendar();
+        const eventId = id(calendarEventMatch[1]);
+        if (method === 'PATCH') return json(response, 200, { event: await calendar.updateEvent(eventId, calendarEventInput(await body(request), true)) });
+        if (method === 'DELETE') { await calendar.deleteEvent(eventId); return json(response, 204); }
+      }
+      if (url.pathname === '/api/calendar/todos') {
+        const calendar = requireCalendar();
+        if (method === 'GET') return json(response, 200, { todos: await calendar.todos() });
+        if (method === 'POST') return json(response, 201, { todo: await calendar.createTodo(calendarTodoInput(await body(request)) as CalendarTodoInput) });
+      }
+      const calendarTodoMatch = /^\/api\/calendar\/todos\/([^/]+)$/.exec(url.pathname);
+      if (calendarTodoMatch) {
+        const calendar = requireCalendar();
+        const todoId = id(calendarTodoMatch[1]);
+        if (method === 'PATCH') return json(response, 200, { todo: await calendar.updateTodo(todoId, calendarTodoInput(await body(request), true)) });
+        if (method === 'DELETE') { await calendar.deleteTodo(todoId); return json(response, 204); }
+      }
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) throw new HttpError(404, 'API route not found.');
       if (method !== 'GET' && method !== 'HEAD') throw new HttpError(404, 'Route not found.');
       let pathname: string;
@@ -630,9 +1031,39 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       if (error instanceof HttpError) return json(response, error.status, { error: error.message });
       console.error('Request failed:', error);
       json(response, 500, { error: 'An unexpected server error occurred.' });
+    } finally {
+      const method = request.method;
+      if (method && method !== 'GET' && method !== 'HEAD' && response.statusCode >= 200 && response.statusCode < 400) {
+        const path = (request.url ?? '').split('?')[0] ?? '';
+        const domains = liveDomains(path);
+        if (domains.length) broadcast(domains, path);
+      }
     }
   });
+  server.on('upgrade', (request, socket, head) => {
+    void (async () => {
+      try {
+        protect(request, publicOrigins);
+        const host = requestHost(request);
+        if (agentHost && host === agentHost) throw new Error('Agent host.');
+        const url = new URL(request.url || '/', 'http://localhost');
+        const match = codespacePath(url.pathname);
+        if (!match) throw new Error('Not a codespace.');
+        if (authEnabled) {
+          const user = await requireAuth().authenticate(sessionToken(request));
+          if (!user) throw new Error('Sign in required.');
+          requireAuth().requireCapability(user, 'write');
+        }
+        proxyCodespaceUpgrade(request, socket, head, match.id, match.rest, url.search);
+      } catch {
+        socket.destroy();
+      }
+    })();
+  });
   server.on('close', () => {
+    clearInterval(liveHeartbeat);
+    for (const client of liveClients) { try { client.end(); } catch { /* ignore */ } }
+    liveClients.clear();
     store.close();
     if (backlog !== store) void backlog.close();
   });

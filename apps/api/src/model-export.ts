@@ -31,6 +31,9 @@ function indexesDDL(composition: Composition): string[] {
     return `CREATE ${index.kind} INDEX ${name} IF NOT EXISTS FOR ${pattern} ON ${on}${filter}${options};`;
   });
 }
+export function modelSchemaStatements(composition: Composition): string[] {
+  return [...composition.constraints.map(constraintDDL), ...indexesDDL(composition)];
+}
 function issue(composition: Composition, severity: Issue['severity'], code: string, modelId: string, path: string, message: string) {
   composition.validation.issues.push({ severity, code, modelId, path, message });
   if (severity === 'error') composition.validation.valid = false;
@@ -122,7 +125,7 @@ export function exportModel(composition: Composition, modelId: string, format: '
   if (!composition.validation.valid) return { status: 422, body: { error: 'Model cannot be exported.', validation: composition.validation } };
   let content: string;
   if (format === 'json') content = JSON.stringify({ version: 1, rootModelId: modelId, fragments: composition.fragments, dependencies: composition.validation.dependencies }, null, 2) + '\n';
-  else if (format === 'cypher') content = [...composition.constraints.map(constraintDDL), ...indexesDDL(composition)].join('\n') + '\n';
+  else if (format === 'cypher') content = modelSchemaStatements(composition).join('\n') + '\n';
   else content = `ALTER CURRENT GRAPH TYPE SET {\n  ${graphElements.join(',\n  ')}\n};\n${indexesDDL(composition).join('\n')}\n`;
   return { status: 200, body: { format, filename: `model-${modelId}.${format === 'json' ? 'json' : 'cypher'}`, mediaType: format === 'json' ? 'application/json' : 'text/plain', content, validation: composition.validation, requirements: [...requirements] } };
 }
