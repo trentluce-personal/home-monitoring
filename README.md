@@ -5,7 +5,7 @@ track **Backlog**, **In Progress**, and **Done**, and search/filter your backlog
 Tasks have descriptions, low/medium/high priority, optional due dates and times, and
 color-coded tags you can create, assign, and filter by. Backlog data lives in a
 local Neo4j database; data-model graphs stay in local SQLite and model JSON files.
-There are no accounts or cloud services.
+User accounts are local to this instance; there are no cloud services.
 
 ## Requirements
 
@@ -161,6 +161,37 @@ Back up the backlog with Neo4j dumps. The SQLite volume still holds model data
 in Compose SQLite mode, but it no longer holds backlog rows when Neo4j is
 selected.
 
+## Users and access
+
+User management requires the Neo4j store. On the first start with no users, the
+app shows a setup screen that creates the single owner account. After that,
+every API request and Codespaces proxy request requires a signed-in session;
+agent bearer tokens keep their existing scoped access.
+
+| Role | Access |
+| --- | --- |
+| `viewer` | Read the backlog, models, monitoring, and graph views |
+| `member` | Viewer access plus backlog, model, Codespaces, and GitHub mutations |
+| `admin` | Member access plus secrets, vault, agent tokens, and user management |
+| `owner` | Everything, including admin management and owner password reset |
+
+Sessions use an `HttpOnly`, `SameSite=Lax` cookie backed by a hashed session
+record. Disabling a user, changing their role, or resetting their password
+revokes their sessions. Login failures are throttled and audited in the Admin
+workspace.
+
+If the owner is locked out, reset a password offline with the checkout's Neo4j
+credentials:
+
+```sh
+NEO4J_URI=bolt://127.0.0.1:7687 NEO4J_PASSWORD=... \
+  FORGE_NEW_PASSWORD='a-new-password' npm run auth:reset -- --user owner
+```
+
+The reset re-enables the account and revokes its sessions; the user must change
+the password on next sign-in. `AUTH_MODE=off` remains available for temporary
+local recovery, but never leave it off on a public host.
+
 ## Offline development
 
 Use the offline stack when you are away from the home network or want seeded
@@ -236,11 +267,16 @@ acceleration is disabled so the web terminal uses the DOM renderer and honors th
 font size instead of falling back to a tiny canvas font.
 
 The Forge API manages containers with the host Docker CLI. It assigns a random
-loopback port per codespace and embeds `http://127.0.0.1:<port>/` in the
-workspace. Containers and volumes are named `forge-cs-<id>-*` and labeled
-`forge.codespace=<id>`. Metadata is stored in Neo4j as `(:IdeWorkspace)` with
-the volume names, port, repo, and timestamps; only the reference is stored, not
-the workspace contents.
+loopback port per codespace and proxies it same-origin at
+`/codespaces/<id>/`; the workspace iframe uses that relative path. Containers
+and volumes are named `forge-cs-<id>-*` and labeled `forge.codespace=<id>`.
+Metadata is stored in Neo4j as `(:IdeWorkspace)` with the volume names, port,
+repo, and timestamps; only the reference is stored, not the workspace contents.
+
+One codespace may run at a time by default. Creating, starting, or opening
+another returns a conflict until the running one is stopped. Each container is
+started with `--memory 3g --cpus 2 --pids-limit 512` so a build cannot starve
+the Forge host.
 
 | Variable | Meaning |
 | --- | --- |
@@ -250,6 +286,10 @@ the workspace contents.
 | `GITHUB_OAUTH_SCOPES` | Scopes requested by OAuth and device flow; defaults to `repo read:org` |
 | `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account takes precedence |
 | `IDE_IMAGE` | Codespace image; defaults to `forge-ide-ide:latest` |
+| `IDE_MAX_RUNNING` | Maximum running codespaces; defaults to `1` |
+| `IDE_MEMORY_LIMIT` | Per-container memory limit; defaults to `3g` |
+| `IDE_CPU_LIMIT` | Per-container CPU limit; defaults to `2` |
+| `IDE_PIDS_LIMIT` | Per-container PID limit; defaults to `512` |
 
 To enable one-click sign-in, create a GitHub OAuth App (Settings → Developer
 settings → OAuth Apps → New OAuth App), set its authorization callback URL to
@@ -266,9 +306,10 @@ account or the server `GITHUB_TOKEN`.
 
 Codespaces require the native Forge API (host Docker CLI) and the Neo4j store.
 They do not work when the Forge API runs inside the app container without Docker
-access. The containers bind only to `127.0.0.1` and use `--auth none` because
-they are embedded in the loopback-only Forge. Treat a codespace terminal as a
-shell in that workspace. OpenCode authentication and sessions persist in each
+access. The containers bind only to `127.0.0.1` and use `--auth none`; the Forge
+proxies them same-origin at `/codespaces/<id>/`, so they inherit the Forge's
+authentication gate (for example Cloudflare Access). Treat a codespace terminal
+as a shell in that workspace. OpenCode authentication and sessions persist in each
 codespace's OpenCode volume; run `opencode auth login` in the IDE terminal on
 first use.
 
@@ -695,6 +736,9 @@ Optional environment variables for the API:
 | `NEO4J_PASSWORD` | none | Neo4j password; required for Neo4j |
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
 | `SECRETS_KEY_PATH` | `/var/lib/forge/secrets.key` | Secrets encryption key; create the file with mode `0600` |
+| `AUTH_MODE` | `required` | `required` enforces user sessions; `off` skips enforcement for local recovery only |
+| `SESSION_TTL_HOURS` | `12` | Session lifetime in hours |
+| `COOKIE_SECURE` | auto | Force the `Secure` session cookie flag; defaults to the request protocol |
 | `PUBLIC_ORIGINS` | none | Comma-separated allowed UI/agent origins; `PUBLIC_ORIGIN` remains a single-origin fallback |
 | `AGENT_ORIGIN` | none | Agent host origin; enables agent routes on that host |
 | `GITHUB_CLIENT_ID` | none | GitHub OAuth App client ID for in-app sign-in |
@@ -703,6 +747,10 @@ Optional environment variables for the API:
 | `GITHUB_OAUTH_SCOPES` | `repo read:org` | Scopes requested during OAuth or device-flow sign-in |
 | `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories |
 | `IDE_IMAGE` | `forge-ide-ide:latest` | Codespace image used by Docker |
+| `IDE_MAX_RUNNING` | `1` | Maximum running codespaces |
+| `IDE_MEMORY_LIMIT` | `3g` | Per-container memory limit |
+| `IDE_CPU_LIMIT` | `2` | Per-container CPU limit |
+| `IDE_PIDS_LIMIT` | `512` | Per-container PID limit |
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
 | `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |
@@ -863,13 +911,28 @@ JSON endpoints under `/api`:
 - `PATCH /projects/:id` with `{name}`, `DELETE /projects/:id` (cascades tasks).
 - `GET /tags`, `POST /tags` with `{name,color}`.
 - `PATCH /tags/:id` with `{name?,color?}`, `DELETE /tags/:id` (removes its task assignments).
-- `GET /tasks`, `POST /tasks` with `{projectId,title,description?,priority?,dueDate?,dueTime?,status?,tagIds?,todos?}`.
+- `GET /tasks`, `POST /tasks` with `{projectId,title,description?,priority?,dueDate?,dueTime?,status?,tagIds?,blockedBy?,todos?}`.
 - `PATCH /tasks/:id` with any of those task fields; `DELETE /tasks/:id`.
 - Tasks include an ordered `todos` list of `{id,text,done}` items. Up to 100
   items are allowed per task, each text is at most 500 characters, and each ID
   is a unique UUIDv4 across all tasks. Omitting `todos` from a PATCH preserves
   the existing list; sending `[]` clears it. To-dos are stored as `BacklogTodo`
   nodes linked by `HAS_TODO` and are deleted with their task or project.
+- Tasks include a `blockedBy` list of task IDs. The edge is
+  `(task)-[:BLOCKED_BY]->(blocker)`; self-references, unknown tasks, and cycles
+  are rejected. Deleting a task removes its dependency edges and leaves its
+  dependents in place. Omitting `blockedBy` from a PATCH preserves the existing
+  list; sending `[]` clears it.
+- Agent backlog routes require a bearer token with `read:backlog` or
+  `write:backlog` (which also grants read):
+  `GET/POST /agent/backlog/projects`, `PATCH /agent/backlog/projects/:id`,
+  `GET/POST /agent/backlog/tags`, `PATCH /agent/backlog/tags/:id`,
+  `GET/POST /agent/backlog/tasks`, `GET/PATCH /agent/backlog/tasks/:id`.
+  Agent deletes are intentionally not exposed; close work by setting
+  `status: "done"`. The MCP server exposes the same reads plus
+  `backlog_projects_create`, `backlog_projects_update`, `backlog_tags_create`,
+  `backlog_tags_update`, `backlog_tasks_get`, `backlog_tasks_create`, and
+  `backlog_tasks_update`.
 - `GET /vault/status` returns `{available,configured,unlocked,idleTimeoutMs}`.
   `available` is false when the Neo4j store is not configured; the vault is
   Neo4j-only and is not stored in SQLite.
@@ -1215,11 +1278,12 @@ reaches that time a second time. Date-only tasks become overdue the following
 local day. Done tasks are never overdue.
 Names/titles must be nonblank, with maximum lengths of 100/200 characters;
 descriptions allow up to 5000 characters. Unknown fields and invalid types are
-rejected. SQL uses parameters, and project/task writes with tag assignments are
-atomic transactions with foreign-key cascading. On startup, SQLite schema version 1
-or 2 migrates to version 3 under a write lock in one transaction, preserving
-existing data and adding the nullable `dueTime` column when needed plus the
-`tags` and `task_tags` tables. Fresh databases use the same version 3 schema.
+rejected. SQL uses parameters, and project/task writes with tag, to-do, and
+blocker assignments are atomic transactions with foreign-key cascading. On
+startup, an older SQLite backlog schema migrates under a write lock in one
+transaction, preserving existing data and adding `dueTime`, `tags`,
+`task_tags`, `task_todos`, and `task_blockers` as needed. Fresh databases use
+schema version 5.
 
 Mutation requests require JSON where a body is expected. Requests with a foreign
 `Origin` or cross-site fetch metadata are rejected, and only loopback hostnames

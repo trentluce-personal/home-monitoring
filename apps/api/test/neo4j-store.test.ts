@@ -30,6 +30,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     modelPath: join(directory, 'model.json'),
     webRoot: directory,
     backlogStore,
+    env: { ...process.env, AUTH_MODE: 'off' },
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -105,6 +106,20 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   assert.equal(listed.status, 200);
   assert.deepEqual(listed.data.tasks.find((candidate: { id: string }) => candidate.id === task.data.task.id), task.data.task);
 
+  const blocker = await request('/api/tasks', 'POST', {
+    projectId: project.data.project.id,
+    title: 'Neo4j blocker',
+  });
+  assert.equal(blocker.status, 201);
+  const blocked = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', { blockedBy: [blocker.data.task.id] });
+  assert.equal(blocked.status, 200);
+  assert.deepEqual(blocked.data.task.blockedBy, [blocker.data.task.id]);
+  const cycle = await request(`/api/tasks/${blocker.data.task.id}`, 'PATCH', { blockedBy: [task.data.task.id] });
+  assert.equal(cycle.status, 400);
+  const unblocked = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', { blockedBy: [] });
+  assert.deepEqual(unblocked.data.task.blockedBy, []);
+  assert.equal((await request(`/api/tasks/${blocker.data.task.id}`, 'DELETE')).status, 204);
+
   const cleared = await request(`/api/tasks/${task.data.task.id}`, 'PATCH', { status: 'done', tagIds: [] });
   assert.equal(cleared.status, 200);
   assert.equal(cleared.data.task.status, 'done');
@@ -163,7 +178,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
 
   const status = await request('/api/status');
   assert.equal(status.status, 200);
-  assert.deepEqual(status.data, { ok: true, store: 'neo4j', graph: 'connected' });
+  assert.deepEqual(status.data, { ok: true, store: 'neo4j', graph: 'connected', publicAccess: false });
 
   const monitorDatabase = process.env.NEO4J_TEST_DATABASE ?? 'neo4j';
   const monitor = await request('/api/graph/monitor');

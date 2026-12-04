@@ -4,8 +4,12 @@ import { dirname } from 'node:path';
 import type { AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { HttpError, id, text } from './validation.ts';
 
-export const secretScopes = ['read:secrets', 'read:backlog', 'read:models', 'read:graph'] as const;
+export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'] as const;
 export type SecretScope = typeof secretScopes[number];
+
+function scopeSatisfies(granted: string[], required: SecretScope): boolean {
+  return granted.includes(required) || (required === 'read:backlog' && granted.includes('write:backlog'));
+}
 export type SecretEnvFormat = 'dotenv' | 'shell';
 
 export interface SecretEnvironmentView {
@@ -471,7 +475,7 @@ export class SecretsService {
 
   async authorize(token: unknown, scope: SecretScope, environmentId?: string): Promise<AgentTokenRecord> {
     const record = await this.validateToken(token);
-    if (!record.scopes.includes(scope)) throw new HttpError(403, 'Agent token does not allow this scope.');
+    if (!scopeSatisfies(record.scopes, scope)) throw new HttpError(403, 'Agent token does not allow this scope.');
     if (scope === 'read:secrets' && environmentId && record.environmentIds.length && !record.environmentIds.includes(environmentId)) {
       throw new HttpError(403, 'Agent token does not allow this environment.');
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { useLive } from '../live';
 import type { ReferenceCatalogModel } from '../types';
 export { resolveReference, type ReferenceResolution } from './referenceResolution';
 
@@ -8,6 +9,7 @@ export function useReferenceCatalog(needed: boolean, hydration: number, dialogOp
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const live = useLive('models');
   const mounted = useRef(false);
   const inFlight = useRef<Promise<void> | null>(null);
   const refresh = useCallback(() => {
@@ -28,7 +30,7 @@ export function useReferenceCatalog(needed: boolean, hydration: number, dialogOp
     return request;
   }, []);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { if (needed || dialogOpen) void refresh(); }, [needed, hydration, dialogOpen, refresh]);
+  useEffect(() => { if (needed || dialogOpen) void refresh(); }, [needed, hydration, dialogOpen, refresh, live]);
   useEffect(() => {
     if (!needed && !dialogOpen) return;
     const focus = () => { void refresh(); };

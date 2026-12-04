@@ -86,7 +86,7 @@ function hasCutover(db: DatabaseSync, schema: ReturnType<typeof modelSchema>, ve
 
 function isBacklogDatabase(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()?.user_version;
-  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) return false;
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) return false;
   try {
     const tables = db.prepare('PRAGMA main.table_list').all();
     if (!['projects', 'tasks'].every(name => tables.some(table => table.name === name && table.type === 'table'))) return false;
@@ -99,16 +99,21 @@ function isBacklogDatabase(db: DatabaseSync) {
     // Even a generated or differently cased column would collide with the v1 ALTER TABLE.
     if (version === 1) return !tasks.some(column => String(column.name).toLowerCase() === 'duetime');
     if (!hasColumns(tasks, ['dueTime'])) return false;
-    if (version === 3 || version === 4) {
+    if (version === 3 || version === 4 || version === 5) {
       if (!['tags', 'task_tags'].every(name => tables.some(table => table.name === name && table.type === 'table'))) return false;
       const tags = db.prepare('PRAGMA main.table_xinfo(tags)').all();
       const links = db.prepare('PRAGMA main.table_xinfo(task_tags)').all();
       if (!hasColumns(tags, ['id', 'name', 'color', 'createdAt']) || !hasColumns(links, ['taskId', 'tagId'])) return false;
     }
-    if (version === 4) {
+    if (version === 4 || version === 5) {
       if (!tables.some(table => table.name === 'task_todos' && table.type === 'table')) return false;
       const todos = db.prepare('PRAGMA main.table_xinfo(task_todos)').all();
       if (!hasColumns(todos, ['id', 'taskId', 'text', 'done', 'position', 'createdAt', 'updatedAt'])) return false;
+    }
+    if (version === 5) {
+      if (!tables.some(table => table.name === 'task_blockers' && table.type === 'table')) return false;
+      const blockers = db.prepare('PRAGMA main.table_xinfo(task_blockers)').all();
+      if (!hasColumns(blockers, ['taskId', 'blockerId'])) return false;
     }
     return true;
   } catch {

@@ -26,7 +26,7 @@ function migrateBacklog(db: DatabaseSync) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = db.prepare('PRAGMA user_version').get()?.user_version;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('Unsupported database schema version.');
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('Unsupported database schema version.');
     if (version === 0) db.exec(`
       CREATE TABLE projects (
         id TEXT PRIMARY KEY,
@@ -83,6 +83,16 @@ function migrateBacklog(db: DatabaseSync) {
       CREATE INDEX task_todos_taskId ON task_todos(taskId, position);
       PRAGMA user_version = 4;
     `);
+    if (version < 5) db.exec(`
+      CREATE TABLE task_blockers (
+        taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        blockerId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (taskId, blockerId),
+        CHECK (taskId <> blockerId)
+      );
+      CREATE INDEX task_blockers_blockerId ON task_blockers(blockerId);
+      PRAGMA user_version = 5;
+    `);
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');
@@ -100,7 +110,7 @@ export function openStore(path: string, sqliteModels = false) {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     // The backlog schema is independent of the model marker and is upgraded
     // whenever it is behind the current version.
-    if (db.prepare('PRAGMA user_version').get()?.user_version !== 4) migrateBacklog(db);
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 5) migrateBacklog(db);
   } catch (error) {
     db.close();
     throw error;
@@ -123,10 +133,14 @@ export function openStore(path: string, sqliteModels = false) {
     return db.prepare('SELECT id, text, done FROM task_todos WHERE taskId = ? ORDER BY position, id').all(id)
       .map(row => ({ id: String(row.id), text: String(row.text), done: Boolean(row.done) }));
   }
+  function taskBlockers(id: string): string[] {
+    return db.prepare('SELECT blockerId FROM task_blockers WHERE taskId = ? ORDER BY blockerId').all(id)
+      .map(row => String(row.blockerId));
+  }
   function task(id: string): Task {
     const row = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
     if (!row) throw new HttpError(404, 'Task not found.');
-    return { ...(row as unknown as Task), tagIds: taskTags(id), todos: taskTodos(id) };
+    return { ...(row as unknown as Task), tagIds: taskTags(id), blockedBy: taskBlockers(id), todos: taskTodos(id) };
   }
   function requireProject(id: string) {
     if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(id)) throw new HttpError(400, 'Project does not exist.');
@@ -145,6 +159,37 @@ export function openStore(path: string, sqliteModels = false) {
     db.prepare('DELETE FROM task_tags WHERE taskId = ?').run(taskId);
     const insert = db.prepare('INSERT INTO task_tags (taskId, tagId) VALUES (?, ?)');
     for (const tagId of ids) insert.run(taskId, tagId);
+  }
+  function requireBlockers(taskId: string, ids: string[]) {
+    if (!ids.length) return;
+    if (ids.includes(taskId)) throw new HttpError(400, 'A task cannot block itself.');
+    const exists = db.prepare('SELECT id FROM tasks WHERE id = ?');
+    for (const blockerId of ids) if (!exists.get(blockerId)) throw new HttpError(400, 'Blocked-by task does not exist.');
+    const byTask = new Map<string, string[]>();
+    for (const edge of db.prepare('SELECT taskId, blockerId FROM task_blockers').all()) {
+      const from = String(edge.taskId);
+      byTask.set(from, [...(byTask.get(from) ?? []), String(edge.blockerId)]);
+    }
+    function reaches(start: string, target: string) {
+      const seen = new Set<string>();
+      const stack = [start];
+      while (stack.length) {
+        const current = stack.pop()!;
+        if (current === target) return true;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        stack.push(...(byTask.get(current) ?? []));
+      }
+      return false;
+    }
+    for (const blockerId of ids) {
+      if (reaches(blockerId, taskId)) throw new HttpError(400, 'Blocked-by tasks would create a cycle.');
+    }
+  }
+  function replaceTaskBlockers(taskId: string, ids: string[]) {
+    db.prepare('DELETE FROM task_blockers WHERE taskId = ?').run(taskId);
+    const insert = db.prepare('INSERT INTO task_blockers (taskId, blockerId) VALUES (?, ?)');
+    for (const blockerId of ids) insert.run(taskId, blockerId);
   }
   function replaceTaskTodos(taskId: string, todos: TodoItem[]) {
     const now = new Date().toISOString();
@@ -225,9 +270,16 @@ export function openStore(path: string, sqliteModels = false) {
           id: String(row.id), text: String(row.text), done: Boolean(row.done),
         }]);
       }
+      const blockerRows = db.prepare('SELECT taskId, blockerId FROM task_blockers ORDER BY blockerId').all();
+      const blockersByTask = new Map<string, string[]>();
+      for (const row of blockerRows) {
+        const taskId = String(row.taskId);
+        blockersByTask.set(taskId, [...(blockersByTask.get(taskId) ?? []), String(row.blockerId)]);
+      }
       return rows.map(row => ({
         ...(row as unknown as Task),
         tagIds: byTask.get(String(row.id)) ?? [],
+        blockedBy: blockersByTask.get(String(row.id)) ?? [],
         todos: todosByTask.get(String(row.id)) ?? [],
       })) as Task[];
     },
@@ -265,16 +317,19 @@ export function openStore(path: string, sqliteModels = false) {
       if (!db.prepare('DELETE FROM tags WHERE id = ?').run(id).changes) throw new HttpError(404, 'Tag not found.');
     },
     createTask(input: Partial<TaskInput>) {
-      const data = { description: '', priority: 'medium', dueDate: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
+      const data = { description: '', priority: 'medium', dueDate: null, status: 'backlog', tagIds: [], blockedBy: [], todos: [], ...input } as TaskInput;
       requireProject(data.projectId);
       const tagIds = requireTags(data.tagIds ?? []);
+      const blockedBy = data.blockedBy ?? [];
       const dueTime = resolveDueTime(data.dueDate, input.dueTime);
       const id = randomUUID();
       const now = new Date().toISOString();
       transaction(() => {
+        requireBlockers(id, blockedBy);
         db.prepare(`INSERT INTO tasks (id, projectId, title, description, priority, dueDate, dueTime, status, createdAt, updatedAt)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, now, now);
         replaceTaskTags(id, tagIds);
+        replaceTaskBlockers(id, blockedBy);
         replaceTaskTodos(id, data.todos ?? []);
       });
       return task(id);
@@ -284,11 +339,14 @@ export function openStore(path: string, sqliteModels = false) {
       const data = { ...previous, ...input };
       requireProject(data.projectId);
       const tagIds = input.tagIds === undefined ? previous.tagIds : requireTags(input.tagIds);
+      const blockedBy = input.blockedBy === undefined ? previous.blockedBy : input.blockedBy;
       const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
       transaction(() => {
+        if (input.blockedBy !== undefined) requireBlockers(id, blockedBy);
         db.prepare(`UPDATE tasks SET projectId = ?, title = ?, description = ?, priority = ?, dueDate = ?, dueTime = ?, status = ?, updatedAt = ? WHERE id = ?`)
           .run(data.projectId, data.title, data.description, data.priority, data.dueDate, dueTime, data.status, new Date().toISOString(), id);
         if (input.tagIds !== undefined) replaceTaskTags(id, tagIds);
+        if (input.blockedBy !== undefined) replaceTaskBlockers(id, blockedBy);
         if (input.todos !== undefined) replaceTaskTodos(id, input.todos);
       });
       return task(id);

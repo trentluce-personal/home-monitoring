@@ -1,4 +1,4 @@
-import type { ModelInput, StoredModel, NamedModel, ModelSummary, ReferenceCatalogModel, Project, Tag, TagColor, Task, TaskInput, ValidationResult, ExportFormat, ModelExport } from './types';
+import type { ModelInput, StoredModel, NamedModel, ModelSummary, ReferenceCatalogModel, Project, Tag, TagColor, Task, TaskInput, ValidationResult, ExportFormat, ModelExport, ModelApplyPreview, ModelApplyResult } from './types';
 
 export interface AppStatus {
   ok: boolean;
@@ -35,6 +35,8 @@ export const api = {
   modelNodeDefinitions: () => request<{ models: ReferenceCatalogModel[] }>('/model-catalog'),
   validateModel: (modelId: string, model: ModelInput, excludeDrafts: boolean) => request<ValidationResult>('/model-validation', 'POST', { modelId, model, excludeDrafts }),
   exportModel: (modelId: string, model: ModelInput, excludeDrafts: boolean, format: ExportFormat, acknowledgeGraphTypeReplacement: boolean) => request<ModelExport>('/model-export', 'POST', { modelId, model, excludeDrafts, format, ...(acknowledgeGraphTypeReplacement ? { acknowledgeGraphTypeReplacement: true } : {}) }),
+  previewModelApply: (modelId: string, model: ModelInput, excludeDrafts: boolean) => request<ModelApplyPreview>('/model-apply', 'POST', { modelId, model, excludeDrafts, mode: 'preview' }),
+  applyModelSchema: (modelId: string, model: ModelInput, excludeDrafts: boolean) => request<ModelApplyResult>('/model-apply', 'POST', { modelId, model, excludeDrafts, mode: 'apply' }),
   models: () => request<{ models: ModelSummary[] }>('/models'),
   deleteModel: (id: string, expectedRevision: number) => request<void>(`/models/${encodeURIComponent(id)}`, 'DELETE', { expectedRevision }),
   namedModel: (id: string) => request<NamedModel>(`/models/${encodeURIComponent(id)}`),

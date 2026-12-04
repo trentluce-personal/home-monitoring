@@ -1,8 +1,10 @@
 import type { Project, Tag, Task } from './store.ts';
 import type { GitHubAuthPersistence } from './github-auth-store.ts';
 import type { GraphMonitorResult } from './graph-monitor.ts';
+import type { AuthPersistence } from './auth-store.ts';
 import type { SecretsPersistence } from './secrets-store.ts';
 import type { VaultPersistence } from './vault-store.ts';
+import type { CalendarStore } from './calendar-store.ts';
 import type { TagInput, TaskInput } from './validation.ts';
 
 export interface Codespace {
@@ -54,6 +56,16 @@ export interface CodespaceStore {
   remove(id: string): Promise<void>;
 }
 
+export interface SchemaApplyFailure {
+  statement: string;
+  message: string;
+}
+
+export interface SchemaApplyResult {
+  applied: number;
+  failure?: SchemaApplyFailure;
+}
+
 export interface BacklogStore {
   projects(): Project[] | Promise<Project[]>;
   tags(): Tag[] | Promise<Tag[]>;
@@ -71,7 +83,10 @@ export interface BacklogStore {
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
   vault?: VaultPersistence;
+  auth?: AuthPersistence;
+  calendar?: CalendarStore;
   ping?(): Promise<boolean>;
   monitor?(database?: string): Promise<GraphMonitorResult>;
+  applySchema?(statements: string[]): Promise<SchemaApplyResult>;
   close(): void | Promise<void>;
 }

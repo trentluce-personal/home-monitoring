@@ -1,0 +1,2 @@
+ide/Dockerfile text eol=lf
+ide/entrypoint.sh text eol=lf

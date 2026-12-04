@@ -18,6 +18,7 @@ import {
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import { vaultApi, VaultApiError, type VaultEntry, type VaultEntryInput, type VaultStatus } from '../vault-api';
+import { useLive } from '../live';
 import './VaultWorkspace.css';
 
 type Phase = 'loading' | 'setup' | 'locked' | 'unlocked' | 'unavailable' | 'error';
@@ -86,6 +87,7 @@ export function VaultWorkspace() {
   const [revealed, setRevealed] = useState(false);
   const [lockAt, setLockAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const live = useLive('vault');
   const mounted = useRef(true);
   const clipboardTimer = useRef<number | null>(null);
 
@@ -102,6 +104,11 @@ export function VaultWorkspace() {
     void initialize();
     return () => { mounted.current = false; };
   }, []);
+  useEffect(() => {
+    if (live === 0) return;
+    if (phase === 'unlocked') void loadEntries();
+    else void initialize();
+  }, [live]);
 
   useEffect(() => {
     if (!notice) return;

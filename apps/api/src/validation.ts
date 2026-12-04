@@ -28,6 +28,7 @@ export interface TaskInput {
   dueTime: string | null;
   status: Status;
   tagIds: string[];
+  blockedBy: string[];
   todos?: TodoItem[];
 }
 
@@ -97,6 +98,11 @@ function tagIds(value: unknown): string[] {
   return [...new Set(value.map(id))];
 }
 
+function blockedByIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 50) throw new HttpError(400, 'Blocked-by tasks must be a list of at most 50 task IDs.');
+  return [...new Set(value.map(id))];
+}
+
 function todoItems(value: unknown): TodoItem[] {
   if (!Array.isArray(value) || value.length > 100) throw new HttpError(400, 'To-dos must be a list of at most 100 items.');
   const seen = new Set<string>();
@@ -111,7 +117,7 @@ function todoItems(value: unknown): TodoItem[] {
 }
 
 export function taskInput(value: unknown, partial = false): Partial<TaskInput> {
-  const body = object(value, ['projectId', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'status', 'tagIds', 'todos']);
+  const body = object(value, ['projectId', 'title', 'description', 'priority', 'dueDate', 'dueTime', 'status', 'tagIds', 'blockedBy', 'todos']);
   if (partial && Object.keys(body).length === 0) throw new HttpError(400, 'Provide at least one task field.');
   const result: Partial<TaskInput> = {};
   if (!partial || 'projectId' in body) result.projectId = id(body.projectId);
@@ -122,6 +128,7 @@ export function taskInput(value: unknown, partial = false): Partial<TaskInput> {
   if ('dueDate' in body) result.dueDate = dueDate(body.dueDate);
   if ('dueTime' in body) result.dueTime = dueTime(body.dueTime);
   if ('tagIds' in body) result.tagIds = tagIds(body.tagIds);
+  if ('blockedBy' in body) result.blockedBy = blockedByIds(body.blockedBy);
   if ('todos' in body) result.todos = todoItems(body.todos);
   return result;
 }

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import neo4j, { type Driver, type ManagedTransaction, type Session } from 'neo4j-driver';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore } from './backlog-store.ts';
+import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
+import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
+import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
 import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
@@ -20,6 +22,7 @@ export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
   codespaces: CodespaceStore;
   secrets: SecretsPersistence;
+  auth: AuthPersistence;
 }
 
 const priorities: Priority[] = ['low', 'medium', 'high'];
@@ -54,7 +57,7 @@ function todoFrom(value: unknown): TodoItem & { position: number } {
   };
 }
 
-function taskFrom(value: unknown, tagIds: unknown, todos: unknown): Task {
+function taskFrom(value: unknown, tagIds: unknown, todos: unknown, blockedBy: unknown): Task {
   const p = properties(value);
   const priority = priorities.includes(p.priority as Priority) ? p.priority as Priority : 'medium';
   const status = statuses.includes(p.status as Status) ? p.status as Status : 'backlog';
@@ -68,6 +71,7 @@ function taskFrom(value: unknown, tagIds: unknown, todos: unknown): Task {
     dueTime: p.dueTime == null ? null : String(p.dueTime),
     status,
     tagIds: Array.isArray(tagIds) ? tagIds.map(String).sort() : [],
+    blockedBy: Array.isArray(blockedBy) ? blockedBy.map(String).sort() : [],
     todos: Array.isArray(todos)
       ? todos.map(todoFrom)
         .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
@@ -193,6 +197,82 @@ function agentTokenFrom(value: unknown): AgentTokenRecord {
   };
 }
 
+function forgeUserFrom(value: unknown): ForgeUserRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    username: String(p.username),
+    usernameKey: String(p.usernameKey),
+    passwordHash: String(p.passwordHash),
+    role: String(p.role) as ForgeRole,
+    firstName: p.firstName == null ? '' : String(p.firstName),
+    lastName: p.lastName == null ? '' : String(p.lastName),
+    email: p.email == null ? '' : String(p.email),
+    disabledAt: p.disabledAt == null ? null : String(p.disabledAt),
+    mustChangePassword: Boolean(p.mustChangePassword),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    lastLoginAt: p.lastLoginAt == null ? null : String(p.lastLoginAt),
+  };
+}
+
+function calendarEventFrom(value: unknown): CalendarEvent {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    title: String(p.title),
+    description: String(p.description ?? ''),
+    date: String(p.date),
+    startTime: String(p.startTime ?? ''),
+    endTime: String(p.endTime ?? ''),
+    allDay: Boolean(p.allDay),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function calendarTodoFrom(value: unknown): CalendarTodo {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    text: String(p.text),
+    done: Boolean(p.done),
+    position: Number(p.position ?? 0),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+  };
+}
+
+function forgeSessionFrom(value: unknown): ForgeSessionRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    userId: String(p.userId),
+    tokenHash: String(p.tokenHash),
+    createdAt: String(p.createdAt),
+    lastSeenAt: String(p.lastSeenAt),
+    expiresAt: String(p.expiresAt),
+    revokedAt: p.revokedAt == null ? null : String(p.revokedAt),
+    ip: p.ip == null ? '' : String(p.ip),
+    userAgent: p.userAgent == null ? '' : String(p.userAgent),
+  };
+}
+
+function forgeAuthAuditFrom(value: unknown): ForgeAuthAuditRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    actorUserId: p.actorUserId == null ? null : String(p.actorUserId),
+    actorLabel: String(p.actorLabel),
+    action: String(p.action),
+    targetUserId: p.targetUserId == null ? null : String(p.targetUserId),
+    ip: p.ip == null ? '' : String(p.ip),
+    userAgent: p.userAgent == null ? '' : String(p.userAgent),
+    createdAt: String(p.createdAt),
+    detail: p.detail == null ? '' : String(p.detail),
+  };
+}
+
 function secretAuditFrom(value: unknown): SecretAuditRecord {
   const p = properties(value);
   return {
@@ -226,6 +306,18 @@ function agentTokenConflict(error: unknown): boolean {
   return code.includes('ConstraintValidationFailed') && message.includes('agent_token_hash_unique');
 }
 
+function forgeUserConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('forge_user_username_key_unique');
+}
+
+function forgeSessionConflict(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code ?? '');
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return code.includes('ConstraintValidationFailed') && message.includes('forge_session_token_hash_unique');
+}
+
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
   const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
@@ -249,6 +341,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       if (secretEnvironmentConflict(error)) throw new HttpError(400, 'An environment with that name already exists.');
       if (secretKeyConflict(error)) throw new HttpError(400, 'A secret with that key already exists.');
       if (agentTokenConflict(error)) throw new HttpError(500, 'Agent token collision. Try again.');
+      if (forgeUserConflict(error)) throw new HttpError(400, 'A user with that username already exists.');
+      if (forgeSessionConflict(error)) throw new HttpError(500, 'Session collision. Try again.');
       return fail(error);
     }
   }
@@ -262,6 +356,19 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     if (!tagIds.length) return;
     const result = await tx.run('MATCH (g:BacklogTag) WHERE g.id IN $tagIds RETURN count(g) AS count', { tagIds });
     if (Number(result.records[0]?.get('count') ?? 0) !== tagIds.length) throw new HttpError(400, 'Tag does not exist.');
+  }
+
+  async function assertBlockers(tx: ManagedTransaction, taskId: string, blockedBy: string[]) {
+    if (!blockedBy.length) return;
+    if (blockedBy.includes(taskId)) throw new HttpError(400, 'A task cannot block itself.');
+    const existing = await tx.run('MATCH (b:BacklogTask) WHERE b.id IN $blockedBy RETURN b.id', { blockedBy });
+    if (existing.records.length !== blockedBy.length) throw new HttpError(400, 'Blocked-by task does not exist.');
+    const cycle = await tx.run(`
+      MATCH (b:BacklogTask)-[:BLOCKED_BY*1..]->(t:BacklogTask {id:$taskId})
+      WHERE b.id IN $blockedBy
+      RETURN b.id LIMIT 1
+    `, { taskId, blockedBy });
+    if (cycle.records.length) throw new HttpError(400, 'Blocked-by tasks would create a cycle.');
   }
 
   async function readTag(id: string): Promise<Tag> {
@@ -284,11 +391,13 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           OPTIONAL MATCH (t)-[:TAGGED_WITH]->(g:BacklogTag)
           WITH t, collect(DISTINCT g.id) AS tagIds
           OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
-          RETURN t, tagIds, collect(todo) AS todos
+          WITH t, tagIds, collect(todo) AS todos
+          OPTIONAL MATCH (t)-[:BLOCKED_BY]->(blocker:BacklogTask)
+          RETURN t, tagIds, todos, collect(DISTINCT blocker.id) AS blockedBy
           LIMIT 1
         `, { id }));
         if (!result.records.length) throw new HttpError(404, 'Task not found.');
-        return taskFrom(result.records[0]!.get('t'), result.records[0]!.get('tagIds'), result.records[0]!.get('todos'));
+        return taskFrom(result.records[0]!.get('t'), result.records[0]!.get('tagIds'), result.records[0]!.get('todos'), result.records[0]!.get('blockedBy'));
       } finally { await current.close(); }
     });
   }
@@ -350,10 +459,11 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             WITH t, collect(DISTINCT g.id) AS tagIds
             OPTIONAL MATCH (t)-[:HAS_TODO]->(todo:BacklogTodo)
             WITH t, tagIds, collect(todo) AS todos
-            RETURN t, tagIds, todos
+            OPTIONAL MATCH (t)-[:BLOCKED_BY]->(blocker:BacklogTask)
+            RETURN t, tagIds, todos, collect(DISTINCT blocker.id) AS blockedBy
             ORDER BY t.createdAt, t.id
           `));
-          return result.records.map(record => taskFrom(record.get('t'), record.get('tagIds'), record.get('todos')));
+          return result.records.map(record => taskFrom(record.get('t'), record.get('tagIds'), record.get('todos'), record.get('blockedBy')));
         } finally { await current.close(); }
       });
     },
@@ -465,11 +575,12 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
 
     createTask(input: Partial<TaskInput>) {
       return run(async () => {
-        const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], todos: [], ...input } as TaskInput;
+        const data = { description: '', priority: 'medium', dueDate: null, dueTime: null, status: 'backlog', tagIds: [], blockedBy: [], todos: [], ...input } as TaskInput;
         const dueTime = resolveDueTime(data.dueDate, input.dueTime);
         const id = randomUUID();
         const createdAt = new Date().toISOString();
         const tagIds = [...data.tagIds].sort();
+        const blockedBy = [...data.blockedBy].sort();
         const todos = data.todos ?? [];
         const todoIds = todos.map(todo => todo.id);
         if (new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
@@ -478,6 +589,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           await current.executeWrite(async tx => {
             await assertProject(tx, data.projectId);
             await assertTags(tx, tagIds);
+            await assertBlockers(tx, id, blockedBy);
             if (todoIds.length) {
               const existing = await tx.run('MATCH (todo:BacklogTodo) WHERE todo.id IN $todoIds RETURN todo.id LIMIT 1', { todoIds });
               if (existing.records.length) throw new HttpError(400, 'To-do ID is already in use.');
@@ -501,6 +613,14 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 { id, tagIds },
               );
             }
+            if (blockedBy.length) {
+              await tx.run(`
+                MATCH (t:BacklogTask {id:$id})
+                UNWIND $blockedBy AS blockerId
+                MATCH (blocker:BacklogTask {id:blockerId})
+                MERGE (t)-[:BLOCKED_BY]->(blocker)
+              `, { id, blockedBy });
+            }
             if (todos.length) {
               await tx.run(`
                 UNWIND $todos AS row
@@ -517,7 +637,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           return {
             id, projectId: data.projectId, title: data.title, description: data.description,
             priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
-            tagIds, todos, createdAt, updatedAt: createdAt,
+            tagIds, blockedBy, todos, createdAt, updatedAt: createdAt,
           };
         } finally { await current.close(); }
       });
@@ -528,6 +648,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         const previous = await readTask(id);
         const data = { ...previous, ...input };
         const tagIds = input.tagIds === undefined ? previous.tagIds : [...input.tagIds].sort();
+        const blockedBy = input.blockedBy === undefined ? previous.blockedBy : [...input.blockedBy].sort();
         const todos = input.todos === undefined ? previous.todos : input.todos;
         const todoIds = todos.map(todo => todo.id);
         if (input.todos !== undefined && new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
@@ -538,6 +659,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           await current.executeWrite(async tx => {
             await assertProject(tx, data.projectId);
             if (input.tagIds !== undefined) await assertTags(tx, tagIds);
+            if (input.blockedBy !== undefined) await assertBlockers(tx, id, blockedBy);
             if (input.todos !== undefined && todoIds.length) {
               const conflict = await tx.run(`
                 MATCH (other:BacklogTask)-[:HAS_TODO]->(todo:BacklogTodo)
@@ -571,6 +693,17 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 );
               }
             }
+            if (input.blockedBy !== undefined) {
+              await tx.run('MATCH (t:BacklogTask {id:$id}) OPTIONAL MATCH (t)-[r:BLOCKED_BY]->() DELETE r', { id });
+              if (blockedBy.length) {
+                await tx.run(`
+                  MATCH (t:BacklogTask {id:$id})
+                  UNWIND $blockedBy AS blockerId
+                  MATCH (blocker:BacklogTask {id:blockerId})
+                  MERGE (t)-[:BLOCKED_BY]->(blocker)
+                `, { id, blockedBy });
+              }
+            }
             if (input.todos !== undefined) {
               if (todos.length) {
                 await tx.run(`
@@ -593,7 +726,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           return {
             id, projectId: data.projectId, title: data.title, description: data.description,
             priority: data.priority, dueDate: data.dueDate, dueTime, status: data.status,
-            tagIds, todos, createdAt: previous.createdAt, updatedAt,
+            tagIds, blockedBy, todos, createdAt: previous.createdAt, updatedAt,
           };
         } finally { await current.close(); }
       });
@@ -739,6 +872,22 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           return { selectedDatabase: selected, databases, error: `Could not read database "${selected}".` };
         } finally { await target.close(); }
       });
+    },
+
+    async applySchema(statements: string[]): Promise<SchemaApplyResult> {
+      const current = session();
+      let applied = 0;
+      try {
+        for (const statement of statements) {
+          try {
+            await current.run(statement);
+            applied += 1;
+          } catch (error) {
+            return { applied, failure: { statement, message: (error as Error)?.message ?? String(error) } };
+          }
+        }
+        return { applied };
+      } finally { await current.close(); }
     },
 
     githubAuth: {
@@ -1066,6 +1215,213 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
       },
     },
 
+    auth: {
+      users() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (u:ForgeUser) RETURN u ORDER BY u.usernameKey',
+            ));
+            return result.records.map(record => forgeUserFrom(record.get('u')));
+          } finally { await current.close(); }
+        });
+      },
+
+      user(userId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (u:ForgeUser {id:$id}) RETURN u LIMIT 1',
+              { id: userId },
+            ));
+            return result.records.length ? forgeUserFrom(result.records[0]!.get('u')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      userByUsernameKey(usernameKey) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (u:ForgeUser {usernameKey:$usernameKey}) RETURN u LIMIT 1',
+              { usernameKey },
+            ));
+            return result.records.length ? forgeUserFrom(result.records[0]!.get('u')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createUser(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (u:ForgeUser {
+                id:$id, username:$username, usernameKey:$usernameKey,
+                passwordHash:$passwordHash, role:$role,
+                firstName:$firstName, lastName:$lastName, email:$email,
+                disabledAt:$disabledAt,
+                mustChangePassword:$mustChangePassword, createdAt:$createdAt,
+                updatedAt:$updatedAt, lastLoginAt:$lastLoginAt
+              })
+              RETURN u
+            `, record));
+            return forgeUserFrom(result.records[0]!.get('u'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateUser(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (u:ForgeUser {id:$id})
+              SET u.username=$username, u.usernameKey=$usernameKey,
+                  u.passwordHash=$passwordHash, u.role=$role,
+                  u.firstName=$firstName, u.lastName=$lastName, u.email=$email,
+                  u.disabledAt=$disabledAt, u.mustChangePassword=$mustChangePassword,
+                  u.updatedAt=$updatedAt, u.lastLoginAt=$lastLoginAt
+              RETURN u
+            `, record));
+            return result.records.length ? forgeUserFrom(result.records[0]!.get('u')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      session(sessionId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:ForgeSession {id:$id}) RETURN s LIMIT 1',
+              { id: sessionId },
+            ));
+            return result.records.length ? forgeSessionFrom(result.records[0]!.get('s')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      sessionByTokenHash(hash) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:ForgeSession {tokenHash:$tokenHash}) RETURN s LIMIT 1',
+              { tokenHash: hash },
+            ));
+            return result.records.length ? forgeSessionFrom(result.records[0]!.get('s')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createSession(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (s:ForgeSession {
+                id:$id, userId:$userId, tokenHash:$tokenHash, createdAt:$createdAt,
+                lastSeenAt:$lastSeenAt, expiresAt:$expiresAt, ip:$ip, userAgent:$userAgent
+              })
+              RETURN s
+            `, record));
+            return forgeSessionFrom(result.records[0]!.get('s'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateSession(sessionId, patch) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (s:ForgeSession {id:$id})
+              SET s.lastSeenAt = coalesce($lastSeenAt, s.lastSeenAt),
+                  s.expiresAt = coalesce($expiresAt, s.expiresAt),
+                  s.revokedAt = coalesce($revokedAt, s.revokedAt)
+              RETURN s
+            `, {
+              id: sessionId,
+              lastSeenAt: patch.lastSeenAt ?? null,
+              expiresAt: patch.expiresAt ?? null,
+              revokedAt: patch.revokedAt ?? null,
+            }));
+            return result.records.length ? forgeSessionFrom(result.records[0]!.get('s')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteSession(sessionId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (s:ForgeSession {id:$id}) WITH s DETACH DELETE s RETURN count(*) AS deleted',
+              { id: sessionId },
+            ));
+            return Number(result.records[0]?.get('deleted') ?? 0) > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      deleteUserSessions(userId) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(
+              'MATCH (s:ForgeSession {userId:$userId}) DETACH DELETE s',
+              { userId },
+            ));
+          } finally { await current.close(); }
+        });
+      },
+
+      sessionsFor(userId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:ForgeSession {userId:$userId}) WHERE s.revokedAt IS NULL RETURN s ORDER BY s.createdAt DESC',
+              { userId },
+            ));
+            return result.records.map(record => forgeSessionFrom(record.get('s')));
+          } finally { await current.close(); }
+        });
+      },
+
+      audit(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (a:ForgeAuthAudit {
+                id:$id, actorUserId:$actorUserId, actorLabel:$actorLabel,
+                action:$action, targetUserId:$targetUserId, ip:$ip,
+                userAgent:$userAgent, createdAt:$createdAt, detail:$detail
+              })
+            `, record));
+          } finally { await current.close(); }
+        });
+      },
+
+      audits(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (a:ForgeAuthAudit) RETURN a ORDER BY a.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => forgeAuthAuditFrom(record.get('a')));
+          } finally { await current.close(); }
+        });
+      },
+    },
+
     vault: {
       config() {
         return run(async () => {
@@ -1177,6 +1533,140 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 `, { entries });
               }
             });
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    calendar: {
+      events() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (e:CalendarEvent) RETURN e ORDER BY e.date, e.startTime, e.createdAt',
+            ));
+            return result.records.map(record => calendarEventFrom(record.get('e')));
+          } finally { await current.close(); }
+        });
+      },
+      createEvent(input) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (e:CalendarEvent {
+                id:$id, title:$title, description:$description, date:$date,
+                startTime:$startTime, endTime:$endTime, allDay:$allDay,
+                createdAt:$now, updatedAt:$now
+              })
+              RETURN e
+            `, { id: randomUUID(), now, ...input }));
+            return calendarEventFrom(result.records[0]!.get('e'));
+          } finally { await current.close(); }
+        });
+      },
+      updateEvent(id, input) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (e:CalendarEvent {id:$id})
+              SET e.title = coalesce($title, e.title),
+                  e.description = coalesce($description, e.description),
+                  e.date = coalesce($date, e.date),
+                  e.startTime = coalesce($startTime, e.startTime),
+                  e.endTime = coalesce($endTime, e.endTime),
+                  e.allDay = coalesce($allDay, e.allDay),
+                  e.updatedAt = $now
+              RETURN e
+            `, {
+              id,
+              now: new Date().toISOString(),
+              title: input.title ?? null,
+              description: input.description ?? null,
+              date: input.date ?? null,
+              startTime: input.startTime ?? null,
+              endTime: input.endTime ?? null,
+              allDay: input.allDay ?? null,
+            }));
+            if (!result.records.length) throw new HttpError(404, 'Event not found.');
+            return calendarEventFrom(result.records[0]!.get('e'));
+          } finally { await current.close(); }
+        });
+      },
+      deleteEvent(id) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (e:CalendarEvent {id:$id}) WITH e DETACH DELETE e RETURN count(*) AS deleted',
+              { id },
+            ));
+            if (!(Number(result.records[0]?.get('deleted') ?? 0) > 0)) throw new HttpError(404, 'Event not found.');
+          } finally { await current.close(); }
+        });
+      },
+      todos() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (t:CalendarTodo) RETURN t ORDER BY t.position, t.createdAt',
+            ));
+            return result.records.map(record => calendarTodoFrom(record.get('t')));
+          } finally { await current.close(); }
+        });
+      },
+      createTodo(input) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (t:CalendarTodo {
+                id:$id, text:$text, done:$done, position:$position,
+                createdAt:$now, updatedAt:$now
+              })
+              RETURN t
+            `, { id: randomUUID(), now, ...input }));
+            return calendarTodoFrom(result.records[0]!.get('t'));
+          } finally { await current.close(); }
+        });
+      },
+      updateTodo(id, input) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (t:CalendarTodo {id:$id})
+              SET t.text = coalesce($text, t.text),
+                  t.done = coalesce($done, t.done),
+                  t.position = coalesce($position, t.position),
+                  t.updatedAt = $now
+              RETURN t
+            `, {
+              id,
+              now: new Date().toISOString(),
+              text: input.text ?? null,
+              done: input.done ?? null,
+              position: input.position ?? null,
+            }));
+            if (!result.records.length) throw new HttpError(404, 'To-do not found.');
+            return calendarTodoFrom(result.records[0]!.get('t'));
+          } finally { await current.close(); }
+        });
+      },
+      deleteTodo(id) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(
+              'MATCH (t:CalendarTodo {id:$id}) WITH t DETACH DELETE t RETURN count(*) AS deleted',
+              { id },
+            ));
+            if (!(Number(result.records[0]?.get('deleted') ?? 0) > 0)) throw new HttpError(404, 'To-do not found.');
           } finally { await current.close(); }
         });
       },
