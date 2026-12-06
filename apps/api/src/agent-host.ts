@@ -1,0 +1,106 @@
+import { HttpError } from './validation.ts';
+
+export interface AgentHostWorkspace {
+  id: string;
+  name: string;
+  containerName: string;
+  status: 'running' | 'stopped';
+  folder: string;
+  repoFullName: string | null;
+  repoBranch: string | null;
+  opencodePort: number;
+  previewPort: number;
+}
+
+export interface AgentHostCreateInput {
+  name?: string;
+  repo?: { fullName: string; branch?: string };
+  secrets?: Record<string, string>;
+}
+
+export interface AgentHostHealth {
+  ok: boolean;
+  docker: boolean;
+  workspaces: number;
+}
+
+export class AgentHostClient {
+  private readonly base: string;
+  private readonly token: string;
+
+  constructor(base: string, token: string) {
+    this.base = base.replace(/\/+$/, '');
+    this.token = token;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}, timeout = 30_000): Promise<T> {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${this.token}`);
+    if (init.body) headers.set('Content-Type', 'application/json');
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.base}${path}`, {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (error) {
+      const name = (error as Error)?.name;
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw new HttpError(504, 'The agent host did not respond in time.');
+      }
+      throw new HttpError(503, 'The agent host is unavailable.');
+    }
+
+    if (!response.ok) {
+      let message = `The agent host returned ${response.status}.`;
+      try {
+        const payload = await response.json() as { error?: unknown };
+        if (typeof payload.error === 'string' && payload.error) message = payload.error;
+      } catch {
+        /* keep the default message */
+      }
+      throw new HttpError(response.status >= 500 ? 503 : response.status, message);
+    }
+
+    if (response.status === 204) return undefined as T;
+    return response.json() as Promise<T>;
+  }
+
+  health(): Promise<AgentHostHealth> {
+    return this.request('/healthz', {}, 5_000);
+  }
+
+  async list(): Promise<AgentHostWorkspace[]> {
+    const payload = await this.request<{ workspaces: AgentHostWorkspace[] }>('/workspaces', {}, 15_000);
+    return payload.workspaces;
+  }
+
+  async get(id: string): Promise<AgentHostWorkspace> {
+    const payload = await this.request<{ workspace: AgentHostWorkspace }>(`/workspaces/${encodeURIComponent(id)}`, {}, 15_000);
+    return payload.workspace;
+  }
+
+  async create(input: AgentHostCreateInput): Promise<AgentHostWorkspace> {
+    const payload = await this.request<{ workspace: AgentHostWorkspace }>('/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }, 180_000);
+    return payload.workspace;
+  }
+
+  async start(id: string): Promise<AgentHostWorkspace> {
+    const payload = await this.request<{ workspace: AgentHostWorkspace }>(`/workspaces/${encodeURIComponent(id)}/start`, { method: 'POST' }, 120_000);
+    return payload.workspace;
+  }
+
+  async stop(id: string): Promise<AgentHostWorkspace> {
+    const payload = await this.request<{ workspace: AgentHostWorkspace }>(`/workspaces/${encodeURIComponent(id)}/stop`, { method: 'POST' }, 60_000);
+    return payload.workspace;
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.request(`/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }, 60_000);
+  }
+}

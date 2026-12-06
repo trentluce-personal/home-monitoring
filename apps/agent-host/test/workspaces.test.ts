@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AgentHostConfig } from '../src/config.ts';
+import type { ContainerInfo, ContainerSummary, Docker } from '../src/docker.ts';
+import { DockerWorkspaceService } from '../src/workspaces.ts';
+import { close, listen } from './helpers.ts';
+
+class FakeDocker {
+  runs: string[][] = [];
+  private readonly ports: Map<number, number>;
+  private readonly inspectValue: ContainerInfo | null;
+  private readonly psValue: ContainerSummary[];
+
+  constructor(
+    ports: Map<number, number>,
+    inspectValue: ContainerInfo | null = { state: 'running', labels: {} },
+    psValue: ContainerSummary[] = [],
+  ) {
+    this.ports = ports;
+    this.inspectValue = inspectValue;
+    this.psValue = psValue;
+  }
+
+  async run(args: string[]): Promise<string> {
+    this.runs.push(args);
+    return '';
+  }
+
+  async available(): Promise<boolean> {
+    return true;
+  }
+
+  async imageAvailable(): Promise<boolean> {
+    return true;
+  }
+
+  async port(_container: string, port: number): Promise<number> {
+    return this.ports.get(port) ?? 0;
+  }
+
+  async ps(): Promise<ContainerSummary[]> {
+    return this.psValue;
+  }
+
+  async inspect(): Promise<ContainerInfo | null> {
+    return this.inspectValue;
+  }
+}
+
+function config(root: string): AgentHostConfig {
+  return {
+    token: 'test',
+    host: '127.0.0.1',
+    port: 0,
+    image: 'forge-agent-runtime:latest',
+    workspaceRoot: root,
+    memoryLimit: '1g',
+    cpuLimit: '1',
+    pidsLimit: 128,
+    githubToken: '',
+  };
+}
+
+test('creates a workspace with caps, volumes, and a password file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    const view = await service.create({ name: 'demo' });
+    assert.equal(view.status, 'running');
+    assert.equal(view.name, 'demo');
+    assert.equal(view.opencodePort, healthPort);
+    assert.equal(view.previewPort, 49999);
+
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    for (const flag of ['--memory', '--cpus', '--pids-limit', '--security-opt']) {
+      assert.ok(run.includes(flag), `missing ${flag}`);
+    }
+    assert.ok(run.some(arg => arg.startsWith('OPENCODE_SERVER_PASSWORD=')));
+    assert.ok(run.includes(`${join(root, view.id, 'workspace')}:/workspace`));
+    assert.ok(run.includes(`${join(root, view.id, 'opencode')}:/home/agent/.local/share/opencode`));
+
+    const passwordPath = join(root, view.id, 'opencode-password');
+    assert.ok((await readFile(passwordPath, 'utf8')).length > 0);
+    assert.equal((await stat(passwordPath)).mode & 0o777, 0o600);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('rejects invalid workspace input', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const service = new DockerWorkspaceService(new FakeDocker(new Map()) as unknown as Docker, config(root));
+  try {
+    await assert.rejects(() => service.create({ name: '' }), /Workspace name/);
+    await assert.rejects(() => service.create({ repo: { fullName: 'bad' } }), /Invalid repository/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('clones a repository through the injected clone function', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const clones: Array<{ container: string; repo: { fullName: string; branch: string; name: string }; token: string }> = [];
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async (container, repo, token) => {
+      clones.push({ container, repo, token });
+    },
+  );
+  try {
+    const view = await service.create({ repo: { fullName: 'owner/repo', branch: 'dev' } });
+    assert.equal(clones.length, 1);
+    assert.deepEqual(clones[0]!.repo, { fullName: 'owner/repo', branch: 'dev', name: 'repo' });
+    assert.equal(clones[0]!.token, 'token');
+    assert.equal(clones[0]!.container, `forge-agent-${view.id}`);
+    assert.equal(view.repoFullName, 'owner/repo');
+    assert.equal(view.repoBranch, 'dev');
+    assert.equal(view.folder, '/workspace/repo');
+    assert.equal(view.name, 'repo');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writes provided secrets into the cloned repository', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root), async () => {});
+  try {
+    const view = await service.create({ repo: { fullName: 'owner/repo' }, secrets: { 'github-token': 'token-value' } });
+    const file = join(root, view.id, 'workspace', 'repo', '.secrets', 'github-token');
+    assert.equal(await readFile(file, 'utf8'), 'token-value');
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('removes containers whose workspace directory is gone', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map(), null, [{
+    id: 'c1',
+    name: 'forge-agent-missing',
+    state: 'exited',
+    labels: { 'forge.agent': 'missing' },
+  }]);
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await service.cleanupStale();
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2] === 'forge-agent-missing'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('removes the container and workspace directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const id = 'abc';
+  const directory = join(root, id);
+  await mkdir(join(directory, 'workspace'), { recursive: true });
+  const docker = new FakeDocker(new Map(), { state: 'running', labels: {} });
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await service.remove(id);
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2] === `forge-agent-${id}`));
+    await assert.rejects(() => stat(directory), /ENOENT/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

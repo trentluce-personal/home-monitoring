@@ -66,6 +66,50 @@ export interface SchemaApplyResult {
   failure?: SchemaApplyFailure;
 }
 
+export interface AgentWorkspace {
+  id: string;
+  name: string;
+  description: string;
+  containerName: string;
+  folder: string;
+  repoFullName: string | null;
+  repoBranch: string | null;
+  opencodePort: number;
+  previewPort: number;
+  createdAt: string;
+  updatedAt: string;
+  lastOpenedAt: string | null;
+}
+
+export interface AgentWorkspaceCreate {
+  id: string;
+  name: string;
+  description: string;
+  containerName: string;
+  folder: string;
+  repoFullName: string | null;
+  repoBranch: string | null;
+  opencodePort: number;
+  previewPort: number;
+}
+
+export interface AgentWorkspacePatch {
+  name?: string;
+  description?: string;
+  folder?: string;
+  opencodePort?: number;
+  previewPort?: number;
+  lastOpenedAt?: string;
+}
+
+export interface AgentWorkspaceStore {
+  list(): Promise<AgentWorkspace[]>;
+  get(id: string): Promise<AgentWorkspace>;
+  create(input: AgentWorkspaceCreate): Promise<AgentWorkspace>;
+  update(id: string, patch: AgentWorkspacePatch): Promise<AgentWorkspace>;
+  remove(id: string): Promise<void>;
+}
+
 export interface BacklogStore {
   projects(): Project[] | Promise<Project[]>;
   tags(): Tag[] | Promise<Tag[]>;
@@ -80,6 +124,7 @@ export interface BacklogStore {
   updateTask(id: string, input: Partial<TaskInput>): Task | Promise<Task>;
   deleteTask(id: string): void | Promise<void>;
   codespaces?: CodespaceStore;
+  agentWorkspaces?: AgentWorkspaceStore;
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
   vault?: VaultPersistence;

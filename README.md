@@ -60,6 +60,10 @@ resolved volume mapping.
 | `mise run docker:down` | `docker compose down` |
 | `mise run docker:logs` | `docker compose logs --follow --tail 100` |
 | `mise run ide:build` | `docker build -f ide/Dockerfile -t forge-ide-ide:latest .` |
+| `mise run agent:build` | `docker build -f agent/Dockerfile -t forge-agent-runtime:latest .` |
+| `mise run agent-host:build` | `npm run build --workspace apps/agent-host` |
+| `mise run agent-host:test` | `npm run test --workspace apps/agent-host` |
+| `mise run agent-host:start` | `npm run start --workspace apps/agent-host` |
 | `mise run offline` | `npm run offline` |
 | `mise run offline:seed` | `npm run offline:seed` |
 | `mise run offline:down` | `npm run offline:down` |
@@ -331,6 +335,78 @@ The old single-IDE `compose.ide.yaml` and `forge-ide_*` volumes are no longer
 used by the Codespaces workspace; remove them with Docker if you no longer need
 them.
 
+## Agent host
+
+`apps/agent-host` is the authenticated control service that runs agent
+workspaces on the dedicated `agent-host` machine. It owns the host Docker CLI
+and runs one `forge-agent-runtime` container per workspace; Forge will call it
+over the LAN (M3). Build the image and service:
+
+```sh
+mise run agent:build
+mise run agent-host:build
+```
+
+Run it with `AGENT_HOST_TOKEN` set:
+
+```sh
+AGENT_HOST_TOKEN=... AGENT_WORKSPACE_ROOT=/srv/agents \
+  mise run agent-host:start
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `AGENT_HOST_TOKEN` | required | Bearer token required on every route |
+| `PORT` | `3003` | Control-service port |
+| `AGENT_IMAGE` | `forge-agent-runtime:latest` | Workspace runtime image |
+| `AGENT_WORKSPACE_ROOT` | `/srv/agents` | Workspace and OpenCode data root |
+| `AGENT_MEMORY_LIMIT` | `2g` | Per-workspace memory cap |
+| `AGENT_CPU_LIMIT` | `1` | Per-workspace CPU cap |
+| `AGENT_PIDS_LIMIT` | `512` | Per-workspace PID cap |
+| `GITHUB_TOKEN` | empty | Token used to clone a requested repository |
+
+Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
+
+- `GET /healthz`
+- `GET /workspaces`, `POST /workspaces`
+- `GET /workspaces/:id`, `POST /workspaces/:id/start|stop`, `DELETE /workspaces/:id`
+- `/api/agents/:id/*` proxies to the workspace OpenCode server (HTTP/SSE/WS) and injects its Basic auth
+- `/preview/:id/*` proxies to the workspace preview server (HTTP/WS)
+
+Workspace data lives in `/srv/agents/<id>/workspace` and
+`/srv/agents/<id>/opencode`; the generated OpenCode password is
+`/srv/agents/<id>/opencode-password` (`0600`). The service publishes container
+ports to `127.0.0.1` only. Keep the control port closed except to `app-host`.
+
+Tests: `mise run agent-host:test` (unit). Run the Docker integration test with
+`AGENT_HOST_TEST_DOCKER=1 mise run agent-host:test`.
+
+Forge integration (M3): set `AGENT_HOST_URL=http://192.168.1.12:3003`,
+`AGENT_HOST_TOKEN`, and `AGENT_WORKSPACES_ENABLED=true` in the Forge env;
+`CODESPACES_ENABLED` defaults to on. `AGENT_DEFAULT_REPO` optionally overrides
+the default clone target (`trentluce-personal/application-workbench`). Forge
+also writes the Workbench MCP `.secrets` from the `Forge` environment into the
+cloned repo, stores `(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*`
+and `/preview/:id/*`.
+
+### Deploy on `agent-host`
+
+Run the service as the `agent` user (Docker group) from `/opt/agent-host`:
+
+```sh
+sudo install -d -o agent -g agent /opt/agent-host /etc/agent-host
+# put a checkout of this repo at /opt/agent-host, then:
+cd /opt/agent-host && mise run agent:build && mise run agent-host:build
+sudo install -m 600 /dev/null /etc/agent-host/agent-host.env
+sudo install -m 644 apps/agent-host/agent-host.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now agent-host
+```
+
+`/etc/agent-host/agent-host.env` (`0600`) holds `AGENT_HOST_TOKEN` and
+`GITHUB_TOKEN` (from the Forge) plus any overrides. Build the runtime image on
+the host with `mise run agent:build`. Allow the control port (`3003`) from
+`app-host` only in UFW.
+
 ## Graph monitoring
 
 **Graph → Monitoring** shows a read-only snapshot of the configured Neo4j
@@ -601,6 +677,7 @@ model directory and a matching older runtime. Keep that coordinated backup separ
 | --- | --- |
 | `npm test` | API integration tests using fresh temporary SQLite and model JSON paths |
 | `npm run test:api` | Same API integration suite |
+| `npm run test:ui` | Typecheck and build the web app, then run the isolated Agents regression and fixture matrix in installed Chrome |
 | `npm run test:neo4j` | Disposable Neo4j container, then the Neo4j backlog store tests |
 | `npm run test:startup` | After building: isolated dev/build startup, API reload, busy-port and invalid-database regressions |
 | `npm run dev --workspace apps/api` | API only, with Node watch mode |
@@ -621,6 +698,14 @@ list/reopen/restart, name-only updates, no-clobber UUID collisions, unsupported
 file filtering, per-entry failures, permission preservation and legacy-byte safety.
 The startup check triggers API reload by touching the server source timestamp
 (without changing its contents), then restores the timestamp during cleanup.
+
+### Isolated Agents UI fixtures
+
+From the repository root, run `npm run test:ui`. The suite serves built assets through Playwright request interception at `https://fixture.invalid`, with in-memory API, event stream, preview and terminal fixtures. It needs installed Chrome but no running services, credentials, or site URL. Unexpected requests (including non-Agent APIs) fail the test.
+
+`apps/web/test/agents-fixture.mjs` exports `agentsFixture(t, browser, { scene, viewport, theme })`. The `agents-matrix.mjs` scenarios cross desktop (1280×900) and mobile (390×844) with light and dark themes, exercising four states: `normal` (chat and keyboard focus), `empty` (create the first agent), `question` (step focus and tab order), and `error` (list failure and retry). Each starts in a fresh browser context. The longer interaction regression also covers streaming, draft retention, session changes, preview, and terminal reconnect.
+
+To capture the synthetic states before interaction, run `UI_CAPTURE=1 npm run test:ui`. The 16 viewport PNGs go to ignored `artifacts/ui/agents/<desktop|mobile>-<light|dark>-<scene>.png`, for example `artifacts/ui/agents/mobile-light-question.png`. Ordinary runs do not write gallery images.
 
 ### Browser verification
 

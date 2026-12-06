@@ -1,0 +1,177 @@
+export interface AgentWorkspace {
+  id: string;
+  name: string;
+  description: string;
+  containerName: string;
+  folder: string;
+  repoFullName: string | null;
+  repoBranch: string | null;
+  opencodePort: number;
+  previewPort: number;
+  createdAt: string;
+  updatedAt: string;
+  lastOpenedAt: string | null;
+  status: 'running' | 'stopped' | 'missing' | 'unknown';
+  url: string | null;
+}
+
+export interface AgentWorkspaceList {
+  workspaces: AgentWorkspace[];
+  agentHost: { ok: boolean; error: string | null };
+}
+
+export interface AgentWorkspaceCreateInput {
+  name: string;
+  description?: string;
+  repo?: { fullName: string; branch?: string };
+}
+
+export interface OpenCodeSession {
+  id: string;
+  title?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentQuestion {
+  id: string;
+  sessionID: string;
+  questions: { header: string; question: string; multiple?: boolean; custom?: boolean; options: { label: string; description: string }[] }[];
+}
+
+export interface OpenCodePart {
+  type: string;
+  id?: string;
+  messageID?: string;
+  text?: string;
+  tool?: string;
+  state?: { status?: string; title?: string; [key: string]: unknown };
+  time?: { start?: number; end?: number };
+  [key: string]: unknown;
+}
+
+export interface OpenCodeMessage {
+  info: { id: string; role: string; error?: unknown; [key: string]: unknown };
+  parts: OpenCodePart[];
+}
+
+export class AgentWorkspacesApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
+
+function errorMessage(data: unknown, fallback: string): string {
+  if (data && typeof data === 'object') {
+    const value = data as Record<string, unknown>;
+    const nested = value.data as Record<string, unknown> | undefined;
+    if (typeof value.error === 'string' && value.error) return value.error;
+    if (typeof nested?.message === 'string' && nested.message) return nested.message;
+    if (typeof value.message === 'string' && value.message) return value.message;
+    if (typeof value.name === 'string' && value.name) return value.name;
+  }
+  return fallback;
+}
+
+async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new Error('Could not reach the Forge server. Check that it is running, then try again.');
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new AgentWorkspacesApiError(errorMessage(data, `The server could not complete this request (${response.status}).`), response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json();
+}
+
+async function agentRequest<T>(
+  workspaceId: string,
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  headers?: Record<string, string>,
+  acknowledgementOnly = false,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/agents/${encodeURIComponent(workspaceId)}${path}`, {
+      method,
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    const name = (error as Error)?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') throw new Error('The workspace request timed out. Try again.');
+    throw new Error('Could not reach the workspace. Check that the agent host is online.');
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new AgentWorkspacesApiError(errorMessage(data, `The workspace request failed (${response.status}).`), response.status);
+  }
+  if (response.status === 204 || acknowledgementOnly) return undefined as T;
+  return response.json();
+}
+
+export const agentWorkspacesApi = {
+  list: () => request<AgentWorkspaceList>('/agents'),
+  get: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}`),
+  create: (input: AgentWorkspaceCreateInput) => request<{ workspace: AgentWorkspace }>('/agents', 'POST', input),
+  update: (id: string, input: { name?: string; description?: string }) =>
+    request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}`, 'PATCH', input),
+  remove: (id: string) => request<void>(`/agents/${encodeURIComponent(id)}`, 'DELETE'),
+  start: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/start`, 'POST'),
+  stop: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/stop`, 'POST'),
+  open: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/open`, 'POST'),
+};
+
+function withDirectory(path: string, directory?: string): string {
+  if (!directory) return path;
+  return `${path}?${new URLSearchParams({ directory }).toString()}`;
+}
+
+export const agentApi = {
+  questions: (id: string, directory?: string) => agentRequest<AgentQuestion[]>(id, withDirectory('/question', directory)),
+  answer: (id: string, requestId: string, answers: string[][] | null, directory?: string) =>
+    agentRequest<boolean>(id, withDirectory(`/question/${encodeURIComponent(requestId)}/${answers === null ? 'reject' : 'reply'}`, directory), 'POST', answers === null ? undefined : { answers }),
+  status: (id: string, directory?: string) => agentRequest<Record<string, { type: string }>>(id, withDirectory('/session/status', directory)),
+  sessions: (id: string, directory?: string) => agentRequest<OpenCodeSession[]>(id, withDirectory('/session', directory)),
+  createSession: (id: string, directory?: string) =>
+    agentRequest<OpenCodeSession>(id, withDirectory('/session', directory), 'POST', {}),
+  deleteSession: (id: string, sessionId: string, directory?: string) =>
+    agentRequest<boolean>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}`, directory), 'DELETE'),
+  renameSession: (id: string, sessionId: string, title: string, directory?: string) =>
+    agentRequest<OpenCodeSession>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}`, directory), 'PATCH', { title }),
+  abort: (id: string, sessionId: string, directory?: string) =>
+    agentRequest<void>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}/abort`, directory), 'POST', {}),
+  messages: (id: string, sessionId: string, directory?: string) =>
+    agentRequest<OpenCodeMessage[]>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}/message`, directory)),
+  prompt: (id: string, sessionId: string, text: string, directory?: string, model?: { providerID: string; modelID: string }) =>
+    agentRequest<void>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}/prompt_async`, directory), 'POST', {
+      parts: [{ type: 'text', text }],
+      ...(model ? { model } : {}),
+    }, undefined, true),
+  createPty: (id: string, cwd?: string) =>
+    agentRequest<{ id: string }>(id, '/pty', 'POST', {
+      command: '/bin/bash',
+      args: ['-l'],
+      ...(cwd ? { cwd } : {}),
+    }),
+  ptyTicket: (id: string, ptyId: string) =>
+    agentRequest<{ ticket: string }>(id, `/pty/${encodeURIComponent(ptyId)}/connect-token`, 'POST', undefined, {
+      'x-opencode-ticket': '1',
+    }),
+  resizePty: (id: string, ptyId: string, cols: number, rows: number) =>
+    agentRequest<void>(id, `/pty/${encodeURIComponent(ptyId)}`, 'PUT', { size: { cols, rows } }),
+  removePty: (id: string, ptyId: string) =>
+    agentRequest<void>(id, `/pty/${encodeURIComponent(ptyId)}`, 'DELETE'),
+};

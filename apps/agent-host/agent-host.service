@@ -1,0 +1,22 @@
+[Unit]
+Description=Agent host control service
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+EnvironmentFile=/etc/agent-host/agent-host.env
+WorkingDirectory=/opt/agent-host
+ExecStart=/home/agent/.local/bin/mise exec -- node dist/index.js
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

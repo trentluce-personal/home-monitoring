@@ -739,7 +739,6 @@ body {
   .nav-item { padding-left: 10px; }
 }
 @media (max-width: 600px) {
-  .app-shell { display: block; }
   .sidebar { padding: 18px 18px 16px; }
   .sidebar-head { padding: 0 2px; }
   .brand { padding-right: 44px; }

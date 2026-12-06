@@ -1,5 +1,7 @@
-import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { connect as netConnect } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, resolve, sep } from 'node:path';
@@ -11,6 +13,8 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { createCodespaceService } from './codespaces.ts';
+import { AgentHostClient } from './agent-host.ts';
+import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { SecretsService } from './secrets.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
@@ -97,6 +101,63 @@ function protect(request: IncomingMessage, publicOrigins: string[]) {
       if (origin !== expected && !publicOrigins.includes(origin)) throw new HttpError(403, 'Cross-origin mutations are not allowed.');
     }
   }
+}
+
+function proxyToAgentHost(request: IncomingMessage, response: ServerResponse, path: string, base: string, token: string): void {
+  const target = new URL(base);
+  const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
+  const headers: OutgoingHttpHeaders = {
+    ...request.headers,
+    host: target.host,
+    authorization: `Bearer ${token}`,
+  };
+  delete headers.cookie;
+  const options = { hostname: target.hostname, port, method: request.method, path, headers };
+  const onResponse = (incoming: IncomingMessage) => {
+    response.writeHead(incoming.statusCode ?? 502, {
+      ...incoming.headers,
+      'x-accel-buffering': 'no',
+    });
+    response.flushHeaders();
+    incoming.pipe(response);
+  };
+  const upstream = target.protocol === 'https:' ? httpsRequest(options, onResponse) : httpRequest(options, onResponse);
+  upstream.on('error', () => {
+    if (!response.headersSent) response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+    response.end('The agent host is unavailable.');
+  });
+  request.pipe(upstream);
+}
+
+function proxyAgentHostUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, path: string, base: string, token: string): void {
+  const target = new URL(base);
+  const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
+  const headers: Record<string, string | string[] | undefined> = {
+    ...request.headers,
+    host: target.host,
+    authorization: `Bearer ${token}`,
+  };
+  delete headers.cookie;
+  let upstream: Duplex;
+  const onConnect = () => {
+    const lines = [`${request.method} ${path} HTTP/${request.httpVersion}`];
+    for (const [key, value] of Object.entries(headers)) {
+      if (value === undefined) continue;
+      if (Array.isArray(value)) for (const item of value) lines.push(`${key}: ${item}`);
+      else lines.push(`${key}: ${value}`);
+    }
+    upstream.write(lines.join('\r\n') + '\r\n\r\n');
+    if (head.length) upstream.write(head);
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  };
+  upstream = target.protocol === 'https:'
+    ? tlsConnect({ host: target.hostname, port }, onConnect)
+    : netConnect({ host: target.hostname, port }, onConnect);
+  upstream.on('error', () => socket.destroy());
+  upstream.on('close', () => socket.destroy());
+  socket.on('error', () => upstream.destroy());
+  socket.on('close', () => upstream.destroy());
 }
 
 function publicRequest(request: IncomingMessage, publicOrigins: string[]): boolean {
@@ -239,6 +300,37 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         keyPath: options.secretsKeyPath ?? env.SECRETS_KEY_PATH ?? resolve(dirname(options.dbPath), 'secrets.key'),
       })
     : undefined;
+  async function agentSecretFiles(): Promise<Record<string, string>> {
+    if (!secrets) return {};
+    const environments = await secrets.environments();
+    const forge = environments.find(environment => environment.name.toLowerCase() === 'forge');
+    if (!forge) return {};
+    const wanted: Record<string, string> = {
+      GITHUB_TOKEN: 'github-token',
+      FORGE_ACCESS_CLIENT_ID: 'forge-access-client-id',
+      FORGE_ACCESS_CLIENT_SECRET: 'forge-access-client-secret',
+      FORGE_AGENT_TOKEN: 'forge-agent-token',
+    };
+    const files: Record<string, string> = {};
+    for (const secret of await secrets.secrets(forge.id)) {
+      const name = wanted[secret.key];
+      if (!name) continue;
+      files[name] = (await secrets.revealSecret(secret.id)).value;
+    }
+    return files;
+  }
+  const agentHostUrl = env.AGENT_HOST_URL?.trim() ?? '';
+  const agentHostToken = env.AGENT_HOST_TOKEN?.trim() ?? '';
+  const agentHostClient = agentHostUrl && agentHostToken ? new AgentHostClient(agentHostUrl, agentHostToken) : undefined;
+  const agentWorkspacesEnabled = env.AGENT_WORKSPACES_ENABLED === 'true';
+  const codespacesEnabled = env.CODESPACES_ENABLED !== 'false';
+  const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
+    ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, env.AGENT_DEFAULT_REPO?.trim() || undefined, agentSecretFiles)
+    : undefined;
+  function requireAgentWorkspaces(): AgentWorkspaceService {
+    if (!agentWorkspaces) throw new HttpError(503, 'Agent workspaces are not configured.');
+    return agentWorkspaces;
+  }
   const vault = backlog.vault ? new VaultService(backlog.vault) : undefined;
   const authPersistence = options.authStore ?? backlog.auth;
   const authDisabled = env.AUTH_MODE === 'off';
@@ -422,7 +514,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         return json(response, 200, { user });
       }
       const isApiPath = url.pathname === '/api' || url.pathname.startsWith('/api/');
-      const codespaceProxy = codespacePath(url.pathname);
+      const codespaceProxy = codespacesEnabled ? codespacePath(url.pathname) : null;
       const protectedPath = Boolean(codespaceProxy) || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
       let currentUser: ForgeUserRecord | null = null;
       if (authEnabled && protectedPath) {
@@ -538,11 +630,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         return;
       }
-      if (url.pathname === '/api/codespaces' && method === 'GET') {
+      if (codespacesEnabled && url.pathname === '/api/codespaces' && method === 'GET') {
         json(response, 200, { codespaces: await codespaces.list() });
         return;
       }
-      if (url.pathname === '/api/codespaces' && method === 'POST') {
+      if (codespacesEnabled && url.pathname === '/api/codespaces' && method === 'POST') {
         const input = await body(request) as {
           name?: unknown;
           description?: unknown;
@@ -563,7 +655,9 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         });
         return;
       }
-      const codespaceMatch = /^\/api\/codespaces\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname);
+      const codespaceMatch = codespacesEnabled
+        ? /^\/api\/codespaces\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname)
+        : null;
       if (codespaceMatch) {
         const codespaceId = codespaceMatch[1]!;
         const action = codespaceMatch[2];
@@ -598,6 +692,73 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           json(response, 200, { codespace: await codespaces.open(codespaceId) });
           return;
         }
+      }
+      if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'GET') {
+        json(response, 200, await requireAgentWorkspaces().list());
+        return;
+      }
+      if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'POST') {
+        const input = await body(request) as {
+          name?: unknown;
+          description?: unknown;
+          repo?: { fullName?: unknown; branch?: unknown };
+        };
+        json(response, 201, {
+          workspace: await requireAgentWorkspaces().create({
+            name: typeof input.name === 'string' ? input.name : '',
+            ...(typeof input.description === 'string' ? { description: input.description } : {}),
+            ...(input.repo === null ? { repo: null } : input.repo && typeof input.repo === 'object' ? {
+              repo: {
+                ...(typeof input.repo.fullName === 'string' ? { fullName: input.repo.fullName } : {}),
+                ...(typeof input.repo.branch === 'string' ? { branch: input.repo.branch } : {}),
+              },
+            } : {}),
+          }),
+        });
+        return;
+      }
+      const agentWorkspaceMatch = agentWorkspacesEnabled
+        ? /^\/api\/agents\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname)
+        : null;
+      if (agentWorkspaceMatch) {
+        const workspaceId = agentWorkspaceMatch[1]!;
+        const action = agentWorkspaceMatch[2];
+        if (!action && method === 'GET') {
+          json(response, 200, { workspace: await requireAgentWorkspaces().get(workspaceId) });
+          return;
+        }
+        if (!action && method === 'PATCH') {
+          const input = await body(request) as { name?: unknown; description?: unknown };
+          json(response, 200, {
+            workspace: await requireAgentWorkspaces().update(workspaceId, {
+              ...(typeof input.name === 'string' ? { name: input.name } : {}),
+              ...(typeof input.description === 'string' ? { description: input.description } : {}),
+            }),
+          });
+          return;
+        }
+        if (!action && method === 'DELETE') {
+          await requireAgentWorkspaces().remove(workspaceId);
+          json(response, 204);
+          return;
+        }
+        if (action === 'start' && method === 'POST') {
+          json(response, 200, { workspace: await requireAgentWorkspaces().start(workspaceId) });
+          return;
+        }
+        if (action === 'stop' && method === 'POST') {
+          json(response, 200, { workspace: await requireAgentWorkspaces().stop(workspaceId) });
+          return;
+        }
+        if (action === 'open' && method === 'POST') {
+          json(response, 200, { workspace: await requireAgentWorkspaces().open(workspaceId) });
+          return;
+        }
+      }
+      if (agentWorkspacesEnabled && (url.pathname.startsWith('/api/agents/') || url.pathname.startsWith('/preview/'))) {
+        if (!agentHostClient || !agentHostUrl) throw new HttpError(503, 'Agent workspaces are not configured.');
+        proxyToAgentHost(request, response, url.pathname + url.search, agentHostUrl, agentHostToken);
+        return;
       }
       if (url.pathname === '/api/secrets/status' && method === 'GET') {
         json(response, 200, { available: Boolean(secrets) });
@@ -1047,14 +1208,26 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const host = requestHost(request);
         if (agentHost && host === agentHost) throw new Error('Agent host.');
         const url = new URL(request.url || '/', 'http://localhost');
-        const match = codespacePath(url.pathname);
-        if (!match) throw new Error('Not a codespace.');
-        if (authEnabled) {
-          const user = await requireAuth().authenticate(sessionToken(request));
-          if (!user) throw new Error('Sign in required.');
-          requireAuth().requireCapability(user, 'write');
+        const codespace = codespacesEnabled ? codespacePath(url.pathname) : null;
+        if (codespace) {
+          if (authEnabled) {
+            const user = await requireAuth().authenticate(sessionToken(request));
+            if (!user) throw new Error('Sign in required.');
+            requireAuth().requireCapability(user, 'write');
+          }
+          proxyCodespaceUpgrade(request, socket, head, codespace.id, codespace.rest, url.search);
+          return;
         }
-        proxyCodespaceUpgrade(request, socket, head, match.id, match.rest, url.search);
+        if (agentWorkspacesEnabled && agentHostClient && agentHostUrl && (url.pathname.startsWith('/api/agents/') || url.pathname.startsWith('/preview/'))) {
+          if (authEnabled) {
+            const user = await requireAuth().authenticate(sessionToken(request));
+            if (!user) throw new Error('Sign in required.');
+            requireAuth().requireCapability(user, 'write');
+          }
+          proxyAgentHostUpgrade(request, socket, head, url.pathname + url.search, agentHostUrl, agentHostToken);
+          return;
+        }
+        socket.destroy();
       } catch {
         socket.destroy();
       }

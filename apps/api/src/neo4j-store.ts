@@ -12,7 +12,7 @@ import {
   type BacklogEventType,
 } from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
+import type { AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
@@ -35,6 +35,7 @@ export interface Neo4jConfig {
 export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
   codespaces: CodespaceStore;
+  agentWorkspaces: AgentWorkspaceStore;
   secrets: SecretsPersistence;
   auth: AuthPersistence;
 }
@@ -152,10 +153,16 @@ function taskFrom(value: unknown, tagIds: unknown, todos: unknown, blockedBy: un
   };
 }
 
+function constraintFailure(error: unknown): { code: string; message: string } {
+  return {
+    code: String((error as { code?: unknown })?.code ?? ''),
+    message: String((error as { message?: unknown })?.message ?? ''),
+  };
+}
+
 function tagNameConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('backlog_tag_name_key_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('BacklogTag') && message.includes('nameKey');
 }
 
 function codespaceFrom(value: unknown): Codespace {
@@ -180,16 +187,38 @@ function codespaceFrom(value: unknown): Codespace {
 }
 
 function codespaceConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed')
-    && ['ide_workspace_name_key_unique', 'ide_workspace_id_unique', 'ide_workspace_container_unique'].some(name => message.includes(name));
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('IdeWorkspace')
+    && (message.includes('nameKey') || message.includes('id') || message.includes('containerName') || message.includes('volume'));
+}
+
+function agentWorkspaceFrom(value: unknown): AgentWorkspace {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    name: String(p.name),
+    description: p.description == null ? '' : String(p.description),
+    containerName: String(p.containerName),
+    folder: String(p.folder ?? '/workspace'),
+    repoFullName: p.repoFullName == null ? null : String(p.repoFullName),
+    repoBranch: p.repoBranch == null ? null : String(p.repoBranch),
+    opencodePort: Number(p.opencodePort ?? 0),
+    previewPort: Number(p.previewPort ?? 0),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    lastOpenedAt: p.lastOpenedAt == null ? null : String(p.lastOpenedAt),
+  };
+}
+
+function agentWorkspaceConflict(error: unknown): boolean {
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('AgentWorkspace')
+    && (message.includes('nameKey') || message.includes('id') || message.includes('containerName'));
 }
 
 function vaultConfigConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('vault_config_id_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('VaultConfig') && message.includes('id');
 }
 
 function vaultConfigFrom(value: unknown): VaultConfigRecord {
@@ -359,33 +388,29 @@ function secretAuditFrom(value: unknown): SecretAuditRecord {
 }
 
 function secretEnvironmentConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('secret_environment_name_key_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('SecretEnvironment') && message.includes('nameKey');
 }
 
 function secretKeyConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('secret_key_key_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('Secret') && message.includes('keyKey');
 }
 
 function agentTokenConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('agent_token_hash_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('AgentToken')
+    && (message.includes('tokenHash') || message.includes('id'));
 }
 
 function forgeUserConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('forge_user_username_key_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('ForgeUser') && message.includes('usernameKey');
 }
 
 function forgeSessionConflict(error: unknown): boolean {
-  const code = String((error as { code?: unknown })?.code ?? '');
-  const message = String((error as { message?: unknown })?.message ?? '');
-  return code.includes('ConstraintValidationFailed') && message.includes('forge_session_token_hash_unique');
+  const { code, message } = constraintFailure(error);
+  return code.includes('ConstraintValidationFailed') && message.includes('ForgeSession') && message.includes('tokenHash');
 }
 
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
@@ -417,6 +442,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     catch (error) {
       if (tagNameConflict(error)) throw new HttpError(400, 'A tag with that name already exists.');
       if (codespaceConflict(error)) throw new HttpError(400, 'A codespace with that name already exists.');
+      if (agentWorkspaceConflict(error)) throw new HttpError(400, 'An agent workspace with that name already exists.');
       if (vaultConfigConflict(error)) throw new HttpError(409, 'A master password is already set.');
       if (secretEnvironmentConflict(error)) throw new HttpError(400, 'An environment with that name already exists.');
       if (secretKeyConflict(error)) throw new HttpError(400, 'A secret with that key already exists.');
@@ -501,6 +527,20 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         ));
         if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
         return codespaceFrom(result.records[0]!.get('w'));
+      } finally { await current.close(); }
+    });
+  }
+
+  async function readAgentWorkspace(id: string): Promise<AgentWorkspace> {
+    return run(async () => {
+      const current = session();
+      try {
+        const result = await current.executeRead(tx => tx.run(
+          'MATCH (w:AgentWorkspace {id:$id}) WHERE w.deletedAt IS NULL RETURN w LIMIT 1',
+          { id },
+        ));
+        if (!result.records.length) throw new HttpError(404, 'Agent workspace not found.');
+        return agentWorkspaceFrom(result.records[0]!.get('w'));
       } finally { await current.close(); }
     });
   }
@@ -1074,6 +1114,102 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               RETURN w
             `, { id, now, nameKey: `deleted:${id}` }));
             if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    agentWorkspaces: {
+      list() {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (w:AgentWorkspace) WHERE w.deletedAt IS NULL RETURN w ORDER BY w.nameKey',
+            ));
+            return result.records.map(record => agentWorkspaceFrom(record.get('w')));
+          } finally { await current.close(); }
+        });
+      },
+
+      get(id: string) {
+        return readAgentWorkspace(id);
+      },
+
+      create(input: AgentWorkspaceCreate) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (w:AgentWorkspace {
+                id:$id, name:$name, nameKey:$nameKey, description:$description,
+                containerName:$containerName, folder:$folder,
+                repoFullName:$repoFullName, repoBranch:$repoBranch,
+                opencodePort:$opencodePort, previewPort:$previewPort,
+                createdAt:$now, updatedAt:$now, lastOpenedAt:$now
+              })
+              RETURN w
+            `, {
+              id: input.id,
+              name: input.name,
+              nameKey: input.name.toLowerCase(),
+              description: input.description,
+              containerName: input.containerName,
+              folder: input.folder,
+              repoFullName: input.repoFullName,
+              repoBranch: input.repoBranch,
+              opencodePort: input.opencodePort,
+              previewPort: input.previewPort,
+              now,
+            }));
+            return agentWorkspaceFrom(result.records[0]!.get('w'));
+          } finally { await current.close(); }
+        });
+      },
+
+      update(id: string, patch: AgentWorkspacePatch) {
+        return run(async () => {
+          const previous = await readAgentWorkspace(id);
+          const name = patch.name ?? previous.name;
+          const nameKey = name.toLowerCase();
+          const description = patch.description ?? previous.description;
+          const folder = patch.folder ?? previous.folder;
+          const opencodePort = patch.opencodePort ?? previous.opencodePort;
+          const previewPort = patch.previewPort ?? previous.previewPort;
+          const lastOpenedAt = patch.lastOpenedAt ?? previous.lastOpenedAt;
+          const current = session();
+          try {
+            const result = await current.executeWrite(async (tx) => {
+              const collision = await tx.run(
+                'MATCH (w:AgentWorkspace {nameKey:$nameKey}) WHERE w.id <> $id AND w.deletedAt IS NULL RETURN w LIMIT 1',
+                { nameKey, id },
+              );
+              if (collision.records.length) throw new HttpError(400, 'An agent workspace with that name already exists.');
+              return tx.run(`
+                MATCH (w:AgentWorkspace {id:$id})
+                SET w.name=$name, w.nameKey=$nameKey, w.description=$description,
+                    w.folder=$folder, w.opencodePort=$opencodePort, w.previewPort=$previewPort,
+                    w.lastOpenedAt=$lastOpenedAt, w.updatedAt=$now
+                RETURN w
+              `, { id, name, nameKey, description, folder, opencodePort, previewPort, lastOpenedAt, now: new Date().toISOString() });
+            });
+            return agentWorkspaceFrom(result.records[0]!.get('w'));
+          } finally { await current.close(); }
+        });
+      },
+
+      remove(id: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (w:AgentWorkspace {id:$id}) WHERE w.deletedAt IS NULL
+              SET w.deletedAt=$now, w.updatedAt=$now, w.nameKey=$nameKey
+              RETURN w
+            `, { id, now, nameKey: `deleted:${id}` }));
+            if (!result.records.length) throw new HttpError(404, 'Agent workspace not found.');
           } finally { await current.close(); }
         });
       },

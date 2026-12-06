@@ -20,6 +20,8 @@
 !apps/web/public/**
 !ide/
 !ide/**
+!agent/
+!agent/**
 # Deny private/generated files even if placed inside an allowed source tree.
 **/node_modules
 **/dist

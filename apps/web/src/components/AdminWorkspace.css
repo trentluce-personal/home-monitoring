@@ -65,7 +65,7 @@
 .admin-spin { animation: admin-spin 1s linear infinite; }
 @keyframes admin-spin { to { transform: rotate(360deg); } }
 
-.admin-table-wrap { overflow-x: auto; }
+.admin-table-wrap { position: relative; overflow-x: auto; }
 .admin-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .admin-table th {
   text-align: left;

@@ -21,6 +21,10 @@ run = "npm test"
 description = "Run Neo4j backlog store tests against a disposable container"
 run = "npm run test:neo4j"
 
+[tasks."test:ui"]
+description = "Build and exercise isolated browser interaction fixtures"
+run = "npm run test:ui"
+
 [tasks.offline]
 description = "Start local Neo4j with demo data and the app against it"
 run = "npm run offline"
@@ -64,3 +68,19 @@ run = "docker compose logs --follow --tail 100"
 [tasks."ide:build"]
 description = "Build the VS Code codespace image"
 run = "docker build -f ide/Dockerfile -t forge-ide-ide:latest ."
+
+[tasks."agent:build"]
+description = "Build the agent workspace runtime image"
+run = "docker build -f agent/Dockerfile -t forge-agent-runtime:latest ."
+
+[tasks."agent-host:build"]
+description = "Build the agent-host control service"
+run = "npm run build --workspace apps/agent-host"
+
+[tasks."agent-host:test"]
+description = "Run the agent-host control service tests"
+run = "npm run test --workspace apps/agent-host"
+
+[tasks."agent-host:start"]
+description = "Start the agent-host control service"
+run = "npm run start --workspace apps/agent-host"
