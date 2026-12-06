@@ -16,6 +16,7 @@ export interface AgentHostCreateInput {
   name?: string;
   repo?: { fullName: string; branch?: string };
   secrets?: Record<string, string>;
+  gitToken?: string;
 }
 
 export interface AgentHostHealth {

@@ -924,3 +924,19 @@
 .agent-tool .ui-icon {
   color: var(--muted);
 }
+
+.agent-github-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.agent-github-banner .agent-github-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.agent-github-banner .agent-github-copy span { color: var(--muted); }
+.agent-github-banner code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

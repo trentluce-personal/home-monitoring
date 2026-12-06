@@ -152,3 +152,37 @@ test('returns unknown or missing for a single workspace when the agent host is d
   }));
   assert.equal((await missing.get(created.id)).status, 'missing');
 });
+
+test('requires a GitHub token before creating an agent with a repository', async () => {
+  const store = new FakeAgentStore();
+  let created = false;
+  const service = createAgentWorkspaceService(store, client({ create: async () => { created = true; return live; } }), undefined, undefined, async () => '');
+  await assert.rejects(
+    service.create({ name: 'demo', repo: { fullName: 'trentluce-personal/home-monitoring' } }),
+    (error: unknown) => error instanceof HttpError && error.status === 409,
+  );
+  assert.equal(created, false);
+  assert.equal(store.records.size, 0);
+});
+
+test('passes the connected GitHub token to the agent host', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return live; } }),
+    undefined,
+    undefined,
+    async () => 'gho_test_token',
+  );
+  await service.create({ name: 'demo', repo: { fullName: 'trentluce-personal/home-monitoring' } });
+  assert.equal(captured?.gitToken, 'gho_test_token');
+});
+
+test('does not require a GitHub token for an empty workspace', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(store, client({ create: async input => { captured = input; return live; } }), undefined, undefined, async () => '');
+  await service.create({ name: 'demo', repo: null });
+  assert.equal(captured?.gitToken, undefined);
+});

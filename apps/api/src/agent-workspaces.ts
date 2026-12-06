@@ -91,8 +91,9 @@ function unavailable(error: unknown): boolean {
 export function createAgentWorkspaceService(
   store: AgentWorkspaceStore | undefined,
   client: AgentHostClient,
-  defaultRepo = 'trentluce-personal/application-workbench',
+  defaultRepo: string | null | undefined = 'trentluce-personal/application-workbench',
   secretProvider?: () => Promise<Record<string, string>>,
+  tokenProvider?: () => Promise<string>,
 ): AgentWorkspaceService {
   function requireStore(): AgentWorkspaceStore {
     if (!store) throw new HttpError(503, 'Agent workspaces require the Neo4j store.');
@@ -130,7 +131,10 @@ export function createAgentWorkspaceService(
     },
 
     async create(input: AgentWorkspaceCreateInput) {
-      const repo = input.repo === null ? undefined : validateRepo(input.repo ?? { fullName: defaultRepo });
+      const repo = input.repo === null ? undefined
+        : input.repo ? validateRepo(input.repo)
+        : defaultRepo ? validateRepo({ fullName: defaultRepo })
+        : undefined;
       const requested = input.name.trim();
       const base = validateName(requested || (repo?.name ?? 'workspace'));
       let name = base;
@@ -140,10 +144,16 @@ export function createAgentWorkspaceService(
       }
       const description = validateDescription(input.description);
       const secrets = secretProvider ? await secretProvider() : {};
+      let gitToken: string | undefined;
+      if (repo && tokenProvider) {
+        gitToken = (await tokenProvider().catch(() => '')).trim();
+        if (!gitToken) throw new HttpError(409, 'GitHub is not connected. Connect GitHub to create an agent with a repository.');
+      }
       const live = await client.create({
         name,
         ...(repo ? { repo: { fullName: repo.fullName, branch: repo.branch } } : {}),
         ...(Object.keys(secrets).length ? { secrets } : {}),
+        ...(gitToken ? { gitToken } : {}),
       });
       try {
         const record = await requireStore().create({

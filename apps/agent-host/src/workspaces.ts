@@ -25,6 +25,7 @@ export interface CreateWorkspaceInput {
   name?: string;
   repo?: { fullName?: string; branch?: string };
   secrets?: Record<string, string>;
+  gitToken?: string;
 }
 
 export interface ResolvedWorkspace {
@@ -195,6 +196,11 @@ export class DockerWorkspaceService implements WorkspaceService {
   async create(input: CreateWorkspaceInput): Promise<WorkspaceView> {
     const repo = input.repo === undefined ? null : validateRepo(input.repo);
     const name = validateName(input.name, repo?.name ?? 'workspace');
+    if (input.gitToken !== undefined) {
+      if (typeof input.gitToken !== 'string' || input.gitToken.length > 4096 || /\s/.test(input.gitToken)) {
+        throw new HttpError(400, 'Invalid GitHub token.');
+      }
+    }
     if (input.secrets !== undefined) {
       if (!input.secrets || typeof input.secrets !== 'object' || Array.isArray(input.secrets)) {
         throw new HttpError(400, 'Secrets must be an object.');
@@ -248,7 +254,13 @@ export class DockerWorkspaceService implements WorkspaceService {
       const opencodePort = await this.docker.port(container, 4096);
       const previewPort = await this.docker.port(container, 5173);
       await this.waitForHealth(opencodePort, password);
-      if (repo) await this.clone(container, repo, this.config.githubToken);
+      if (repo) {
+        try {
+          await this.clone(container, repo, input.gitToken?.trim() || this.config.githubToken);
+        } catch (error) {
+          throw error instanceof HttpError ? error : new HttpError(502, 'Git clone failed; the GitHub token may be invalid or lack access.');
+        }
+      }
       if (repo && input.secrets && Object.keys(input.secrets).length > 0) {
         const secretsDir = join(workspaceDir, repo.name, '.secrets');
         await mkdir(secretsDir, { recursive: true, mode: 0o700 });

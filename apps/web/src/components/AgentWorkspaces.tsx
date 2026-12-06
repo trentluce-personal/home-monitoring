@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { codespacesApi, type GitHubDeviceStart, type GitHubStatus } from '../codespaces-api';
 import {
   AgentWorkspacesApiError,
   agentApi,
@@ -155,6 +156,10 @@ export function AgentWorkspaces() {
   const [listCollapsed, setListCollapsed] = useState(false);
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [creating, setCreating] = useState(false);
+  const [github, setGithub] = useState<GitHubStatus | null>(null);
+  const [device, setDevice] = useState<GitHubDeviceStart | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [sessions, setSessions] = useState<OpenCodeSession[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -483,6 +488,47 @@ export function AgentWorkspaces() {
     }
   }
 
+  async function loadGithub() {
+    try { setGithub(await codespacesApi.githubStatus()); } catch { /* best effort */ }
+  }
+  useEffect(() => { void loadGithub(); }, []);
+  useEffect(() => {
+    if (!device) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const result = await codespacesApi.githubDevicePoll(device.flowId);
+        if (cancelled) return;
+        if (result.status === 'connected' && result.github) {
+          setGithub(result.github);
+          setDevice(null);
+          setConnectError('');
+          return;
+        }
+        timer = window.setTimeout(poll, Math.max(1, result.interval ?? device.interval) * 1000);
+      } catch (cause) {
+        if (cancelled) return;
+        setConnectError(messageOf(cause, 'GitHub sign-in failed.'));
+        setDevice(null);
+      }
+    };
+    timer = window.setTimeout(poll, Math.max(1, device.interval) * 1000);
+    return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
+  }, [device]);
+  async function connectGitHub() {
+    if (connecting) return;
+    setConnectError('');
+    if (github?.webFlowAvailable && !github.deviceFlowAvailable) {
+      window.location.href = `/api/github/oauth/start?returnTo=${encodeURIComponent(window.location.href)}`;
+      return;
+    }
+    setConnecting(true);
+    try { setDevice(await codespacesApi.githubDeviceStart()); }
+    catch (cause) { setConnectError(messageOf(cause, 'Could not start GitHub sign-in.')); }
+    finally { setConnecting(false); }
+  }
+
   async function createAgent() {
     if (creating) return;
     setCreating(true);
@@ -493,6 +539,7 @@ export function AgentWorkspaces() {
       setSelectedId(result.workspace.id);
     } catch (cause) {
       setActionError(messageOf(cause, 'Could not create the agent.'));
+      void loadGithub();
     } finally {
       setCreating(false);
     }
@@ -648,6 +695,22 @@ export function AgentWorkspaces() {
       <section className="agent-main">
         {error && <div className="error-banner" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>Try again</button></div>}
         {actionError && <div className="error-banner" role="alert"><p>{actionError}</p><button className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
+        {github && !github.connected && (
+          <div className="agent-github-banner" role="alert">
+            <Icon icon={CircleAlert} />
+            <div className="agent-github-copy">
+              <strong>GitHub isn&apos;t connected</strong>
+              <span>
+                {device
+                  ? <>Open <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a> and enter <code>{device.userCode}</code> to finish connecting.</>
+                  : connectError || github.message || 'Connect GitHub to create agents with repositories.'}
+              </span>
+            </div>
+            {device
+              ? <button className="text-button" type="button" onClick={() => setDevice(null)}>Cancel</button>
+              : <button className="button secondary" type="button" disabled={connecting} onClick={() => void connectGitHub()}><Icon icon={ExternalLink} /> Connect GitHub</button>}
+          </div>
+        )}
         {!selected ? (
           <div className="state-panel agent-empty">
             <span className="state-symbol" aria-hidden="true"><Icon icon={Bot} /></span>

@@ -22,6 +22,7 @@ test('manages and proxies agent workspaces with Codespaces disabled', async (t) 
     CODESPACES_ENABLED: 'false',
     AGENT_HOST_URL: `http://127.0.0.1:${agentPort}`,
     AGENT_HOST_TOKEN: 'secret',
+    GITHUB_TOKEN: 'test-token',
   };
   const makeBacklog = (): BacklogStore => ({ ...openStore(dbPath, false), agentWorkspaces: agentStore });
   let server = createApp({ dbPath, modelPath, webRoot: directory, backlogStore: makeBacklog(), env });

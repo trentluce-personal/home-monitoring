@@ -409,8 +409,13 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const agentHostClient = agentHostUrl && agentHostToken ? new AgentHostClient(agentHostUrl, agentHostToken) : undefined;
   const agentWorkspacesEnabled = env.AGENT_WORKSPACES_ENABLED === 'true';
   const codespacesEnabled = env.CODESPACES_ENABLED !== 'false';
+  const agentDefaultRepo = env.AGENT_DEFAULT_REPO === undefined
+    ? undefined
+    : env.AGENT_DEFAULT_REPO.trim() || null;
   const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
-    ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, env.AGENT_DEFAULT_REPO?.trim() || undefined, agentSecretFiles)
+    ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, agentDefaultRepo, agentSecretFiles, async () => {
+        try { return await github.token(); } catch { return ''; }
+      })
     : undefined;
   const agentSessions = createAgentSessionService(backlog.agentSessions);
   function requireAgentWorkspaces(): AgentWorkspaceService {
