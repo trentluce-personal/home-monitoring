@@ -160,6 +160,8 @@ export function AgentWorkspaces() {
   const [device, setDevice] = useState<GitHubDeviceStart | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState('');
+  const [githubNotice, setGithubNotice] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
   const [dialogError, setDialogError] = useState('');
   const [sessions, setSessions] = useState<OpenCodeSession[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -502,6 +504,7 @@ export function AgentWorkspaces() {
         if (cancelled) return;
         if (result.status === 'connected' && result.github) {
           setGithub(result.github);
+          setGithubNotice(`GitHub connected as @${result.github.login ?? 'connected'}.`);
           setDevice(null);
           setConnectError('');
           return;
@@ -516,6 +519,16 @@ export function AgentWorkspaces() {
     timer = window.setTimeout(poll, Math.max(1, device.interval) * 1000);
     return () => { cancelled = true; if (timer) window.clearTimeout(timer); };
   }, [device]);
+  useEffect(() => {
+    if (!githubNotice) return;
+    const timer = window.setTimeout(() => setGithubNotice(''), 6000);
+    return () => window.clearTimeout(timer);
+  }, [githubNotice]);
+  async function copyDeviceCode() {
+    if (!device) return;
+    try { await navigator.clipboard.writeText(device.userCode); setCopiedCode(true); window.setTimeout(() => setCopiedCode(false), 2000); }
+    catch { /* clipboard unavailable */ }
+  }
   async function connectGitHub() {
     if (connecting) return;
     setConnectError('');
@@ -695,20 +708,32 @@ export function AgentWorkspaces() {
       <section className="agent-main">
         {error && <div className="error-banner" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>Try again</button></div>}
         {actionError && <div className="error-banner" role="alert"><p>{actionError}</p><button className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
+        {githubNotice && (
+          <div className="agent-github-banner connected" role="status">
+            <Icon icon={Check} />
+            <div className="agent-github-copy"><span>{githubNotice}</span></div>
+            <button className="text-button" type="button" onClick={() => setGithubNotice('')}>Dismiss</button>
+          </div>
+        )}
         {github && !github.connected && (
           <div className="agent-github-banner" role="alert">
-            <Icon icon={CircleAlert} />
+            <Icon icon={device ? LoaderCircle : CircleAlert} className={device ? 'spin' : undefined} />
             <div className="agent-github-copy">
-              <strong>GitHub isn&apos;t connected</strong>
+              <strong>{device ? 'Waiting for GitHub authorization' : 'GitHub isn\u2019t connected'}</strong>
               <span>
                 {device
-                  ? <>Open <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a> and enter <code>{device.userCode}</code> to finish connecting.</>
+                  ? <>Open <a href={device.verificationUri} target="_blank" rel="noreferrer">{device.verificationUri}</a> and enter <code>{device.userCode}</code>.</>
                   : connectError || github.message || 'Connect GitHub to create agents with repositories.'}
               </span>
             </div>
-            {device
-              ? <button className="text-button" type="button" onClick={() => setDevice(null)}>Cancel</button>
-              : <button className="button secondary" type="button" disabled={connecting} onClick={() => void connectGitHub()}><Icon icon={ExternalLink} /> Connect GitHub</button>}
+            {device ? (
+              <>
+                <button className="button secondary" type="button" onClick={() => void copyDeviceCode()}>{copiedCode ? 'Copied' : 'Copy code'}</button>
+                <button className="text-button" type="button" onClick={() => setDevice(null)}>Cancel</button>
+              </>
+            ) : (github.webFlowAvailable || github.deviceFlowAvailable) ? (
+              <button className="button secondary" type="button" disabled={connecting} onClick={() => void connectGitHub()}><Icon icon={ExternalLink} /> Connect GitHub</button>
+            ) : null}
           </div>
         )}
         {!selected ? (

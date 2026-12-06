@@ -47,3 +47,24 @@ test('Agents controls complete their actions against isolated workspace fixtures
   await b('Stop',page.locator('.agent-main-actions')).click();await b('Start').click();await b('Delete').click();await b('Cancel').click();await b('Delete').click();await b('Delete',page.getByRole('dialog')).click();await page.getByRole('dialog').waitFor({state:'hidden'});
   assert.equal(state.workspaces.length,1);assert.ok(state.ptyClosed);
 });
+
+test('Agents GitHub banner hides Connect when GitHub is not configured', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, openAgents } = await agentsFixture(t, browser, {
+    github: {
+      connected: false,
+      reason: 'not-configured',
+      message: 'Set GITHUB_CLIENT_ID (and GITHUB_CLIENT_SECRET for one-click sign-in), or set GITHUB_TOKEN.',
+      webFlowAvailable: false,
+      deviceFlowAvailable: false,
+    },
+  });
+  await openAgents();
+  const banner = page.locator('.agent-github-banner');
+  await banner.waitFor();
+  await banner.getByText('GitHub isn’t connected').waitFor();
+  await banner.getByText('Set GITHUB_CLIENT_ID').waitFor();
+  assert.equal(await banner.getByRole('button', { name: 'Connect GitHub' }).count(), 0);
+  assert.equal(await banner.getByRole('button').count(), 0);
+});

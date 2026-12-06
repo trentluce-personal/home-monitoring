@@ -10,7 +10,7 @@ const history = [{ info: { id: 'm1', role: 'assistant' }, parts: [
   { type: 'text', text: '```js\nlet n = 1;\n```' }, { type: 'reasoning', text: 'Fixture detail', time: { end: 1 } },
 ] }];
 
-export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dark', viewport = { width: 1280, height: 900 } } = {}) {
+export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dark', viewport = { width: 1280, height: 900 }, github = { connected: true, login: 'fixture' } } = {}) {
   assert.ok(['normal', 'empty', 'question', 'error'].includes(scene));
   const context = await browser.newContext({ viewport, colorScheme: theme, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] });
   const errors = [], unknown = [];
@@ -59,6 +59,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     }
     if (method === 'GET' && path === '/api/auth/status') return json({ enabled: false, setupRequired: false, user: null });
     if (method === 'GET' && path === '/api/status') return json({ ok: true, store: 'sqlite', graph: 'not-applicable' });
+    if (method === 'GET' && path === '/api/github/status') return json(github);
     if (method === 'GET' && /^\/api\/(projects|tasks|tags)$/.test(path)) return json({ [path.slice(5)]: [] });
     if (path === '/api/agents' && method === 'GET') return state.failList ? json({ error: 'Fixture list unavailable' }, 503) : json({ workspaces: state.workspaces, agentHost: { ok: true, error: null } });
     if (path === '/api/agents' && method === 'POST') {

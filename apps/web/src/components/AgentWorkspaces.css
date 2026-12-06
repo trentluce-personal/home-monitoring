@@ -927,6 +927,7 @@
 
 .agent-github-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin: 10px 16px 0;
@@ -940,3 +941,6 @@
 .agent-github-banner .agent-github-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
 .agent-github-banner .agent-github-copy span { color: var(--muted); }
 .agent-github-banner code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.agent-github-banner.connected { border-color: var(--accent-line); }
+.agent-github-banner .button { white-space: nowrap; }
