@@ -134,7 +134,7 @@ Projects, tasks, and tags live in Neo4j when `BACKLOG_STORE=neo4j` or when
 applies the backlog uniqueness constraints and indexes with `IF NOT EXISTS`
 before it starts listening, and startup fails if Neo4j is selected but
 unreachable. Every successful backlog mutation appends an immutable `:AppEvent`
-in the same transaction; set `ENVIRONMENT` to `dev`, `dev`, or `prod` so
+in the same transaction; set `ENVIRONMENT` to `dev` or `prod` so
 events carry the right environment. Phase 2 (`BACKLOG_WRITE_MODE=events`)
 requires `graph-consumer` with `PROJECTION_MODE=delegated`; the app appends
 events only and waits up to `BACKLOG_WRITE_TIMEOUT_MS` for the projection before
@@ -830,7 +830,7 @@ Optional environment variables for the API:
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
 | `BACKLOG_WRITE_MODE` | `direct` | `direct` (app writes domain nodes) or `events` (Phase 2: append only; the consumer projects `Backlog*`) |
 | `BACKLOG_WRITE_TIMEOUT_MS` | `2000` | Phase 2 wait for the consumer projection |
-| `ENVIRONMENT` | `dev` | Event envelope environment: `dev`, `dev`, or `prod` |
+| `ENVIRONMENT` | `dev` | Event envelope environment: `dev` or `prod` |
 | `SECRETS_KEY_PATH` | `/var/lib/forge/secrets.key` | Secrets encryption key; create the file with mode `0600` |
 | `AUTH_MODE` | `required` | `required` enforces user sessions; `off` skips enforcement for local recovery only |
 | `SESSION_TTL_HOURS` | `12` | Session lifetime in hours |
