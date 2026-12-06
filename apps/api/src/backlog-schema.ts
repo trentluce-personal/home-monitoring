@@ -11,6 +11,8 @@ export const backlogSchemaStatements = [
   'CREATE CONSTRAINT `agent_workspace_id_unique` IF NOT EXISTS FOR (w:`AgentWorkspace`) REQUIRE (w.`id`) IS UNIQUE',
   'CREATE CONSTRAINT `agent_workspace_name_key_unique` IF NOT EXISTS FOR (w:`AgentWorkspace`) REQUIRE (w.`nameKey`) IS UNIQUE',
   'CREATE CONSTRAINT `agent_workspace_container_unique` IF NOT EXISTS FOR (w:`AgentWorkspace`) REQUIRE (w.`containerName`) IS UNIQUE',
+  'CREATE CONSTRAINT `agent_session_key_unique` IF NOT EXISTS FOR (s:`AgentSession`) REQUIRE (s.`key`) IS UNIQUE',
+  'CREATE RANGE INDEX `agent_session_workspace_idx` IF NOT EXISTS FOR (s:`AgentSession`) ON (s.`workspaceId`)',
   'CREATE RANGE INDEX `backlog_task_project_idx` IF NOT EXISTS FOR (e:`BacklogTask`) ON (e.`projectId`)',
   'CREATE RANGE INDEX `backlog_task_status_idx` IF NOT EXISTS FOR (e:`BacklogTask`) ON (e.`status`)',
   'CREATE RANGE INDEX `backlog_task_due_date_idx` IF NOT EXISTS FOR (e:`BacklogTask`) ON (e.`dueDate`)',

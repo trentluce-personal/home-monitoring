@@ -110,6 +110,31 @@ export interface AgentWorkspaceStore {
   remove(id: string): Promise<void>;
 }
 
+export interface AgentSession {
+  id: string;
+  workspaceId: string;
+  title: string;
+  status: string;
+  model: string | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSessionInput {
+  id: string;
+  workspaceId: string;
+  title?: string;
+}
+
+export interface AgentSessionStore {
+  list(workspaceId: string): Promise<AgentSession[]>;
+  upsert(input: AgentSessionInput): Promise<AgentSession>;
+  rename(workspaceId: string, id: string, title: string): Promise<AgentSession>;
+  prompted(workspaceId: string, id: string, model: string | null): Promise<AgentSession>;
+  remove(workspaceId: string, id: string): Promise<void>;
+}
+
 export interface BacklogStore {
   projects(): Project[] | Promise<Project[]>;
   tags(): Tag[] | Promise<Tag[]>;
@@ -125,6 +150,7 @@ export interface BacklogStore {
   deleteTask(id: string): void | Promise<void>;
   codespaces?: CodespaceStore;
   agentWorkspaces?: AgentWorkspaceStore;
+  agentSessions?: AgentSessionStore;
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
   vault?: VaultPersistence;

@@ -15,6 +15,7 @@ import { createGitHubService } from './github.ts';
 import { createCodespaceService } from './codespaces.ts';
 import { AgentHostClient } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
+import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { SecretsService } from './secrets.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
@@ -103,7 +104,13 @@ function protect(request: IncomingMessage, publicOrigins: string[]) {
   }
 }
 
-function proxyToAgentHost(request: IncomingMessage, response: ServerResponse, path: string, base: string, token: string): void {
+interface AgentProxyCapture {
+  onBody?: (status: number, payload: Buffer) => void;
+  onStatus?: (status: number) => void;
+  onRequest?: (payload: Buffer) => void;
+}
+
+function proxyToAgentHost(request: IncomingMessage, response: ServerResponse, path: string, base: string, token: string, capture?: AgentProxyCapture): void {
   const target = new URL(base);
   const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
   const headers: OutgoingHttpHeaders = {
@@ -114,10 +121,22 @@ function proxyToAgentHost(request: IncomingMessage, response: ServerResponse, pa
   delete headers.cookie;
   const options = { hostname: target.hostname, port, method: request.method, path, headers };
   const onResponse = (incoming: IncomingMessage) => {
-    response.writeHead(incoming.statusCode ?? 502, {
-      ...incoming.headers,
-      'x-accel-buffering': 'no',
-    });
+    const status = incoming.statusCode ?? 502;
+    const contentType = String(incoming.headers['content-type'] ?? '');
+    if (capture?.onBody && /application\/json/i.test(contentType)) {
+      const chunks: Buffer[] = [];
+      incoming.on('data', (chunk: Buffer) => chunks.push(chunk));
+      incoming.on('end', () => {
+        const payload = Buffer.concat(chunks);
+        try { capture.onBody!(status, payload); } catch { /* best effort */ }
+        response.writeHead(status, { ...incoming.headers, 'x-accel-buffering': 'no' });
+        response.end(payload);
+      });
+      incoming.on('error', () => response.destroy());
+      return;
+    }
+    if (capture?.onStatus) incoming.on('end', () => { try { capture.onStatus!(status); } catch { /* best effort */ } });
+    response.writeHead(status, { ...incoming.headers, 'x-accel-buffering': 'no' });
     response.flushHeaders();
     incoming.pipe(response);
   };
@@ -126,7 +145,73 @@ function proxyToAgentHost(request: IncomingMessage, response: ServerResponse, pa
     if (!response.headersSent) response.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
     response.end('The agent host is unavailable.');
   });
-  request.pipe(upstream);
+  if (capture?.onRequest) {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => {
+      const payload = Buffer.concat(chunks);
+      try { capture.onRequest!(payload); } catch { /* best effort */ }
+      upstream.write(payload);
+      upstream.end();
+    });
+    request.on('error', () => upstream.destroy());
+  } else {
+    request.pipe(upstream);
+  }
+}
+
+function parseAgentSession(payload: Buffer): { id: string; title?: string } | null {
+  try {
+    const value = JSON.parse(payload.toString('utf8')) as { id?: unknown; title?: unknown };
+    if (typeof value.id !== 'string' || !value.id) return null;
+    return { id: value.id, ...(typeof value.title === 'string' ? { title: value.title } : {}) };
+  } catch { return null; }
+}
+
+function parseAgentModel(payload: Buffer): string | null {
+  try {
+    const value = JSON.parse(payload.toString('utf8')) as { model?: { providerID?: unknown; modelID?: unknown } };
+    const provider = typeof value.model?.providerID === 'string' ? value.model.providerID : '';
+    const modelID = typeof value.model?.modelID === 'string' ? value.model.modelID : '';
+    return provider && modelID ? `${provider}/${modelID}` : null;
+  } catch { return null; }
+}
+
+function agentSessionCapture(pathname: string, method: string, sessions: AgentSessionService): AgentProxyCapture | undefined {
+  const match = /^\/api\/agents\/([0-9a-f-]{36})\/session(?:\/([^/]+))?(\/prompt_async)?$/.exec(pathname);
+  if (!match) return undefined;
+  const workspaceId = match[1]!;
+  const sessionId = match[2];
+  const action = match[3];
+  if (method === 'POST' && !sessionId) {
+    return {
+      onBody: (status, payload) => {
+        if (status < 200 || status >= 300) return;
+        const session = parseAgentSession(payload);
+        if (session) void sessions.created(workspaceId, session);
+      },
+    };
+  }
+  if (method === 'PATCH' && sessionId && !action) {
+    return {
+      onBody: (status, payload) => {
+        if (status < 200 || status >= 300) return;
+        const session = parseAgentSession(payload);
+        if (session?.title) void sessions.renamed(workspaceId, session.id, session.title);
+      },
+    };
+  }
+  if (method === 'DELETE' && sessionId && !action) {
+    return { onStatus: status => { if (status >= 200 && status < 300) void sessions.removed(workspaceId, sessionId); } };
+  }
+  if (method === 'POST' && sessionId && action === '/prompt_async') {
+    let model: string | null = null;
+    return {
+      onRequest: payload => { model = parseAgentModel(payload); },
+      onStatus: status => { if (status >= 200 && status < 300) void sessions.prompted(workspaceId, sessionId, model); },
+    };
+  }
+  return undefined;
 }
 
 function proxyAgentHostUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, path: string, base: string, token: string): void {
@@ -327,6 +412,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
     ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, env.AGENT_DEFAULT_REPO?.trim() || undefined, agentSecretFiles)
     : undefined;
+  const agentSessions = createAgentSessionService(backlog.agentSessions);
   function requireAgentWorkspaces(): AgentWorkspaceService {
     if (!agentWorkspaces) throw new HttpError(503, 'Agent workspaces are not configured.');
     return agentWorkspaces;
@@ -757,7 +843,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (agentWorkspacesEnabled && (url.pathname.startsWith('/api/agents/') || url.pathname.startsWith('/preview/'))) {
         if (!agentHostClient || !agentHostUrl) throw new HttpError(503, 'Agent workspaces are not configured.');
-        proxyToAgentHost(request, response, url.pathname + url.search, agentHostUrl, agentHostToken);
+        proxyToAgentHost(request, response, url.pathname + url.search, agentHostUrl, agentHostToken, agentSessionCapture(url.pathname, method ?? 'GET', agentSessions));
         return;
       }
       if (url.pathname === '/api/secrets/status' && method === 'GET') {

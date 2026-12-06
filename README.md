@@ -134,7 +134,7 @@ Projects, tasks, and tags live in Neo4j when `BACKLOG_STORE=neo4j` or when
 applies the backlog uniqueness constraints and indexes with `IF NOT EXISTS`
 before it starts listening, and startup fails if Neo4j is selected but
 unreachable. Every successful backlog mutation appends an immutable `:AppEvent`
-in the same transaction; set `ENVIRONMENT` to `dev`, `nonprod`, or `prod` so
+in the same transaction; set `ENVIRONMENT` to `dev`, `dev`, or `prod` so
 events carry the right environment. Phase 2 (`BACKLOG_WRITE_MODE=events`)
 requires `graph-consumer` with `PROJECTION_MODE=delegated`; the app appends
 events only and waits up to `BACKLOG_WRITE_TIMEOUT_MS` for the projection before
@@ -232,7 +232,7 @@ data in the offline volume is preserved. The local default password is
 | `mise run offline:logs` | Follow local Neo4j logs |
 
 The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
-home tunnel or the nonprod instance. Codespaces use the same local Docker daemon
+home tunnel or the dev instance. Codespaces use the same local Docker daemon
 and offline Neo4j; build the image with `mise run ide:build` before creating one.
 
 ## Codespaces
@@ -830,7 +830,7 @@ Optional environment variables for the API:
 | `NEO4J_DATABASE` | `neo4j` | Neo4j database name |
 | `BACKLOG_WRITE_MODE` | `direct` | `direct` (app writes domain nodes) or `events` (Phase 2: append only; the consumer projects `Backlog*`) |
 | `BACKLOG_WRITE_TIMEOUT_MS` | `2000` | Phase 2 wait for the consumer projection |
-| `ENVIRONMENT` | `dev` | Event envelope environment: `dev`, `nonprod`, or `prod` |
+| `ENVIRONMENT` | `dev` | Event envelope environment: `dev`, `dev`, or `prod` |
 | `SECRETS_KEY_PATH` | `/var/lib/forge/secrets.key` | Secrets encryption key; create the file with mode `0600` |
 | `AUTH_MODE` | `required` | `required` enforces user sessions; `off` skips enforcement for local recovery only |
 | `SESSION_TTL_HOURS` | `12` | Session lifetime in hours |

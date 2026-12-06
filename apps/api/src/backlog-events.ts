@@ -14,7 +14,7 @@ export const BACKLOG_EVENT_TYPES = [
 
 export type BacklogEventType = (typeof BACKLOG_EVENT_TYPES)[number];
 
-export const BACKLOG_ENVIRONMENTS = ['dev', 'nonprod', 'prod'] as const;
+export const BACKLOG_ENVIRONMENTS = ['dev', 'prod'] as const;
 
 export type BacklogEnvironment = (typeof BACKLOG_ENVIRONMENTS)[number];
 
@@ -75,7 +75,7 @@ export function isBacklogEnvironment(value: string): value is BacklogEnvironment
 export function resolveBacklogEnvironment(value: string | undefined): BacklogEnvironment {
   if (value === undefined || value === '') return 'dev';
   if (!isBacklogEnvironment(value)) {
-    throw new Error('ENVIRONMENT must be dev, nonprod, or prod.');
+    throw new Error('ENVIRONMENT must be dev or prod.');
   }
   return value;
 }

@@ -38,7 +38,7 @@ test('vendored schema matches the event type contract', async () => {
   assert.deepEqual(schema.properties.type?.enum, [...BACKLOG_EVENT_TYPES]);
   assert.equal(schema.properties.version?.const, 1);
   assert.equal(schema.properties.source?.const, 'backlog-tracker');
-  assert.deepEqual(schema.properties.environment?.enum, ['dev', 'nonprod', 'prod']);
+  assert.deepEqual(schema.properties.environment?.enum, ['dev', 'prod']);
   for (const field of [
     'id',
     'seq',

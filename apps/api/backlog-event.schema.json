@@ -40,7 +40,7 @@
     },
     "version": { "const": 1 },
     "source": { "const": "backlog-tracker" },
-    "environment": { "type": "string", "enum": ["dev", "nonprod", "prod"] },
+    "environment": { "type": "string", "enum": ["dev", "prod"] },
     "subject": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_-]*:[^\\s]+$"

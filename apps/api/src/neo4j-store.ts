@@ -12,7 +12,7 @@ import {
   type BacklogEventType,
 } from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
+import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
@@ -36,6 +36,7 @@ export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
   codespaces: CodespaceStore;
   agentWorkspaces: AgentWorkspaceStore;
+  agentSessions: AgentSessionStore;
   secrets: SecretsPersistence;
   auth: AuthPersistence;
 }
@@ -207,6 +208,20 @@ function agentWorkspaceFrom(value: unknown): AgentWorkspace {
     createdAt: String(p.createdAt),
     updatedAt: String(p.updatedAt),
     lastOpenedAt: p.lastOpenedAt == null ? null : String(p.lastOpenedAt),
+  };
+}
+
+function agentSessionFrom(value: unknown): AgentSession {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    workspaceId: String(p.workspaceId),
+    title: p.title == null ? '' : String(p.title),
+    status: p.status == null ? 'idle' : String(p.status),
+    model: p.model == null ? null : String(p.model),
+    messageCount: Number(p.messageCount ?? 0),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
   };
 }
 
@@ -1210,6 +1225,92 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               RETURN w
             `, { id, now, nameKey: `deleted:${id}` }));
             if (!result.records.length) throw new HttpError(404, 'Agent workspace not found.');
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    agentSessions: {
+      list(workspaceId: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (s:AgentSession {workspaceId:$workspaceId}) WHERE s.deletedAt IS NULL RETURN s ORDER BY s.updatedAt DESC',
+              { workspaceId },
+            ));
+            return result.records.map(record => agentSessionFrom(record.get('s')));
+          } finally { await current.close(); }
+        });
+      },
+
+      upsert(input: AgentSessionInput) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (w:AgentWorkspace {id:$workspaceId}) WHERE w.deletedAt IS NULL
+              MERGE (s:AgentSession {key:$key})
+              ON CREATE SET s.createdAt=$now, s.messageCount=0
+              SET s.id=$id, s.workspaceId=$workspaceId, s.title=coalesce($title, s.title, ''),
+                  s.status='active', s.updatedAt=$now, s.deletedAt=null
+              MERGE (w)-[:HAS_SESSION]->(s)
+              RETURN s
+            `, { key: `${input.workspaceId}:${input.id}`, id: input.id, workspaceId: input.workspaceId, title: input.title ?? null, now }));
+            if (!result.records.length) throw new HttpError(404, 'Agent workspace not found.');
+            return agentSessionFrom(result.records[0]!.get('s'));
+          } finally { await current.close(); }
+        });
+      },
+
+      rename(workspaceId: string, id: string, title: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (s:AgentSession {key:$key}) WHERE s.deletedAt IS NULL
+              SET s.title=$title, s.updatedAt=$now
+              RETURN s
+            `, { key: `${workspaceId}:${id}`, title, now: new Date().toISOString() }));
+            if (!result.records.length) throw new HttpError(404, 'Agent session not found.');
+            return agentSessionFrom(result.records[0]!.get('s'));
+          } finally { await current.close(); }
+        });
+      },
+
+      prompted(workspaceId: string, id: string, model: string | null) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (w:AgentWorkspace {id:$workspaceId}) WHERE w.deletedAt IS NULL
+              MERGE (s:AgentSession {key:$key})
+              ON CREATE SET s.createdAt=$now, s.messageCount=0, s.title='', s.id=$id, s.workspaceId=$workspaceId
+              SET s.messageCount=coalesce(s.messageCount,0)+1, s.status='active', s.updatedAt=$now,
+                  s.model=coalesce($model, s.model), s.deletedAt=null
+              MERGE (w)-[:HAS_SESSION]->(s)
+              WITH s
+              FOREACH (_ IN CASE WHEN $model IS NULL THEN [] ELSE [1] END |
+                MERGE (m:AgentModel {id:$model})
+                MERGE (s)-[:USES_MODEL]->(m)
+              )
+              RETURN s
+            `, { key: `${workspaceId}:${id}`, id, workspaceId, model, now: new Date().toISOString() }));
+            if (!result.records.length) throw new HttpError(404, 'Agent workspace not found.');
+            return agentSessionFrom(result.records[0]!.get('s'));
+          } finally { await current.close(); }
+        });
+      },
+
+      remove(workspaceId: string, id: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(
+              'MATCH (s:AgentSession {key:$key}) DETACH DELETE s',
+              { key: `${workspaceId}:${id}` },
+            ));
           } finally { await current.close(); }
         });
       },
