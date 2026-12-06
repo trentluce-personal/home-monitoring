@@ -462,7 +462,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       return;
     }
     const publicAsset = pathname === '/login' || pathname === '/login.html' || pathname === '/login.js'
-      || pathname === '/styles.css' || pathname === '/main.js' || pathname === '/mark.svg';
+      || pathname === '/styles.css' || pathname === '/main.js' || pathname === '/links.js' || pathname === '/mark.svg';
     if (!publicAsset && authEnabled && auth) {
       let user: Awaited<ReturnType<AuthService['authenticate']>> = null;
       try { user = await auth.authenticate(sessionToken(request)); }

@@ -9,6 +9,7 @@ import { TaskBoard } from './components/TaskBoard';
 import { TagManager } from './components/TagCollection';
 import { ProjectPicker } from './components/ProjectPicker';
 import { AppearanceControls } from './components/AppearanceControls';
+import { luceUrl } from './internalLinks';
 import { CommandPalette } from './components/CommandPalette';
 import { ConnectionStatus } from './components/ConnectionStatus';
 import { ToastStack, type Toast } from './components/ToastStack';
@@ -342,7 +343,7 @@ export function App() {
         <div className="sidebar-footer">
           <AuthBadge />
           <ConnectionStatus />
-          <a className="sidebar-link" href="https://thelucelab.com" target="_blank" rel="noreferrer"><Icon icon={Globe} /><span>Public site</span></a>
+          <a className="sidebar-link" href={luceUrl()} target="_blank" rel="noreferrer"><Icon icon={Globe} /><span>Public site</span></a>
           <AppearanceControls />
           <button className="icon-button navigation-toggle" aria-label={navigationCollapsed ? 'Expand navigation' : 'Collapse navigation'} title={navigationCollapsed ? 'Expand navigation' : 'Collapse navigation'} aria-expanded={!navigationCollapsed} aria-controls="workspace-navigation" disabled={navBusy} onClick={() => { if (modelNavigation.current?.canNavigate() ?? true) setNavigationCollapsed(value => !value); }}><Icon icon={navigationCollapsed ? PanelLeftOpen : PanelLeftClose} /></button>
         </div>
