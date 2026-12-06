@@ -237,6 +237,9 @@ and offline Neo4j; build the image with `mise run ide:build` before creating one
 
 ## Codespaces
 
+> Codespaces is retired in favor of the Agents workspace. Do not add new
+> Codespaces features; use Agents for workspace, preview, and terminal.
+
 The **Codespaces** workspace manages isolated VS Code environments. Each
 codespace is a separate code-server container with its own workspace,
 code-server, and OpenCode volumes. The image includes OpenCode and the
