@@ -5,6 +5,7 @@ type State = 'checking' | 'connected' | 'disconnected' | 'sqlite' | 'unavailable
 
 export function ConnectionStatus() {
   const [state, setState] = useState<State>('checking');
+  const [environment, setEnvironment] = useState<string | null>(null);
   const busy = useRef(false);
 
   async function check() {
@@ -13,6 +14,7 @@ export function ConnectionStatus() {
     try {
       const status = await api.status();
       setState(status.store === 'sqlite' ? 'sqlite' : status.graph === 'connected' ? 'connected' : 'disconnected');
+      setEnvironment(status.environment ?? null);
     } catch {
       setState('unavailable');
     } finally {
@@ -38,5 +40,6 @@ export function ConnectionStatus() {
   return <div className={`connection-status ${state}`} role="status" aria-live="polite">
     <span className="connection-dot" aria-hidden="true" />
     <span>{label}</span>
+    {environment === 'dev' && <span className="environment-badge">DEV</span>}
   </div>;
 }

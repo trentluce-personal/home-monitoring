@@ -77,6 +77,144 @@
   font-size: 12px;
 }
 
+.agent-workspace-picker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 12px 4px;
+}
+
+.agent-workspace-label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.agent-workspace-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-workspace-trigger:hover:not(:disabled) {
+  border-color: var(--accent-line);
+}
+
+.agent-workspace-trigger:disabled {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--muted) 55%, var(--control-border));
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.agent-workspace-trigger-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-workspace-trigger .ui-icon {
+  flex: none;
+  color: var(--muted);
+  transition: transform .15s ease;
+}
+
+.agent-workspace-trigger .ui-icon.open {
+  transform: rotate(180deg);
+}
+
+.agent-workspace-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 12px;
+  left: 12px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  padding: 6px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.agent-workspace-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-workspace-option:hover,
+.agent-workspace-option:focus-visible {
+  background: var(--control);
+}
+
+.agent-workspace-option.active {
+  background: var(--selected);
+}
+
+.agent-workspace-option-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-workspace-option-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-workspace-option-repo {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-workspace-option .agent-status {
+  flex: none;
+}
+
+.agent-workspace-option .ui-icon {
+  flex: none;
+  color: var(--accent);
+}
+
 .agent-host-offline .ui-icon {
   flex-shrink: 0;
   color: var(--warning);
@@ -801,6 +939,65 @@
   margin: auto;
 }
 
+.agent-workspace-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(360px, 100%);
+  margin: 18px auto 0;
+  text-align: left;
+}
+
+.dialog .agent-workspace-form {
+  width: 100%;
+  margin: 12px 0 0;
+}
+
+.agent-workspace-form label {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.agent-workspace-form input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.agent-workspace-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.agent-workspace-actions .button {
+  flex: 1;
+  justify-content: center;
+}
+
+.agent-workspace-form .form-error {
+  margin-top: 8px;
+}
+
+.agent-workspace-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .agent-form {
   display: flex;
   flex-direction: column;
@@ -925,22 +1122,73 @@
   color: var(--muted);
 }
 
-.agent-github-banner {
+.agent-github-anchor {
+  position: relative;
+  z-index: 30;
+  height: 0;
+}
+
+.agent-github-card {
+  position: absolute;
+  z-index: 30;
+  top: 12px;
+  right: 16px;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 16px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--accent-line);
-  border-radius: var(--r-md);
+  align-items: flex-start;
+  gap: 12px 14px;
+  width: min(420px, calc(100% - 32px));
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-lg);
   color: var(--text);
-  font-size: 13px;
 }
-.agent-github-banner .agent-github-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
-.agent-github-banner .agent-github-copy span { color: var(--muted); }
-.agent-github-banner code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.agent-github-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.agent-github-card-copy { flex: 1 1 220px; min-width: 0; }
+.agent-github-card-copy h3 { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.3; }
+.agent-github-card-copy p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.agent-github-card-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.agent-github-card-actions .button { white-space: nowrap; }
+.agent-github-card.muted .agent-github-mark { color: var(--faint); }
+.agent-github-card.error { border-color: var(--error-border); }
+.agent-github-card.error .agent-github-mark { background: var(--error-bg); color: var(--error); }
+.agent-github-card.success { border-color: color-mix(in srgb, var(--success) 40%, var(--line)); }
+.agent-github-card.success .agent-github-mark { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
+.agent-github-device { display: flex; flex: 1 1 100%; flex-direction: column; gap: 8px; }
+.agent-github-code-row { display: flex; align-items: center; gap: 10px; }
+.agent-github-code {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-md);
+  background: var(--control);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  text-align: center;
+  user-select: all;
+}
+.agent-github-device-link { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; color: var(--accent); font-size: 12px; }
+.agent-github-device-link .ui-icon { flex: none; }
 
-.agent-github-banner.connected { border-color: var(--accent-line); }
-.agent-github-banner .button { white-space: nowrap; }
+@media (max-width: 640px) {
+  .agent-github-card { top: 8px; right: 8px; left: 8px; width: auto; padding: 14px; }
+  .agent-github-card-actions { flex: 1 1 100%; margin-left: 0; justify-content: flex-end; }
+  .agent-github-card-actions .button { flex: 1; justify-content: center; }
+  .agent-github-code { padding: 10px; font-size: 20px; letter-spacing: 3px; }
+}

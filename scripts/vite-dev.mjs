@@ -16,7 +16,10 @@ const server = await createServer({
     cors: false,
     ...(allowedHosts.length ? { allowedHosts } : {}),
     ...(process.env.BACKLOG_DOCKER_DEV === '1' ? { watch: { usePolling: true, interval: 300 } } : {}),
-    proxy: { '/api': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false } },
+    proxy: {
+      '/api': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false, ws: true },
+      '/preview': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false, ws: true },
+    },
   },
 });
 await server.listen();

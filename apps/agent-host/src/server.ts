@@ -109,6 +109,7 @@ export function createAgentHostServer(
           host: '127.0.0.1',
           port: resolved.view.opencodePort,
           headers: { authorization: basic(resolved.password) },
+          stripOrigin: true,
         });
         return;
       }
@@ -158,6 +159,7 @@ export function createAgentHostServer(
             host: '127.0.0.1',
             port: resolved.view.opencodePort,
             headers: { authorization: basic(resolved.password) },
+            stripOrigin: true,
           });
           return;
         }

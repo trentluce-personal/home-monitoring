@@ -6,6 +6,7 @@ export interface ProxyTarget {
   host: string;
   port: number;
   headers?: Record<string, string>;
+  stripOrigin?: boolean;
 }
 
 export function proxyHttp(
@@ -21,6 +22,7 @@ export function proxyHttp(
   delete headers.authorization;
   delete headers.cookie;
   if (target.headers) Object.assign(headers, target.headers);
+  if (target.stripOrigin) { delete headers.origin; delete headers.referer; }
 
   const upstream = httpRequest({
     host: target.host,
@@ -59,6 +61,7 @@ export function proxyUpgrade(
     delete headers.authorization;
     delete headers.cookie;
     if (target.headers) Object.assign(headers, target.headers);
+    if (target.stripOrigin) { delete headers.origin; delete headers.referer; }
     const lines = [`${request.method} ${path} HTTP/${request.httpVersion}`];
     for (const [key, value] of Object.entries(headers)) {
       if (value === undefined) continue;

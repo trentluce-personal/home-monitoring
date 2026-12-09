@@ -159,6 +159,7 @@ fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .connection-status.disconnected, .connection-status.unavailable { color: var(--error); }
 .connection-status.disconnected .connection-dot, .connection-status.unavailable .connection-dot { background: var(--error); }
 .connection-status.sqlite .connection-dot { background: var(--status); }
+.environment-badge { margin-left: 2px; padding: 1px 5px; border: 1px solid var(--accent-line); border-radius: var(--r-pill); background: var(--selected); color: var(--accent); font-size: 8px; font-weight: 700; letter-spacing: 0.6px; }
 .navigation-collapsed .connection-status { justify-content: center; margin: 0 0 8px; }
 .navigation-collapsed .connection-status > span:last-child { display: none; }
 .brand { display: flex; gap: 10px; align-items: center; padding: 0 5px; }

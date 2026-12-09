@@ -214,7 +214,7 @@ test('status reports the SQLite store without a graph connection', async (t) => 
   const f = await fixture(t);
   const response = await f.request('/api/status');
   assert.equal(response.status, 200);
-  assert.deepEqual(response.data, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess: false });
+  assert.deepEqual(response.data, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess: false, environment: 'prod' });
 });
 
 test('graph monitoring reports unavailable without the Neo4j store', async (t) => {

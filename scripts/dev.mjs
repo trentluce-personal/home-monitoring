@@ -17,7 +17,18 @@ async function terminate(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   intentionalStops.add(child);
   await new Promise((done) => {
-    child.once('exit', done);
+    let finished = false;
+    let force;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (force) clearTimeout(force);
+      done();
+    };
+    force = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }, 5000);
+    child.once('exit', finish);
     if (process.platform === 'win32') {
       const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
       killer.on('error', () => child.kill());

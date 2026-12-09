@@ -32,13 +32,15 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       close() {}
     };
   }, { origin, theme });
-  const workspace = { id: 'agent1', name: 'Fixture', status: 'running', folder: '/workspace/demo' };
+  const workspace = { id: 'agent1', name: 'Fixture', status: 'running', folder: '/workspace/demo', repoFullName: 'fixture/repo', repoBranch: 'main' };
   const sessionsByAgent = { agent1: [{ id: 's1', title: 'First chat' }], agent2: [] };
   const state = {
     workspaces: scene === 'empty' ? [] : [workspace], sessionsByAgent,
     pending: scene === 'question' ? [asked] : [], failList: scene === 'error',
     rejectReply: true, abortError: true, failTicket: true, failPrompt: false,
-    previewLoads: 0, posts: [], ptyClosed: false, heldHistory: null, storedAnswers: null,
+    previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, storedAnswers: null,
+    githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
+    busySessions: new Set(), workspaceCreates: [],
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -53,17 +55,37 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     if (method === 'GET' && (path === '/' || path === '/forge-logo.svg' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
       return route.fulfill({ path: fileURLToPath(new URL('../dist' + (path === '/' ? '/index.html' : path), import.meta.url)) });
     }
-    if (method === 'GET' && state.workspaces.some(w => path === `/preview/${w.id}/`)) {
+    if ((method === 'GET' || method === 'HEAD') && state.workspaces.some(w => path === `/preview/${w.id}/`)) {
       state.previewLoads++;
-      return route.fulfill({ contentType: 'text/html', body: '<title>Fixture preview</title><p>Preview ready</p>' });
+      if (!state.previewAvailable) return route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad gateway' });
+      return route.fulfill({ contentType: 'text/html', body: method === 'HEAD' ? '' : '<title>Fixture preview</title><p>Preview ready</p>' });
     }
     if (method === 'GET' && path === '/api/auth/status') return json({ enabled: false, setupRequired: false, user: null });
     if (method === 'GET' && path === '/api/status') return json({ ok: true, store: 'sqlite', graph: 'not-applicable' });
     if (method === 'GET' && path === '/api/github/status') return json(github);
+    if (method === 'GET' && path === '/api/github/repos') {
+      return json({ repos: [
+        { id: 1, name: 'application-workbench', fullName: 'trentluce-personal/application-workbench', private: true, cloneUrl: 'https://github.com/trentluce-personal/application-workbench.git', defaultBranch: 'main', updatedAt: '2026-12-07T00:00:00Z', owner: 'trentluce-personal' },
+        { id: 2, name: 'home-monitoring', fullName: 'trentluce-personal/home-monitoring', private: true, cloneUrl: 'https://github.com/trentluce-personal/home-monitoring.git', defaultBranch: 'develop', updatedAt: '2026-12-07T00:00:00Z', owner: 'trentluce-personal' },
+      ] });
+    }
+    if (method === 'POST' && path === '/api/github/device/start') {
+      if (state.failGithubDeviceStart) return json({ error: 'GitHub sign-in unavailable' }, 503);
+      return json({ flowId: 'flow1', userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device', expiresIn: 900, interval: 1 }, 201);
+    }
+    if (method === 'POST' && path === '/api/github/device/poll') {
+      state.githubPolls++;
+      return json(state.githubPollResult);
+    }
     if (method === 'GET' && /^\/api\/(projects|tasks|tags)$/.test(path)) return json({ [path.slice(5)]: [] });
     if (path === '/api/agents' && method === 'GET') return state.failList ? json({ error: 'Fixture list unavailable' }, 503) : json({ workspaces: state.workspaces, agentHost: { ok: true, error: null } });
     if (path === '/api/agents' && method === 'POST') {
-      state.workspaces.unshift({ ...workspace, id: 'agent2', name: 'Second fixture' });
+      const input = req.postDataJSON();
+      state.workspaceCreates.push(input);
+      const repoFullName = input?.repo?.fullName ?? null;
+      const repoBranch = input?.repo?.branch ?? null;
+      const name = repoFullName ? repoFullName.split('/')[1] : 'Second fixture';
+      state.workspaces.unshift({ ...workspace, id: 'agent2', name, repoFullName, repoBranch, folder: repoFullName ? `/workspace/${name}` : '/workspace' });
       return json({ workspace: state.workspaces[0] }, 201);
     }
     const match = /^\/api\/agents\/(agent[12])(?:\/(.*))?$/.exec(path);
@@ -87,7 +109,11 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
         if (hold) await hold;
         return json(id === 's1' ? history : []);
       }
-      if (action === 'prompt_async' && method === 'POST') return state.failPrompt ? json({ error: 'Prompt refused' }, 400) : ack(state.posts.filter(([, op]) => op.endsWith('/prompt_async')).length === 1 ? 204 : 202);
+      if (action === 'prompt_async' && method === 'POST') {
+        if (state.failPrompt) return json({ error: 'Prompt refused' }, 400);
+        state.busySessions.add(id);
+        return ack(state.posts.filter(([, op]) => op.endsWith('/prompt_async')).length === 1 ? 204 : 202);
+      }
       if (action === 'abort' && method === 'POST') return state.abortError ? json({ error: 'Abort refused' }, 503) : json(true);
     }
     switch (`${method} ${op}`) {
@@ -97,9 +123,14 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
         return json({ workspace: ws });
       }
       case 'DELETE ': state.workspaces = state.workspaces.filter(w => w.id !== wid); return ack();
-      case 'GET session': return json(sessions);
+      case 'GET session': {
+        const hold = state.heldSessions;
+        state.heldSessions = null;
+        if (hold) await hold;
+        return json(sessions);
+      }
       case 'POST session': sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
-      case 'GET session/status': return json({});
+      case 'GET session/status': return json(Object.fromEntries([...state.busySessions].map(id => [id, { type: 'busy' }])));
       case 'GET question': return json(state.pending);
       case 'POST question/q1/reply':
         if (state.rejectReply) { state.rejectReply = false; return json({ error: 'Answer refused' }, 503); }
@@ -118,7 +149,11 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const b = (name, scope = page) => scope.getByRole('button', { name, exact: true });
-  const emit = (type, properties) => page.evaluate(event => window.agentEvents.onmessage({ data: JSON.stringify(event) }), { type, properties });
+  const emit = (type, properties) => {
+    if ((type === 'session.idle' || type === 'session.error') && typeof properties?.sessionID === 'string') state.busySessions.delete(properties.sessionID);
+    if (type === 'session.status' && properties?.status?.type === 'idle' && typeof properties?.sessionID === 'string') state.busySessions.delete(properties.sessionID);
+    return page.evaluate(event => window.agentEvents.onmessage({ data: JSON.stringify(event) }), { type, properties });
+  };
   async function openAgents() {
     await page.goto(origin);
     const menu = b('Open navigation');

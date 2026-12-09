@@ -606,7 +606,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       const isApiPath = url.pathname === '/api' || url.pathname.startsWith('/api/');
       const codespaceProxy = codespacesEnabled ? codespacePath(url.pathname) : null;
-      const protectedPath = Boolean(codespaceProxy) || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
+      const protectedPath = Boolean(codespaceProxy) || url.pathname.startsWith('/preview/') || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
       let currentUser: ForgeUserRecord | null = null;
       if (authEnabled && protectedPath) {
         currentUser = await requireAuth().authenticate(sessionToken(request));
@@ -1124,12 +1124,13 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
       }
       if (url.pathname === '/api/status' && method === 'GET') {
-        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess });
+        const environment = env.ENVIRONMENT ?? 'prod';
+        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess, environment });
         try {
           const connected = await backlog.ping();
-          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess, environment });
         } catch {
-          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess, environment });
         }
       }
       if (url.pathname === '/api/graph/monitor' && method === 'GET') {
@@ -1361,7 +1362,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.log(`The Forge listening at http://${host}:${port}`);
     if (process.send) process.send({ type: 'backlog:listening' });
   });
-  const stop = () => { server.close(); server.closeAllConnections(); };
+  let shuttingDown = false;
+  const stop = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close();
+    server.closeAllConnections();
+    const force = setTimeout(() => process.exit(0), 2000);
+    force.unref();
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }
