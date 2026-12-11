@@ -7,7 +7,8 @@ backend bundle into PROD_ROOT, runs npm ci --omit=dev, restarts forge.service,
 verifies, and restores the backup on failure.
 
 This is the server-side port of Workbench scripts/release_promote.py. It
-replaces SSH/scp with local filesystem operations and `sudo -S`.
+replaces SSH/scp with local filesystem operations, runs file operations as the
+service user, and uses passwordless `sudo -n` for systemd.
 
 GAP(agent-image): agent runtime image promotion is not implemented here yet. The
 artifact manifest still records the image digest, but this service does not
@@ -19,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -126,7 +126,7 @@ def verify_prod(doc, ui_id):
 def execute(aid, base, doc, ui_id, current_ui):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     backup = backup_prefix() + stamp + '.tar.gz'
-    d.sudo_run(['tar', '-C', str(PROD_ROOT.parent), '-czf', backup, PROD_ROOT.name])
+    subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-czf', backup, PROD_ROOT.name], check=True)
     print('backup ' + backup, flush=True)
     try:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -146,9 +146,9 @@ def execute(aid, base, doc, ui_id, current_ui):
         try:
             d.sudo_run(['systemctl', 'stop', 'forge.service'])
             failed = str(PROD_ROOT) + '.failed-' + stamp
-            d.sudo_run(['bash', '-c', 'rm -rf ' + shlex.quote(failed) + ' && mv '
-                        + shlex.quote(str(PROD_ROOT)) + ' ' + shlex.quote(failed)])
-            d.sudo_run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup])
+            subprocess.run(['rm', '-rf', failed], check=True)
+            subprocess.run(['mv', str(PROD_ROOT), failed], check=True)
+            subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup], check=True)
             d.sudo_run(['systemctl', 'start', 'forge.service'])
             print('restored ' + backup, file=sys.stderr)
         except BaseException as restore_error:

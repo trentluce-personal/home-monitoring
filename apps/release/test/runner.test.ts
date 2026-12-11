@@ -21,7 +21,6 @@ async function config() {
     root,
     config: loadConfig({
       RELEASE_SERVICE_TOKEN: 'secret',
-      APP_HOST_SUDO_PASSWORD: 'sudo-secret',
       RELEASE_WORK_ROOT: join(root, 'release'),
       DEV_ROOT: join(root, 'dev'),
       PROD_ROOT: join(root, 'forge'),
@@ -97,16 +96,18 @@ test('reports empty state when the release directories do not exist', async () =
   }
 });
 
-test('only sudo release operations receive the sudo password', async () => {
+test('passes the shared release environment to scripts without a sudo password', async () => {
   const { root, config: loaded } = await config();
   try {
     const temp = join(root, 'tmp');
     const result = join(root, 'result.json');
-    const buildEnv = releaseScriptEnv('release_build.py', loaded, {}, temp, result);
-    assert.equal(buildEnv.APP_HOST_SUDO_PASSWORD, undefined);
-    for (const script of ['release_deploy_dev.py', 'release_promote.py', 'release_rollback.py']) {
+    for (const script of ['release_build.py', 'release_deploy_dev.py', 'release_promote.py', 'release_rollback.py']) {
       const env = releaseScriptEnv(script, loaded, {}, temp, result);
-      assert.equal(env.APP_HOST_SUDO_PASSWORD, 'sudo-secret');
+      assert.equal(env.APP_HOST_SUDO_PASSWORD, undefined);
+      assert.equal(env.RELEASE_WORK_ROOT, loaded.workRoot);
+      assert.equal(env.DEV_ROOT, loaded.devRoot);
+      assert.equal(env.PROD_ROOT, loaded.prodRoot);
+      assert.equal(env.RELEASE_RESULT_FILE, result);
     }
   } finally {
     await rm(root, { recursive: true, force: true });

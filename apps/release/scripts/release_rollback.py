@@ -3,14 +3,15 @@
 Preflight is read-only. Restore requires RELEASE_APPROVE_ROLLBACK=1.
 
 This is the server-side port of Workbench scripts/release_rollback.py. It
-replaces SSH with local filesystem operations and `sudo -S`.
+replaces SSH with local filesystem operations, runs file operations as the
+service user, and uses passwordless `sudo -n` for systemd.
 """
 import datetime
 import http.client
 import json
 import os
 from pathlib import Path
-import shlex
+import subprocess
 import sys
 import time
 
@@ -66,9 +67,9 @@ def main(argv):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     d.sudo_run(['systemctl', 'stop', 'forge.service'])
     failed = str(PROD_ROOT) + '.rollback-' + stamp
-    d.sudo_run(['bash', '-c', 'rm -rf ' + shlex.quote(failed) + ' && mv '
-                + shlex.quote(str(PROD_ROOT)) + ' ' + shlex.quote(failed)])
-    d.sudo_run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup])
+    subprocess.run(['rm', '-rf', failed], check=True)
+    subprocess.run(['mv', str(PROD_ROOT), failed], check=True)
+    subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup], check=True)
     d.sudo_run(['systemctl', 'start', 'forge.service'])
     status = verify_prod()
     print('restored ' + backup)

@@ -10,7 +10,6 @@ export interface ReleaseConfig {
   artifactRoot: string;
   devRoot: string;
   prodRoot: string;
-  sudoPassword: string;
 }
 
 function positiveInt(value: string | undefined, fallback: number, field: string): number {
@@ -62,8 +61,6 @@ function repoUrl(value: string | undefined, fallback: string): string {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ReleaseConfig {
   const token = text(env.RELEASE_SERVICE_TOKEN, '', 'RELEASE_SERVICE_TOKEN', 1024);
   if (!token) throw new Error('RELEASE_SERVICE_TOKEN is required.');
-  const sudoPassword = env.APP_HOST_SUDO_PASSWORD ?? '';
-  if (sudoPassword === '') throw new Error('APP_HOST_SUDO_PASSWORD is required.');
   const workRoot = absolutePath(env.RELEASE_WORK_ROOT, '/srv/forge-release', 'RELEASE_WORK_ROOT');
   return {
     token,
@@ -75,6 +72,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ReleaseConfig 
     artifactRoot: absolutePath(env.RELEASE_ARTIFACT_ROOT, `${workRoot}/artifacts`, 'RELEASE_ARTIFACT_ROOT'),
     devRoot: absolutePath(env.DEV_ROOT, '/srv/forge-dev', 'DEV_ROOT'),
     prodRoot: absolutePath(env.PROD_ROOT, '/srv/forge', 'PROD_ROOT'),
-    sudoPassword,
   };
 }

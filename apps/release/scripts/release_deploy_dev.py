@@ -1,12 +1,13 @@
 """Deploy a built artifact to the dev staging service on app-host.
 
 See docs/apps/home-monitoring-release.md. Installs the artifact into
-DEV_ROOT/releases/<id>, switches the `current` symlink, installs the systemd
-drop-in, restarts forge-dev.service, and records verification evidence.
+DEV_ROOT/releases/<id>, switches the `current` symlink, restarts
+forge-dev.service, and records verification evidence.
 
 This is the server-side port of Workbench scripts/release_deploy_dev.py. It
-replaces SSH/scp with local filesystem installs and `sudo -S` for systemd. The
-sudo password comes from APP_HOST_SUDO_PASSWORD in the service environment.
+replaces SSH/scp with local filesystem installs and passwordless `sudo -n` for
+systemd. The dev systemd drop-in is pre-provisioned; this service neither
+creates nor installs it.
 """
 import http.client
 import json
@@ -30,7 +31,6 @@ TMP_ROOT = Path(os.getenv('RELEASE_TMP') or str(WORK_ROOT / 'tmp'))
 DEV_PORT = int(os.getenv('DEV_PORT') or '3101')
 DEV_HOST = os.getenv('DEV_HOST') or 'forge-dev.thelucelab.com'
 DROP_IN = '/etc/systemd/system/forge-dev.service.d/10-staging.conf'
-_sudo = None
 
 
 def write_result(payload):
@@ -39,18 +39,9 @@ def write_result(payload):
         Path(path).write_text(json.dumps(payload, sort_keys=True) + '\n')
 
 
-def sudo_password():
-    global _sudo
-    if _sudo is None:
-        _sudo = os.getenv('APP_HOST_SUDO_PASSWORD') or ''
-        require(_sudo != '', 'APP_HOST_SUDO_PASSWORD is required')
-    return _sudo
-
-
 def sudo_run(args):
     return subprocess.run(
-        ['sudo', '-S', '-p', '', '-u', 'root', *args],
-        input=sudo_password() + '\n', check=True, capture_output=True, text=True,
+        ['sudo', '-n', *args], check=True, capture_output=True, text=True,
     )
 
 
@@ -67,7 +58,8 @@ def extract(bundle, dest):
 def verify_bundle(root, content):
     require(manifest(read_tree(root / 'apps/web/dist', root / 'site/styles.css')) == content['ui'], 'ui mismatch in bundle')
     require(rb.tree_sums(root / 'site') == content['site'], 'site mismatch in bundle')
-    for key, rel in (('api', 'apps/api/dist'), ('agentHost', 'apps/agent-host/dist'), ('mcp', 'apps/mcp/dist')):
+    for key, rel in (('api', 'apps/api/dist'), ('agentHost', 'apps/agent-host/dist'),
+                     ('mcp', 'apps/mcp/dist'), ('release', 'apps/release/dist')):
         require(rb.tree_sums(root / rel) == content[key], key + ' mismatch in bundle')
     require(digest((root / 'package-lock.json').read_bytes()) == content['lockfile'], 'lockfile mismatch in bundle')
     require(digest((root / 'package.json').read_bytes()) == content['packageJson'], 'package.json mismatch in bundle')
@@ -122,6 +114,8 @@ def verify_dev():
 def main(argv):
     aid = argv[0] if argv else ''
     require(ID.fullmatch(aid), 'invalid artifact ID')
+    require(Path(DROP_IN).is_file(),
+            'missing ' + DROP_IN + '; provision the forge-dev staging drop-in before deploying')
     base = Path(os.getenv('RELEASE_OUT') or rb.DEFAULT_OUT) / aid
     manifest_path = base / 'manifest.json'
     bundle = base / rb.BUNDLE
@@ -151,12 +145,6 @@ def main(argv):
     release, previous = switch_current(aid)
     print('installed ' + aid, flush=True)
 
-    drop_in = ('[Service]\nWorkingDirectory=' + str(DEV_ROOT) + '/current\nExecStart=\n'
-               'ExecStart=/home/forge/.local/bin/mise exec -- npm start\n')
-    drop_in_path = TMP_ROOT / 'forge-dev-10-staging.conf'
-    drop_in_path.write_text(drop_in)
-    sudo_run(['bash', '-c', 'mkdir -p /etc/systemd/system/forge-dev.service.d'])
-    sudo_run(['install', '-m', '0644', str(drop_in_path), DROP_IN])
     sudo_run(['systemctl', 'daemon-reload'])
     sudo_run(['systemctl', 'restart', 'forge-dev.service'])
 

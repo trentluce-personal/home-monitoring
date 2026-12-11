@@ -78,11 +78,6 @@ export function createReleaseServer(
   let busy: string | null = null;
   let auditQueue: Promise<void> = Promise.resolve();
 
-  function redact(value: string): string {
-    if (config.sudoPassword === '') return value;
-    return value.split(config.sudoPassword).join('[redacted]');
-  }
-
   function appendAudit(entry: AuditEntry): Promise<void> {
     auditQueue = auditQueue.then(async () => {
       await mkdir(config.workRoot, { recursive: true });
@@ -106,7 +101,7 @@ export function createReleaseServer(
       await appendAudit({ at: at(), operation, ...meta, status: 'ok' });
       return result;
     } catch (error) {
-      const message = redact(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
       await appendAudit({ at: at(), operation, ...meta, status: 'error', error: message });
       throw error;
     } finally {
@@ -199,7 +194,7 @@ export function createReleaseServer(
         json(response, error.status, errorBody(operation, error.code, error.message));
         return;
       }
-      console.error('release request failed:', redact(error instanceof Error ? error.message : String(error)));
+      console.error('release request failed:', error instanceof Error ? error.message : String(error));
       json(response, 500, errorBody(operation, 'internal', 'Internal server error.'));
     }
   }

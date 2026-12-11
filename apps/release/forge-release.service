@@ -12,7 +12,9 @@ Environment=PATH=/home/forge/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin
 EnvironmentFile=/etc/forge-release/forge-release.env
 # Install apps/release/dist and apps/release/scripts at
 # /srv/forge-release/app/{dist,scripts}; the runner resolves scripts relative
-# to dist (../scripts).
+# to dist (../scripts). The service runs as forge and uses passwordless
+# `sudo -n systemctl ...`; do not add NoNewPrivileges=yes, which blocks setuid
+# sudo.
 WorkingDirectory=/srv/forge-release/app
 ExecStart=/home/forge/.local/bin/mise exec -- node dist/index.js
 UMask=0077

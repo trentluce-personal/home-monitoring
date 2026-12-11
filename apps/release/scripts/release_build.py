@@ -101,6 +101,7 @@ def content_for(checkout, agent_image):
         'api': tree_sums(checkout / 'apps/api/dist'),
         'agentHost': tree_sums(checkout / 'apps/agent-host/dist'),
         'mcp': tree_sums(checkout / 'apps/mcp/dist'),
+        'release': tree_sums(checkout / 'apps/release/dist'),
         'lockfile': digest((checkout / 'package-lock.json').read_bytes()),
         'packageJson': digest((checkout / 'package.json').read_bytes()),
         'miseToml': digest((checkout / 'mise.toml').read_bytes()),
@@ -111,14 +112,15 @@ def content_for(checkout, agent_image):
 def bundle_files(checkout):
     checkout = Path(checkout)
     paths = [checkout / name for name in ('package.json', 'package-lock.json', 'mise.toml')]
-    paths += [checkout / 'apps' / app / 'package.json' for app in ('api', 'web', 'agent-host', 'mcp')]
-    release_package = checkout / 'apps' / 'release' / 'package.json'
-    if release_package.exists():
-        paths.append(release_package)
-    for rel in ('apps/api/dist', 'apps/web/dist', 'apps/agent-host/dist', 'apps/mcp/dist', 'site'):
+    paths += [checkout / 'apps' / app / 'package.json' for app in ('api', 'web', 'agent-host', 'mcp', 'release')]
+    for rel in ('apps/api/dist', 'apps/web/dist', 'apps/agent-host/dist', 'apps/mcp/dist',
+                'apps/release/dist', 'apps/release/scripts', 'site'):
         root = checkout / rel
         require(root.is_dir(), 'missing bundle path: ' + rel)
         paths += [p for p in sorted(root.rglob('*')) if p.is_file() and not p.is_symlink()]
+    service = checkout / 'apps/release/forge-release.service'
+    require(service.is_file(), 'missing bundle path: apps/release/forge-release.service')
+    paths.append(service)
     return paths
 
 

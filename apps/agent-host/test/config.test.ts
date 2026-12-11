@@ -17,6 +17,7 @@ test('applies defaults', () => {
   assert.equal(config.pidsLimit, 512);
   assert.equal(config.model, 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017');
   assert.equal(config.defaultAgent, 'dispatcher');
+  assert.equal(config.forgeMcpUrl, undefined);
 });
 
 test('reads the model and default agent from the environment', () => {
@@ -27,6 +28,23 @@ test('reads the model and default agent from the environment', () => {
   });
   assert.equal(config.model, 'deepinfra/other-model');
   assert.equal(config.defaultAgent, 'builder');
+});
+
+test('reads and validates FORGE_MCP_URL', () => {
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'https://forge.example.com/mcp' }).forgeMcpUrl,
+    'https://forge.example.com/mcp',
+  );
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'http://127.0.0.1:3000/mcp' }).forgeMcpUrl,
+    'http://127.0.0.1:3000/mcp',
+  );
+  assert.throws(() => loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'not a url' }), /FORGE_MCP_URL/);
+  assert.throws(() => loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'file:///tmp/mcp' }), /http/);
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'https://forge.example.com/\u0000' }),
+    /FORGE_MCP_URL/,
+  );
 });
 
 test('rejects invalid numbers', () => {

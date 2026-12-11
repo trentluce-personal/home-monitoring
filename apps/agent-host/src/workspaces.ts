@@ -190,11 +190,15 @@ export class DockerWorkspaceService implements WorkspaceService {
   }
 
   private opencodeConfigContent(): string {
-    return JSON.stringify({
+    const config: Record<string, unknown> = {
       model: this.config.model,
       default_agent: this.config.defaultAgent,
       experimental: { mcp_timeout: 15000 },
-    });
+    };
+    if (this.config.forgeMcpUrl) {
+      config.mcp = { servers: { forge: { url: this.config.forgeMcpUrl } } };
+    }
+    return JSON.stringify(config);
   }
 
   private async view(

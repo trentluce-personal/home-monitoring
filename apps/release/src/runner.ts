@@ -7,7 +7,6 @@ import type { ReleaseConfig } from './config.ts';
 import { HttpError } from './http.ts';
 
 const SCRIPTS = fileURLToPath(new URL('../scripts', import.meta.url));
-const SUDO_SCRIPTS = new Set(['release_deploy_dev.py', 'release_promote.py', 'release_rollback.py']);
 const ARTIFACT_ID = /^[a-f0-9]{64}$/;
 const REVISION = /^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$/;
 const BACKUP_NAME = /^[0-9A-Za-z]+\.tar\.gz$/;
@@ -184,7 +183,6 @@ export function releaseScriptEnv(
     RELEASE_RESULT_FILE: resultFile,
     ...extraEnv,
   };
-  if (SUDO_SCRIPTS.has(script)) env.APP_HOST_SUDO_PASSWORD = config.sudoPassword;
   return env;
 }
 
@@ -400,13 +398,8 @@ export class ReleaseRunner implements ReleaseService {
           resolve(output);
           return;
         }
-        reject(new HttpError(500, 'operation-failed', this.redact(output.trim().slice(-2000) || 'Release script failed.')));
+        reject(new HttpError(500, 'operation-failed', output.trim().slice(-2000) || 'Release script failed.'));
       });
     });
-  }
-
-  private redact(value: string): string {
-    if (this.config.sudoPassword === '') return value;
-    return value.split(this.config.sudoPassword).join('[redacted]');
   }
 }

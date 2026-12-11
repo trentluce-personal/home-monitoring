@@ -4,15 +4,14 @@ import { loadConfig } from '../src/config.ts';
 
 const base = {
   RELEASE_SERVICE_TOKEN: 'secret',
-  APP_HOST_SUDO_PASSWORD: 'sudo-secret',
 };
 
 test('requires RELEASE_SERVICE_TOKEN', () => {
-  assert.throws(() => loadConfig({ APP_HOST_SUDO_PASSWORD: 'sudo-secret' }), /RELEASE_SERVICE_TOKEN/);
+  assert.throws(() => loadConfig({}), /RELEASE_SERVICE_TOKEN/);
 });
 
-test('requires APP_HOST_SUDO_PASSWORD', () => {
-  assert.throws(() => loadConfig({ RELEASE_SERVICE_TOKEN: 'secret' }), /APP_HOST_SUDO_PASSWORD/);
+test('does not require an app-host sudo password', () => {
+  assert.doesNotThrow(() => loadConfig({ RELEASE_SERVICE_TOKEN: 'secret' }));
 });
 
 test('applies the shared contract defaults', () => {

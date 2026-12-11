@@ -61,7 +61,6 @@ async function setup(overrides: Partial<ReleaseService> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'release-server-'));
   const config = loadConfig({
     RELEASE_SERVICE_TOKEN: 'test-token',
-    APP_HOST_SUDO_PASSWORD: 'sudo-secret',
     RELEASE_WORK_ROOT: join(root, 'release'),
     DEV_ROOT: join(root, 'dev'),
     PROD_ROOT: join(root, 'forge'),
@@ -225,10 +224,10 @@ test('runs one operation at a time and audits the request', async t => {
   assert.ok(entries.some(entry => entry.status === 'rejected' && entry.error === 'operation in progress'));
 });
 
-test('returns structured errors and audits failures without secrets', async t => {
+test('returns structured errors and audits failures', async t => {
   const { root, server, port } = await setup({
     build: async () => {
-      throw new Error('boom sudo-secret');
+      throw new Error('boom');
     },
   });
   t.after(async () => {
@@ -246,9 +245,8 @@ test('returns structured errors and audits failures without secrets', async t =>
   assert.equal(body.ok, false);
   assert.equal(body.operation, 'build');
   assert.equal(body.error.code, 'internal');
-  assert.ok(!JSON.stringify(body).includes('sudo-secret'));
 
   const audit = await readFile(join(root, 'release', 'audit.jsonl'), 'utf8');
   const entries = audit.trim().split('\n').map(line => JSON.parse(line) as { status: string; error?: string });
-  assert.ok(entries.some(entry => entry.status === 'error' && entry.error === 'boom [redacted]'));
+  assert.ok(entries.some(entry => entry.status === 'error' && entry.error === 'boom'));
 });

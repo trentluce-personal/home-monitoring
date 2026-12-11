@@ -232,6 +232,53 @@ test('injects the configured model and default agent into OPENCODE_CONFIG_CONTEN
   }
 });
 
+test('injects the Forge MCP server URL into OPENCODE_CONFIG_CONTENT', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), forgeMcpUrl: 'https://forge.example.com/mcp' },
+  );
+  try {
+    await service.create({ name: 'demo' });
+    const run = docker.runs.find(args => args[0] === 'run');
+    const entry = run?.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)).mcp, {
+      servers: { forge: { url: 'https://forge.example.com/mcp' } },
+    });
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('omits the Forge MCP server URL when unset', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await service.create({ name: 'demo' });
+    const run = docker.runs.find(args => args[0] === 'run');
+    const entry = run?.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    assert.equal('mcp' in JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), false);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('clones a repository through the injected clone function', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const health = createServer((_request, response) => {
