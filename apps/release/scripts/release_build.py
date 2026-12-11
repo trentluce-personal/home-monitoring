@@ -102,6 +102,7 @@ def content_for(checkout, agent_image):
         'agentHost': tree_sums(checkout / 'apps/agent-host/dist'),
         'mcp': tree_sums(checkout / 'apps/mcp/dist'),
         'release': tree_sums(checkout / 'apps/release/dist'),
+        'releaseScripts': tree_sums(checkout / 'apps/release/scripts'),
         'lockfile': digest((checkout / 'package-lock.json').read_bytes()),
         'packageJson': digest((checkout / 'package.json').read_bytes()),
         'miseToml': digest((checkout / 'mise.toml').read_bytes()),
@@ -143,7 +144,9 @@ def artifact_id(content):
 
 def build_agent_image(checkout, sha):
     tag = AGENT_IMAGE_REPO + ':' + sha[:12]
-    subprocess.run(['docker', 'build', '-f', 'agent/Dockerfile', '-t', tag, '.'], cwd=checkout, check=True)
+    platform = os.getenv('AGENT_IMAGE_PLATFORM', 'linux/amd64')
+    subprocess.run(['docker', 'build', '--platform', platform, '--provenance=false',
+                    '-f', 'agent/Dockerfile', '-t', tag, '.'], cwd=checkout, check=True)
     image_id = subprocess.check_output(
         ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag], text=True,
     ).strip()
