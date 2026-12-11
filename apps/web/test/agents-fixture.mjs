@@ -40,7 +40,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     rejectReply: true, abortError: true, failTicket: true, failPrompt: false,
     previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, storedAnswers: null,
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
-    busySessions: new Set(), workspaceCreates: [],
+    busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -82,10 +82,21 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     if (path === '/api/agents' && method === 'POST') {
       const input = req.postDataJSON();
       state.workspaceCreates.push(input);
-      const repoFullName = input?.repo?.fullName ?? null;
-      const repoBranch = input?.repo?.branch ?? null;
+      const requestRepos = Array.isArray(input?.repos) ? input.repos : [];
+      const multiRepo = requestRepos.length > 0;
+      const repoFullName = multiRepo ? input?.harnessRepo ?? requestRepos[0]?.fullName ?? null : input?.repo?.fullName ?? null;
+      const repoBranch = multiRepo
+        ? requestRepos.find(repo => repo.fullName === repoFullName)?.branch ?? 'main'
+        : input?.repo?.branch ?? null;
       const name = repoFullName ? repoFullName.split('/')[1] : 'Second fixture';
-      state.workspaces.unshift({ ...workspace, id: 'agent2', name, repoFullName, repoBranch, folder: repoFullName ? `/workspace/${name}` : '/workspace' });
+      const repos = multiRepo ? requestRepos.map(repo => ({
+        fullName: repo.fullName, branch: repo.branch ?? 'main', folder: `/workspace/${repo.fullName.split('/')[1]}`,
+      })) : undefined;
+      state.workspaces.unshift({
+        ...workspace, id: 'agent2', name, repoFullName, repoBranch,
+        ...(repos ? { repos, harnessRepoFullName: repoFullName, harnessRepoBranch: repoBranch } : {}),
+        folder: repoFullName ? `/workspace/${name}` : '/workspace',
+      });
       return json({ workspace: state.workspaces[0] }, 201);
     }
     const match = /^\/api\/agents\/(agent[12])(?:\/(.*))?$/.exec(path);
@@ -111,6 +122,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       }
       if (action === 'prompt_async' && method === 'POST') {
         if (state.failPrompt) return json({ error: 'Prompt refused' }, 400);
+        state.promptDirectories.push(u.searchParams.get('directory'));
         state.busySessions.add(id);
         return ack(state.posts.filter(([, op]) => op.endsWith('/prompt_async')).length === 1 ? 204 : 202);
       }
@@ -129,7 +141,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
         if (hold) await hold;
         return json(sessions);
       }
-      case 'POST session': sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
+      case 'POST session': state.sessionDirectories.push(u.searchParams.get('directory')); sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
       case 'GET session/status': return json(Object.fromEntries([...state.busySessions].map(id => [id, { type: 'busy' }])));
       case 'GET question': return json(state.pending);
       case 'POST question/q1/reply':
@@ -137,7 +149,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
         state.storedAnswers = req.postDataJSON().answers;
         // Both successful actions clear the pending question.
       case 'POST question/q1/reject': state.pending = []; return json(true);
-      case 'POST pty': return json({ id: 'p1' });
+      case 'POST pty': state.ptyDirectories.push(req.postDataJSON()?.cwd ?? null); return json({ id: 'p1' });
       case 'POST pty/p1/connect-token':
         if (state.failTicket) { state.failTicket = false; return json({ error: 'Fixture terminal unavailable' }, 503); }
         return json({ ticket: 'fixture' });

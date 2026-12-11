@@ -9,12 +9,21 @@ import { HttpError } from './http.ts';
 
 export type WorkspaceStatus = 'running' | 'stopped';
 
+export interface WorkspaceRepoView {
+  fullName: string;
+  branch: string;
+  folder: string;
+}
+
 export interface WorkspaceView {
   id: string;
   name: string;
   containerName: string;
   status: WorkspaceStatus;
   folder: string;
+  repos: WorkspaceRepoView[];
+  harnessRepoFullName: string | null;
+  harnessRepoBranch: string | null;
   repoFullName: string | null;
   repoBranch: string | null;
   opencodePort: number;
@@ -26,9 +35,17 @@ export interface ProviderAuth {
   apiKey: string;
 }
 
+export interface WorkspaceRepoInput {
+  fullName?: string;
+  branch?: string;
+  name?: string;
+}
+
 export interface CreateWorkspaceInput {
   name?: string;
-  repo?: { fullName?: string; branch?: string };
+  repo?: WorkspaceRepoInput;
+  repos?: WorkspaceRepoInput[];
+  harnessRepo?: string;
   secrets?: Record<string, string>;
   gitToken?: string;
   providerAuth?: ProviderAuth;
@@ -68,20 +85,109 @@ function validateName(value: unknown, fallback: string): string {
   return name;
 }
 
+const MAX_REPOS = 6;
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+
 function validateRepo(value: unknown): RepoSpec {
-  if (!value || typeof value !== 'object') throw new HttpError(400, 'Repository is invalid.');
-  const input = value as { fullName?: unknown; branch?: unknown };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Repository is invalid.');
+  const input = value as { fullName?: unknown; branch?: unknown; name?: unknown };
   const fullName = typeof input.fullName === 'string' ? input.fullName.trim() : '';
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) throw new HttpError(400, 'Invalid repository.');
+  if (!REPO_PATTERN.test(fullName)) throw new HttpError(400, 'Invalid repository.');
+  const owner = fullName.split('/')[0]!;
+  if (owner === '.' || owner === '..') throw new HttpError(400, 'Invalid repository.');
   const branch = typeof input.branch === 'string' && input.branch.trim() ? input.branch.trim() : 'main';
   if (!/^[A-Za-z0-9._/-]+$/.test(branch)) throw new HttpError(400, 'Invalid branch.');
-  const name = fullName.split('/')[1]!;
-  if (name === '.' || name === '..') throw new HttpError(400, 'Invalid repository.');
+  const requestedName = typeof input.name === 'string' ? input.name.trim() : '';
+  const name = requestedName || fullName.split('/')[1]!;
+  if (
+    name.length > 100 ||
+    !REPO_NAME_PATTERN.test(name) ||
+    name === '.' ||
+    name === '..'
+  ) {
+    throw new HttpError(400, 'Invalid repository name.');
+  }
   return { fullName, branch, name };
+}
+
+function validateRepos(input: CreateWorkspaceInput): { repos: RepoSpec[]; harness: RepoSpec | null } {
+  let values: unknown[] = [];
+  if (input.repos !== undefined) {
+    if (!Array.isArray(input.repos)) throw new HttpError(400, 'Repositories must be an array.');
+    values = input.repos;
+  } else if (input.repo !== undefined) {
+    values = [input.repo];
+  }
+  if (values.length > MAX_REPOS) {
+    throw new HttpError(400, `At most ${MAX_REPOS} repositories are supported.`);
+  }
+  const repos = values.map(validateRepo);
+  const fullNames = new Set<string>();
+  const names = new Set<string>();
+  for (const repo of repos) {
+    const fullName = repo.fullName.toLowerCase();
+    const name = repo.name.toLowerCase();
+    if (fullNames.has(fullName)) throw new HttpError(400, 'Duplicate repository.');
+    if (names.has(name)) throw new HttpError(400, 'Duplicate repository name.');
+    fullNames.add(fullName);
+    names.add(name);
+  }
+
+  let harness: RepoSpec | null = null;
+  if (input.harnessRepo !== undefined) {
+    if (typeof input.harnessRepo !== 'string') throw new HttpError(400, 'Invalid harness repository.');
+    const fullName = input.harnessRepo.trim();
+    if (!REPO_PATTERN.test(fullName)) throw new HttpError(400, 'Invalid harness repository.');
+    harness = repos.find(repo => repo.fullName.toLowerCase() === fullName.toLowerCase()) ?? null;
+    if (!harness) throw new HttpError(400, 'Harness repository is not in the repos list.');
+  } else if (repos.length > 0) {
+    harness = repos.find(repo => repo.name === 'application-workbench' || repo.fullName.split('/')[1] === 'application-workbench')
+      ?? repos[0]!;
+  }
+  return { repos, harness };
 }
 
 function repoName(fullName: string | null): string {
   return fullName?.split('/')[1] ?? '';
+}
+
+function repoView(repo: RepoSpec): WorkspaceRepoView {
+  return { fullName: repo.fullName, branch: repo.branch, folder: `/workspace/${repo.name}` };
+}
+
+function repoViewsFromLabels(labels: Record<string, string>): WorkspaceRepoView[] {
+  const raw = labels['forge.agent.repos'];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const repos: WorkspaceRepoView[] = [];
+        for (const value of parsed) {
+          if (!value || typeof value !== 'object') continue;
+          const entry = value as { fullName?: unknown; branch?: unknown; folder?: unknown };
+          if (
+            typeof entry.fullName !== 'string' ||
+            typeof entry.branch !== 'string' ||
+            typeof entry.folder !== 'string'
+          ) {
+            continue;
+          }
+          repos.push({ fullName: entry.fullName, branch: entry.branch, folder: entry.folder });
+        }
+        if (repos.length > 0) return repos;
+      }
+    } catch {
+      /* fall back to the single-repository labels */
+    }
+  }
+  const fullName = labels['forge.agent.repo'];
+  if (!fullName) return [];
+  return [{
+    fullName,
+    branch: labels['forge.agent.branch'] ?? 'main',
+    folder: `/workspace/${repoName(fullName)}`,
+  }];
 }
 
 export async function mergeProviderAuth(opencodeDir: string, auth: ProviderAuth): Promise<void> {
@@ -189,12 +295,36 @@ export class DockerWorkspaceService implements WorkspaceService {
     }
   }
 
-  private opencodeConfigContent(): string {
+  private async linkRepos(container: string, harness: RepoSpec, repos: RepoSpec[]): Promise<void> {
+    for (const repo of repos) {
+      if (repo.name === harness.name) continue;
+      const owner = repo.fullName.split('/')[0]!;
+      const directory = `/workspace/${harness.name}/.repos/${owner}`;
+      const link = `${directory}/${repo.name}`;
+      const target = `/workspace/${repo.name}`;
+      try {
+        await this.docker.run([
+          'exec', '--user', 'agent', container, 'sh', '-lc',
+          'mkdir -p "$1" && rm -f "$2" && ln -s "$3" "$2" && test -e "$2"',
+          'sh', directory, link, target,
+        ], 30_000);
+      } catch (error) {
+        throw error instanceof HttpError ? error : new HttpError(502, 'Could not link the workspace repositories.');
+      }
+    }
+  }
+
+  private opencodeConfigContent(repos: RepoSpec[], harness: RepoSpec | null, workspaceDir: string): string {
     const config: Record<string, unknown> = {
       model: this.config.model,
       default_agent: this.config.defaultAgent,
       experimental: { mcp_timeout: 15000 },
     };
+    const instructions = repos
+      .filter(repo => repo.name !== harness?.name)
+      .filter(repo => existsSync(join(workspaceDir, repo.name, 'AGENTS.md')))
+      .map(repo => `/workspace/${repo.name}/AGENTS.md`);
+    if (instructions.length > 0) config.instructions = instructions;
     if (this.config.forgeMcpUrl) {
       config.mcp = {
         servers: {
@@ -221,8 +351,12 @@ export class DockerWorkspaceService implements WorkspaceService {
     ports?: { opencode: number; preview: number },
   ): Promise<WorkspaceView> {
     const running = state === 'running';
-    const repoFullName = labels['forge.agent.repo'] ?? null;
-    const repoBranch = labels['forge.agent.branch'] ?? null;
+    const repos = repoViewsFromLabels(labels);
+    const repoFullName = labels['forge.agent.repo'] ?? repos[0]?.fullName ?? null;
+    const repoBranch = labels['forge.agent.branch']
+      ?? repos.find(repo => repo.fullName === repoFullName)?.branch
+      ?? null;
+    const harness = repos.find(repo => repo.fullName === repoFullName);
     const name = labels['forge.agent.name'] ?? 'workspace';
     let opencodePort = ports?.opencode ?? 0;
     let previewPort = ports?.preview ?? 0;
@@ -235,7 +369,10 @@ export class DockerWorkspaceService implements WorkspaceService {
       name,
       containerName: this.containerName(id),
       status: running ? 'running' : 'stopped',
-      folder: repoFullName ? `/workspace/${repoName(repoFullName)}` : '/workspace',
+      folder: harness?.folder ?? (repoFullName ? `/workspace/${repoName(repoFullName)}` : '/workspace'),
+      repos,
+      harnessRepoFullName: repoFullName,
+      harnessRepoBranch: repoBranch,
       repoFullName,
       repoBranch,
       opencodePort: running ? opencodePort : 0,
@@ -261,8 +398,8 @@ export class DockerWorkspaceService implements WorkspaceService {
   }
 
   async create(input: CreateWorkspaceInput): Promise<WorkspaceView> {
-    const repo = input.repo === undefined ? null : validateRepo(input.repo);
-    const name = validateName(input.name, repo?.name ?? 'workspace');
+    const { repos, harness } = validateRepos(input);
+    const name = validateName(input.name, harness?.name ?? 'workspace');
     if (input.gitToken !== undefined) {
       if (typeof input.gitToken !== 'string' || input.gitToken.length > 4096 || /\s/.test(input.gitToken)) {
         throw new HttpError(400, 'Invalid GitHub token.');
@@ -274,7 +411,9 @@ export class DockerWorkspaceService implements WorkspaceService {
         throw new HttpError(400, 'Secrets must be an object.');
       }
       for (const [secretName, value] of Object.entries(input.secrets)) {
-        if (!/^[A-Za-z0-9._-]+$/.test(secretName)) throw new HttpError(400, 'Invalid secret name.');
+        if (!/^[A-Za-z0-9._-]+$/.test(secretName) || secretName === '.' || secretName === '..') {
+          throw new HttpError(400, 'Invalid secret name.');
+        }
         if (typeof value !== 'string' || value.length > 16_384) throw new HttpError(400, 'Invalid secret value.');
       }
     }
@@ -288,21 +427,61 @@ export class DockerWorkspaceService implements WorkspaceService {
     const opencodeDir = join(root, 'opencode');
     const container = this.containerName(id);
     const password = randomBytes(24).toString('base64url');
+    const token = input.gitToken?.trim() || this.config.githubToken;
+    const repoViews = repos.map(repoView);
 
     await mkdir(workspaceDir, { recursive: true });
     await mkdir(opencodeDir, { recursive: true });
     await writeFile(join(root, 'opencode-password'), password, { mode: 0o600 });
     if (providerAuth) await mergeProviderAuth(opencodeDir, providerAuth);
 
-    const labels = [
-      '--label', `forge.agent=${id}`,
-      '--label', `forge.agent.name=${name}`,
-      ...(repo
-        ? ['--label', `forge.agent.repo=${repo.fullName}`, '--label', `forge.agent.branch=${repo.branch}`]
-        : []),
-    ];
-
     try {
+      if (repos.length > 0) {
+        await this.docker.run([
+          'create', '--name', container,
+          '--entrypoint', '/bin/sh',
+          '--memory', this.config.memoryLimit,
+          '--cpus', this.config.cpuLimit,
+          '--pids-limit', String(this.config.pidsLimit),
+          '--security-opt', 'no-new-privileges',
+          '-v', `${workspaceDir}:/workspace`,
+          this.config.image,
+          '-lc', 'exec sleep 86400',
+        ], 60_000);
+        await this.docker.run(['start', container], 30_000);
+        await this.docker.run(['exec', container, 'chown', '-R', 'agent:agent', '/workspace'], 60_000);
+        for (const repo of repos) {
+          try {
+            await this.clone(container, repo, token);
+          } catch (error) {
+            throw error instanceof HttpError
+              ? error
+              : new HttpError(502, 'Git clone failed; the GitHub token may be invalid or lack access.');
+          }
+        }
+        if (harness) await this.linkRepos(container, harness, repos);
+        await this.docker.run(['rm', '-f', container], 30_000);
+      }
+
+      if (harness && input.secrets && Object.keys(input.secrets).length > 0) {
+        const secretsDir = join(workspaceDir, harness.name, '.secrets');
+        await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+        for (const [secretName, value] of Object.entries(input.secrets)) {
+          await writeFile(join(secretsDir, secretName), value, { mode: 0o600 });
+        }
+      }
+
+      const labels = [
+        '--label', `forge.agent=${id}`,
+        '--label', `forge.agent.name=${name}`,
+        ...(harness
+          ? ['--label', `forge.agent.repo=${harness.fullName}`, '--label', `forge.agent.branch=${harness.branch}`]
+          : []),
+        ...(repoViews.length > 0
+          ? ['--label', `forge.agent.repos=${JSON.stringify(repoViews)}`]
+          : []),
+      ];
+
       await this.docker.run([
         'run', '-d', '--name', container,
         ...labels,
@@ -313,7 +492,7 @@ export class DockerWorkspaceService implements WorkspaceService {
         '--security-opt', 'no-new-privileges',
         '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
         '-e', 'PREVIEW_PORT=5173',
-        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent()}`,
+        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir)}`,
         '-p', '127.0.0.1::4096',
         '-p', '127.0.0.1::5173',
         '-v', `${workspaceDir}:/workspace`,
@@ -323,24 +502,11 @@ export class DockerWorkspaceService implements WorkspaceService {
       const opencodePort = await this.docker.port(container, 4096);
       const previewPort = await this.docker.port(container, 5173);
       await this.waitForHealth(opencodePort, password);
-      if (repo) {
-        try {
-          await this.clone(container, repo, input.gitToken?.trim() || this.config.githubToken);
-        } catch (error) {
-          throw error instanceof HttpError ? error : new HttpError(502, 'Git clone failed; the GitHub token may be invalid or lack access.');
-        }
-      }
-      if (repo && input.secrets && Object.keys(input.secrets).length > 0) {
-        const secretsDir = join(workspaceDir, repo.name, '.secrets');
-        await mkdir(secretsDir, { recursive: true, mode: 0o700 });
-        for (const [secretName, value] of Object.entries(input.secrets)) {
-          await writeFile(join(secretsDir, secretName), value, { mode: 0o600 });
-        }
-      }
       return await this.view(id, 'running', {
         'forge.agent': id,
         'forge.agent.name': name,
-        ...(repo ? { 'forge.agent.repo': repo.fullName, 'forge.agent.branch': repo.branch } : {}),
+        ...(harness ? { 'forge.agent.repo': harness.fullName, 'forge.agent.branch': harness.branch } : {}),
+        ...(repoViews.length > 0 ? { 'forge.agent.repos': JSON.stringify(repoViews) } : {}),
       }, { opencode: opencodePort, preview: previewPort });
     } catch (error) {
       await this.docker.run(['rm', '-f', container], 30_000).catch(() => {});

@@ -42,6 +42,9 @@ function record(overrides: Partial<AgentWorkspace> = {}): AgentWorkspace {
     folder: '/workspace',
     repoFullName: null,
     repoBranch: null,
+    repos: [],
+    harnessRepoFullName: null,
+    harnessRepoBranch: null,
     opencodePort: 0,
     previewPort: 0,
     createdAt: now,
@@ -102,6 +105,112 @@ test('defaults a missing repository to the workbench and allows an explicit empt
   assert.equal(captured[0]?.repo?.fullName, 'trentluce-personal/application-workbench');
   await service.create({ name: 'empty', repo: null });
   assert.equal(captured[1]?.repo, undefined);
+});
+
+test('creates a multi-repository workspace and persists the harness', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(store, client({
+    create: async input => { captured = input; return live; },
+  }), undefined, undefined, async () => 'token');
+  const created = await service.create({
+    name: 'multi',
+    repos: [
+      { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+      { fullName: 'trentluce-personal/Graph' },
+    ],
+    harnessRepo: 'trentluce-personal/Graph',
+  });
+  assert.deepEqual(captured?.repos, [
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+    { fullName: 'trentluce-personal/Graph', branch: 'main' },
+  ]);
+  assert.equal(captured?.harnessRepo, 'trentluce-personal/Graph');
+  assert.deepEqual(captured?.repo, { fullName: 'trentluce-personal/Graph', branch: 'main' });
+  const stored = store.records.get(liveId);
+  assert.deepEqual(stored?.repos, [
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+    { fullName: 'trentluce-personal/Graph', branch: 'main', folder: '/workspace/Graph' },
+  ]);
+  assert.equal(stored?.harnessRepoFullName, 'trentluce-personal/Graph');
+  assert.equal(stored?.harnessRepoBranch, 'main');
+  assert.equal(stored?.repoFullName, 'trentluce-personal/Graph');
+  assert.equal(stored?.repoBranch, 'main');
+  assert.deepEqual(created.repos, stored?.repos);
+});
+
+test('keeps the single-repository path and records it as the harness', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(store, client({
+    create: async input => { captured = input; return live; },
+  }), undefined, undefined, async () => 'token');
+  await service.create({ name: 'single', repo: { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' } });
+  assert.deepEqual(captured?.repo, { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' });
+  assert.equal(captured?.repos, undefined);
+  assert.equal(captured?.harnessRepo, undefined);
+  const stored = store.records.get(liveId);
+  assert.deepEqual(stored?.repos, [
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+  ]);
+  assert.equal(stored?.harnessRepoFullName, 'trentluce-personal/home-monitoring');
+  assert.equal(stored?.harnessRepoBranch, 'dev');
+  assert.equal(stored?.repoFullName, 'trentluce-personal/home-monitoring');
+  assert.equal(stored?.repoBranch, 'dev');
+});
+
+test('rejects duplicate, invalid, and mismatched harness repositories', async () => {
+  const store = new FakeAgentStore();
+  let calls = 0;
+  const service = createAgentWorkspaceService(store, client({
+    create: async () => { calls += 1; return live; },
+  }), undefined, undefined, async () => 'token');
+  await assert.rejects(
+    service.create({ name: 'duplicate', repos: [{ fullName: 'a/b' }, { fullName: 'A/B' }] }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Duplicate repository/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'invalid', repos: [{ fullName: 'not-a-repo' }] }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Invalid repository/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'harness', repos: [{ fullName: 'a/b' }], harnessRepo: 'c/d' }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Harness repository/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'shape', repos: 'nope' as never }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Repositories must be an array/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'folder', repos: [{ fullName: 'a/one' }, { fullName: 'b/one' }] }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Duplicate repository name/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'owner', repos: [{ fullName: '../one' }] }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /Invalid repository/.test(error.message),
+  );
+  await assert.rejects(
+    service.create({ name: 'cap', repos: Array.from({ length: 7 }, (_value, index) => ({ fullName: `a/repo-${index}` })) }),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && /At most 6 repositories/.test(error.message),
+  );
+  assert.equal(calls, 0);
+});
+
+test('defaults the harness to application-workbench or the first repository', async () => {
+  const store = new FakeAgentStore();
+  const harnesses: string[] = [];
+  const service = createAgentWorkspaceService(store, client({
+    create: async input => {
+      harnesses.push(input.harnessRepo ?? '');
+      return { ...live, id: randomUUID() };
+    },
+  }), undefined, undefined, async () => 'token');
+  await service.create({ name: 'first', repos: [{ fullName: 'a/one' }, { fullName: 'a/two' }] });
+  await service.create({
+    name: 'workbench',
+    repos: [{ fullName: 'a/other' }, { fullName: 'trentluce-personal/application-workbench' }],
+  });
+  assert.deepEqual(harnesses, ['a/one', 'trentluce-personal/application-workbench']);
 });
 
 test('auto-names repeated default agents', async () => {

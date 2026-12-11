@@ -879,7 +879,43 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           name?: unknown;
           description?: unknown;
           repo?: { fullName?: unknown; branch?: unknown };
+          repos?: unknown;
+          harnessRepo?: unknown;
+          harnessRepoFullName?: unknown;
+          harnessRepoBranch?: unknown;
         };
+        let repos: Array<{ fullName?: string; branch?: string }> | undefined;
+        if (input.repos !== undefined) {
+          if (!Array.isArray(input.repos)) throw new HttpError(400, 'Repositories must be an array.');
+          repos = input.repos.map((item) => {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(400, 'Repository is invalid.');
+            const repo = item as { fullName?: unknown; branch?: unknown };
+            return {
+              ...(typeof repo.fullName === 'string' ? { fullName: repo.fullName } : {}),
+              ...(typeof repo.branch === 'string' ? { branch: repo.branch } : {}),
+            };
+          });
+        }
+        if (input.harnessRepo !== undefined && typeof input.harnessRepo !== 'string') {
+          throw new HttpError(400, 'Harness repository must be a string.');
+        }
+        if (input.harnessRepoFullName !== undefined && typeof input.harnessRepoFullName !== 'string') {
+          throw new HttpError(400, 'Harness repository must be a string.');
+        }
+        if (input.harnessRepoBranch !== undefined && typeof input.harnessRepoBranch !== 'string') {
+          throw new HttpError(400, 'Harness branch must be a string.');
+        }
+        const explicitHarness = typeof input.harnessRepo === 'string' ? input.harnessRepo : undefined;
+        const aliasHarness = typeof input.harnessRepoFullName === 'string' ? input.harnessRepoFullName : undefined;
+        const harnessRepo = explicitHarness ?? aliasHarness;
+        const harnessRepoBranch = typeof input.harnessRepoBranch === 'string' ? input.harnessRepoBranch : undefined;
+        if (repos !== undefined && explicitHarness === undefined && aliasHarness?.trim()
+          && !repos.some(repo => repo.fullName?.trim().toLowerCase() === aliasHarness.trim().toLowerCase())) {
+          repos = [{ fullName: aliasHarness, ...(harnessRepoBranch ? { branch: harnessRepoBranch } : {}) }, ...repos];
+        }
+        if (repos !== undefined && repos.length > 6) {
+          throw new HttpError(400, 'At most 6 repositories are supported.');
+        }
         json(response, 201, {
           workspace: await requireAgentWorkspaces().create({
             name: typeof input.name === 'string' ? input.name : '',
@@ -890,6 +926,8 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
                 ...(typeof input.repo.branch === 'string' ? { branch: input.repo.branch } : {}),
               },
             } : {}),
+            ...(repos !== undefined ? { repos } : {}),
+            ...(harnessRepo ? { harnessRepo } : {}),
           }),
         });
         return;

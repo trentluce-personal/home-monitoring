@@ -12,7 +12,7 @@ import {
   type BacklogEventType,
 } from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
+import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
@@ -197,16 +197,60 @@ function codespaceConflict(error: unknown): boolean {
     && (message.includes('nameKey') || message.includes('id') || message.includes('containerName') || message.includes('volume'));
 }
 
-function agentWorkspaceFrom(value: unknown): AgentWorkspace {
+function parseAgentWorkspaceRepos(p: Record<string, unknown>): AgentWorkspaceRepo[] {
+  const raw = p.reposJson;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.flatMap((item): AgentWorkspaceRepo[] => {
+          if (!item || typeof item !== 'object') return [];
+          const repo = item as { fullName?: unknown; branch?: unknown; folder?: unknown };
+          if (typeof repo.fullName !== 'string' || !repo.fullName) return [];
+          const name = repo.fullName.split('/')[1] ?? repo.fullName;
+          return [{
+            fullName: repo.fullName,
+            branch: typeof repo.branch === 'string' && repo.branch ? repo.branch : 'main',
+            folder: typeof repo.folder === 'string' && repo.folder ? repo.folder : `/workspace/${name}`,
+          }];
+        });
+      }
+    } catch {
+      /* fall back to the legacy single-repository properties */
+    }
+  }
+  const repoFullName = p.repoFullName == null ? null : String(p.repoFullName);
+  if (repoFullName) {
+    const name = repoFullName.split('/')[1] ?? repoFullName;
+    return [{
+      fullName: repoFullName,
+      branch: p.repoBranch == null ? 'main' : String(p.repoBranch),
+      folder: p.folder == null ? `/workspace/${name}` : String(p.folder),
+    }];
+  }
+  return [];
+}
+
+export function agentWorkspaceFrom(value: unknown): AgentWorkspace {
   const p = properties(value);
+  const repos = parseAgentWorkspaceRepos(p);
+  const harnessRepoFullName = p.harnessRepoFullName == null
+    ? (p.repoFullName == null ? repos[0]?.fullName ?? null : String(p.repoFullName))
+    : String(p.harnessRepoFullName);
+  const harnessRepoBranch = p.harnessRepoBranch == null
+    ? (p.repoBranch == null ? repos[0]?.branch ?? null : String(p.repoBranch))
+    : String(p.harnessRepoBranch);
   return {
     id: String(p.id),
     name: String(p.name),
     description: p.description == null ? '' : String(p.description),
     containerName: String(p.containerName),
     folder: String(p.folder ?? '/workspace'),
-    repoFullName: p.repoFullName == null ? null : String(p.repoFullName),
-    repoBranch: p.repoBranch == null ? null : String(p.repoBranch),
+    repoFullName: harnessRepoFullName,
+    repoBranch: harnessRepoBranch,
+    repos,
+    harnessRepoFullName,
+    harnessRepoBranch,
     opencodePort: Number(p.opencodePort ?? 0),
     previewPort: Number(p.previewPort ?? 0),
     createdAt: String(p.createdAt),
@@ -1246,11 +1290,20 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           const current = session();
           try {
             const now = new Date().toISOString();
+            const repos = input.repos ?? (input.repoFullName ? [{
+              fullName: input.repoFullName,
+              branch: input.repoBranch ?? 'main',
+              folder: input.folder,
+            }] : []);
+            const harnessRepoFullName = input.harnessRepoFullName ?? input.repoFullName ?? repos[0]?.fullName ?? null;
+            const harnessRepoBranch = input.harnessRepoBranch ?? input.repoBranch ?? repos[0]?.branch ?? null;
             const result = await current.executeWrite(tx => tx.run(`
               CREATE (w:AgentWorkspace {
                 id:$id, name:$name, nameKey:$nameKey, description:$description,
                 containerName:$containerName, folder:$folder,
                 repoFullName:$repoFullName, repoBranch:$repoBranch,
+                reposJson:$reposJson,
+                harnessRepoFullName:$harnessRepoFullName, harnessRepoBranch:$harnessRepoBranch,
                 opencodePort:$opencodePort, previewPort:$previewPort,
                 createdAt:$now, updatedAt:$now, lastOpenedAt:$now
               })
@@ -1262,8 +1315,11 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               description: input.description,
               containerName: input.containerName,
               folder: input.folder,
-              repoFullName: input.repoFullName,
-              repoBranch: input.repoBranch,
+              repoFullName: harnessRepoFullName,
+              repoBranch: harnessRepoBranch,
+              reposJson: JSON.stringify(repos),
+              harnessRepoFullName,
+              harnessRepoBranch,
               opencodePort: input.opencodePort,
               previewPort: input.previewPort,
               now,
@@ -1283,6 +1339,9 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           const opencodePort = patch.opencodePort ?? previous.opencodePort;
           const previewPort = patch.previewPort ?? previous.previewPort;
           const lastOpenedAt = patch.lastOpenedAt ?? previous.lastOpenedAt;
+          const repos = patch.repos ?? previous.repos;
+          const harnessRepoFullName = patch.harnessRepoFullName ?? previous.harnessRepoFullName ?? previous.repoFullName;
+          const harnessRepoBranch = patch.harnessRepoBranch ?? previous.harnessRepoBranch ?? previous.repoBranch;
           const current = session();
           try {
             const result = await current.executeWrite(async (tx) => {
@@ -1295,9 +1354,18 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 MATCH (w:AgentWorkspace {id:$id})
                 SET w.name=$name, w.nameKey=$nameKey, w.description=$description,
                     w.folder=$folder, w.opencodePort=$opencodePort, w.previewPort=$previewPort,
+                    w.repoFullName=$repoFullName, w.repoBranch=$repoBranch,
+                    w.reposJson=$reposJson,
+                    w.harnessRepoFullName=$harnessRepoFullName, w.harnessRepoBranch=$harnessRepoBranch,
                     w.lastOpenedAt=$lastOpenedAt, w.updatedAt=$now
                 RETURN w
-              `, { id, name, nameKey, description, folder, opencodePort, previewPort, lastOpenedAt, now: new Date().toISOString() });
+              `, {
+                id, name, nameKey, description, folder, opencodePort, previewPort,
+                repoFullName: harnessRepoFullName, repoBranch: harnessRepoBranch,
+                reposJson: JSON.stringify(repos),
+                harnessRepoFullName, harnessRepoBranch,
+                lastOpenedAt, now: new Date().toISOString(),
+              });
             });
             return agentWorkspaceFrom(result.records[0]!.get('w'));
           } finally { await current.close(); }

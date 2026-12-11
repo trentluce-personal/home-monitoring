@@ -99,6 +99,36 @@ test('passes provider auth when creating a workspace', async () => {
   }
 });
 
+test('passes multiple repositories and the harness when creating a workspace', async () => {
+  let body = '';
+  const server = createServer(async (request, response) => {
+    for await (const chunk of request) body += chunk.toString();
+    response.setHeader('Content-Type', 'application/json');
+    response.writeHead(201);
+    response.end(JSON.stringify({ workspace }));
+  });
+  const port = await listen(server);
+  const client = new AgentHostClient(`http://127.0.0.1:${port}`, 'secret');
+  try {
+    await client.create({
+      name: 'demo',
+      repos: [
+        { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+        { fullName: 'trentluce-personal/Graph', branch: 'main' },
+      ],
+      harnessRepo: 'trentluce-personal/Graph',
+    });
+    const parsed = JSON.parse(body);
+    assert.deepEqual(parsed.repos, [
+      { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+      { fullName: 'trentluce-personal/Graph', branch: 'main' },
+    ]);
+    assert.equal(parsed.harnessRepo, 'trentluce-personal/Graph');
+  } finally {
+    close(server);
+  }
+});
+
 test('reports the agent host as unavailable when it is offline', async () => {
   const server = createServer((_request, response) => response.end());
   const port = await listen(server);

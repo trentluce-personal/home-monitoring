@@ -68,6 +68,12 @@ export interface SchemaApplyResult {
   failure?: SchemaApplyFailure;
 }
 
+export interface AgentWorkspaceRepo {
+  fullName: string;
+  branch: string;
+  folder: string;
+}
+
 export interface AgentWorkspace {
   id: string;
   name: string;
@@ -76,6 +82,9 @@ export interface AgentWorkspace {
   folder: string;
   repoFullName: string | null;
   repoBranch: string | null;
+  repos: AgentWorkspaceRepo[];
+  harnessRepoFullName: string | null;
+  harnessRepoBranch: string | null;
   opencodePort: number;
   previewPort: number;
   createdAt: string;
@@ -91,6 +100,9 @@ export interface AgentWorkspaceCreate {
   folder: string;
   repoFullName: string | null;
   repoBranch: string | null;
+  repos?: AgentWorkspaceRepo[];
+  harnessRepoFullName?: string | null;
+  harnessRepoBranch?: string | null;
   opencodePort: number;
   previewPort: number;
 }
@@ -99,6 +111,9 @@ export interface AgentWorkspacePatch {
   name?: string;
   description?: string;
   folder?: string;
+  repos?: AgentWorkspaceRepo[];
+  harnessRepoFullName?: string | null;
+  harnessRepoBranch?: string | null;
   opencodePort?: number;
   previewPort?: number;
   lastOpenedAt?: string;

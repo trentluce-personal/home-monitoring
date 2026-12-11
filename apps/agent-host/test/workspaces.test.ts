@@ -109,6 +109,10 @@ test('rejects invalid workspace input', async () => {
   try {
     await assert.rejects(() => service.create({ name: '' }), /Workspace name/);
     await assert.rejects(() => service.create({ repo: { fullName: 'bad' } }), /Invalid repository/);
+    await assert.rejects(() => service.create({ repo: { fullName: '../repo' } }), /Invalid repository/);
+    await assert.rejects(() => service.create({ repo: { fullName: './repo' } }), /Invalid repository/);
+    await assert.rejects(() => service.create({ secrets: { '..': 'value' } }), /Invalid secret name/);
+    await assert.rejects(() => service.create({ secrets: { '.': 'value' } }), /Invalid secret name/);
     await assert.rejects(
       () => service.create({ name: 'demo', providerAuth: { providerId: 'bad id', apiKey: 'key' } }),
       /provider id/,
@@ -312,12 +316,302 @@ test('clones a repository through the injected clone function', async () => {
     assert.deepEqual(clones[0]!.repo, { fullName: 'owner/repo', branch: 'dev', name: 'repo' });
     assert.equal(clones[0]!.token, 'token');
     assert.equal(clones[0]!.container, `forge-agent-${view.id}`);
+    assert.deepEqual(view.repos, [{ fullName: 'owner/repo', branch: 'dev', folder: '/workspace/repo' }]);
+    assert.equal(view.harnessRepoFullName, 'owner/repo');
+    assert.equal(view.harnessRepoBranch, 'dev');
     assert.equal(view.repoFullName, 'owner/repo');
     assert.equal(view.repoBranch, 'dev');
     assert.equal(view.folder, '/workspace/repo');
     assert.equal(view.name, 'repo');
+
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes('forge.agent.repo=owner/repo'));
+    assert.ok(run.includes('forge.agent.branch=dev'));
+    const reposLabel = run.find(arg => arg.startsWith('forge.agent.repos='));
+    assert.ok(reposLabel, 'multi-repo label was not set');
+    assert.deepEqual(JSON.parse(reposLabel.slice('forge.agent.repos='.length)), view.repos);
   } finally {
     close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('creates a multi-repo workspace with clones, labels, symlinks, secrets, and instructions', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const clones: Array<{ container: string; repo: { fullName: string; branch: string; name: string }; token: string }> = [];
+  let workspaceDir: string | null = null;
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async (container, repo, token) => {
+      clones.push({ container, repo, token });
+      if (!workspaceDir) {
+        const [id] = await readdir(root);
+        workspaceDir = join(root, id!, 'workspace');
+      }
+      await mkdir(join(workspaceDir, repo.name), { recursive: true });
+      await writeFile(join(workspaceDir, repo.name, 'AGENTS.md'), `# ${repo.name}\n`);
+    },
+  );
+  try {
+    const view = await service.create({
+      repos: [
+        { fullName: 'trentluce-personal/application-workbench', branch: 'main' },
+        { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+        { fullName: 'trentluce-personal/Graph' },
+      ],
+      harnessRepo: 'trentluce-personal/application-workbench',
+      secrets: { 'github-token': 'token-value' },
+    });
+
+    assert.equal(view.folder, '/workspace/application-workbench');
+    assert.equal(view.harnessRepoFullName, 'trentluce-personal/application-workbench');
+    assert.equal(view.harnessRepoBranch, 'main');
+    assert.equal(view.repoFullName, 'trentluce-personal/application-workbench');
+    assert.equal(view.repoBranch, 'main');
+    assert.deepEqual(view.repos, [
+      { fullName: 'trentluce-personal/application-workbench', branch: 'main', folder: '/workspace/application-workbench' },
+      { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+      { fullName: 'trentluce-personal/Graph', branch: 'main', folder: '/workspace/Graph' },
+    ]);
+    assert.deepEqual(clones.map(clone => [clone.repo.fullName, clone.repo.branch, clone.repo.name]), [
+      ['trentluce-personal/application-workbench', 'main', 'application-workbench'],
+      ['trentluce-personal/home-monitoring', 'dev', 'home-monitoring'],
+      ['trentluce-personal/Graph', 'main', 'Graph'],
+    ]);
+    assert.ok(clones.every(clone => clone.token === 'token'));
+    assert.ok(clones.every(clone => clone.container === `forge-agent-${view.id}`));
+
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes('forge.agent.repo=trentluce-personal/application-workbench'));
+    assert.ok(run.includes('forge.agent.branch=main'));
+    const reposLabel = run.find(arg => arg.startsWith('forge.agent.repos='));
+    assert.ok(reposLabel, 'multi-repo label was not set');
+    assert.deepEqual(JSON.parse(reposLabel.slice('forge.agent.repos='.length)), view.repos);
+
+    const configEntry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(configEntry, 'OPENCODE_CONFIG_CONTENT was not set');
+    const opencodeConfig = JSON.parse(configEntry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
+      instructions?: string[];
+    };
+    assert.deepEqual(opencodeConfig.instructions, [
+      '/workspace/home-monitoring/AGENTS.md',
+      '/workspace/Graph/AGENTS.md',
+    ]);
+
+    const links = docker.runs
+      .filter(args => args[0] === 'exec' && args.some(arg => arg.includes('ln -s')))
+      .map(args => args.slice(-3));
+    assert.deepEqual(links, [
+      [
+        '/workspace/application-workbench/.repos/trentluce-personal',
+        '/workspace/application-workbench/.repos/trentluce-personal/home-monitoring',
+        '/workspace/home-monitoring',
+      ],
+      [
+        '/workspace/application-workbench/.repos/trentluce-personal',
+        '/workspace/application-workbench/.repos/trentluce-personal/Graph',
+        '/workspace/Graph',
+      ],
+    ]);
+    assert.ok(
+      docker.runs
+        .filter(args => args[0] === 'exec' && args.some(arg => arg.includes('ln -s')))
+        .every(args => args.some(arg => arg.includes('test -e'))),
+      'symlink commands must verify the link resolves',
+    );
+
+    const secretFile = join(root, view.id, 'workspace', 'application-workbench', '.secrets', 'github-token');
+    assert.equal(await readFile(secretFile, 'utf8'), 'token-value');
+    assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
+    await assert.rejects(
+      () => stat(join(root, view.id, 'workspace', 'home-monitoring', '.secrets', 'github-token')),
+      /ENOENT/,
+    );
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('clones every repository with the token env-file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const envFiles: string[] = [];
+  docker.beforeRun = async args => {
+    if (args[0] !== 'exec' || !args.includes('--env-file')) return;
+    const index = args.indexOf('--env-file');
+    envFiles.push(await readFile(args[index + 1]!, 'utf8'));
+  };
+  const service = new DockerWorkspaceService(docker as unknown as Docker, { ...config(root), githubToken: 'token' });
+  try {
+    const view = await service.create({
+      repos: [
+        { fullName: 'owner/one' },
+        { fullName: 'owner/two', branch: 'dev' },
+      ],
+    });
+    assert.equal(envFiles.length, 2);
+    assert.match(envFiles[0]!, /REPO=owner\/one/);
+    assert.match(envFiles[0]!, /NAME=one/);
+    assert.match(envFiles[0]!, /BRANCH=main/);
+    assert.match(envFiles[1]!, /REPO=owner\/two/);
+    assert.match(envFiles[1]!, /BRANCH=dev/);
+    assert.ok(envFiles.every(content => content.includes('GITHUB_TOKEN=token')));
+    const clones = docker.runs.filter(args => args[0] === 'exec' && args.includes('--env-file'));
+    assert.equal(clones.length, 2);
+    assert.ok(clones.every(args => args.includes('agent')));
+    assert.ok(clones.every(args => args.some(arg => arg.includes('git clone'))));
+    assert.equal(view.folder, '/workspace/one');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('rejects duplicate repositories and more than six repositories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const service = new DockerWorkspaceService(new FakeDocker(new Map()) as unknown as Docker, config(root));
+  try {
+    await assert.rejects(
+      () => service.create({
+        repos: [{ fullName: 'owner/one' }, { fullName: 'other/one' }],
+      }),
+      /Duplicate repository name/,
+    );
+    await assert.rejects(
+      () => service.create({
+        repos: [{ fullName: 'owner/one' }, { fullName: 'OWNER/ONE' }],
+      }),
+      /Duplicate repository/,
+    );
+    await assert.rejects(
+      () => service.create({
+        repos: Array.from({ length: 7 }, (_value, index) => ({ fullName: `owner/repo-${index}` })),
+      }),
+      /At most 6 repositories/,
+    );
+    await assert.rejects(
+      () => service.create({ repos: [{ fullName: 'owner/one' }], harnessRepo: 'owner/missing' }),
+      /Harness repository is not in the repos list/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('defaults the harness to application-workbench or the first repository', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async () => {},
+  );
+  try {
+    const workbench = await service.create({
+      repos: [
+        { fullName: 'owner/other' },
+        { fullName: 'owner/application-workbench', branch: 'dev' },
+      ],
+    });
+    assert.equal(workbench.harnessRepoFullName, 'owner/application-workbench');
+    assert.equal(workbench.harnessRepoBranch, 'dev');
+    assert.equal(workbench.folder, '/workspace/application-workbench');
+    assert.equal(workbench.name, 'application-workbench');
+
+    const first = await service.create({
+      repos: [{ fullName: 'owner/first' }, { fullName: 'owner/second' }],
+    });
+    assert.equal(first.harnessRepoFullName, 'owner/first');
+    assert.equal(first.folder, '/workspace/first');
+    assert.equal(first.name, 'first');
+
+    const preferred = await service.create({
+      repo: { fullName: 'owner/legacy' },
+      repos: [{ fullName: 'owner/one' }, { fullName: 'owner/two' }],
+      harnessRepo: 'owner/two',
+    });
+    assert.deepEqual(preferred.repos.map(repo => repo.fullName), ['owner/one', 'owner/two']);
+    assert.equal(preferred.harnessRepoFullName, 'owner/two');
+    assert.equal(preferred.folder, '/workspace/two');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('reads repositories and harness details from container labels', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const repos = [
+    { fullName: 'owner/application-workbench', branch: 'main', folder: '/workspace/application-workbench' },
+    { fullName: 'owner/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+  ];
+  const docker = new FakeDocker(
+    new Map([[4096, 41000], [5173, 41001]]),
+    {
+      state: 'running',
+      labels: {
+        'forge.agent.name': 'demo',
+        'forge.agent.repo': 'owner/application-workbench',
+        'forge.agent.branch': 'main',
+        'forge.agent.repos': JSON.stringify(repos),
+      },
+    },
+  );
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    const view = await service.get('abc');
+    assert.deepEqual(view.repos, repos);
+    assert.equal(view.harnessRepoFullName, 'owner/application-workbench');
+    assert.equal(view.harnessRepoBranch, 'main');
+    assert.equal(view.repoFullName, 'owner/application-workbench');
+    assert.equal(view.repoBranch, 'main');
+    assert.equal(view.folder, '/workspace/application-workbench');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('falls back to single-repository labels for older containers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(
+    new Map([[4096, 41000], [5173, 41001]]),
+    {
+      state: 'running',
+      labels: {
+        'forge.agent.name': 'demo',
+        'forge.agent.repo': 'owner/repo',
+        'forge.agent.branch': 'dev',
+      },
+    },
+  );
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    const view = await service.get('abc');
+    assert.deepEqual(view.repos, [{ fullName: 'owner/repo', branch: 'dev', folder: '/workspace/repo' }]);
+    assert.equal(view.harnessRepoFullName, 'owner/repo');
+    assert.equal(view.harnessRepoBranch, 'dev');
+    assert.equal(view.folder, '/workspace/repo');
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -338,6 +632,84 @@ test('writes provided secrets into the cloned repository', async () => {
     assert.equal((await stat(file)).mode & 0o777, 0o600);
   } finally {
     close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('cleans up the container and workspace root when a clone fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map());
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async () => {
+      throw new Error('clone failed');
+    },
+  );
+  try {
+    await assert.rejects(
+      () => service.create({ repos: [{ fullName: 'owner/repo' }] }),
+      /Git clone failed/,
+    );
+    assert.deepEqual(await readdir(root), []);
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('cleans up the container and workspace root when linking fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map());
+  docker.beforeRun = async args => {
+    if (args.some(arg => arg.includes('ln -s'))) throw new Error('link failed');
+  };
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async () => {},
+  );
+  try {
+    await assert.rejects(
+      () => service.create({
+        repos: [{ fullName: 'owner/harness' }, { fullName: 'owner/other' }],
+      }),
+      /Could not link the workspace repositories/,
+    );
+    assert.deepEqual(await readdir(root), []);
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('cleans up the container and workspace root when workspace setup fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map());
+  let workspaceDir: string | null = null;
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async (_container, repo) => {
+      if (!workspaceDir) {
+        const [id] = await readdir(root);
+        workspaceDir = join(root, id!, 'workspace');
+      }
+      await mkdir(join(workspaceDir, repo.name), { recursive: true });
+      await writeFile(join(workspaceDir, repo.name, '.secrets'), 'not a directory');
+    },
+  );
+  try {
+    await assert.rejects(
+      () => service.create({
+        repos: [{ fullName: 'owner/harness' }],
+        secrets: { 'github-token': 'token-value' },
+      }),
+      /Could not create the workspace/,
+    );
+    assert.deepEqual(await readdir(root), []);
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

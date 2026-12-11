@@ -361,6 +361,55 @@
   white-space: nowrap;
 }
 
+.agent-repo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.agent-repo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--control);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agent-repo-chip.harness {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.agent-repo-chip .ui-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.agent-repo-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-repo-tag {
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
 .agent-main-actions {
   display: flex;
   align-items: center;
@@ -998,6 +1047,45 @@
   line-height: 1.5;
 }
 
+.agent-workspace-sibling-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.agent-workspace-sibling-head > span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.agent-workspace-sibling-head .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-workspace-siblings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-workspace-sibling {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.agent-workspace-sibling input {
+  min-width: 0;
+}
+
 .agent-form {
   display: flex;
   flex-direction: column;
@@ -1071,6 +1159,14 @@
 
   .agent-composer {
     width: calc(100% - 20px);
+  }
+
+  .agent-workspace-sibling {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .agent-workspace-sibling input:first-child {
+    grid-column: 1 / -1;
   }
 }
 

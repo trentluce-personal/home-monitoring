@@ -11,6 +11,7 @@ import {
   agentApi,
   agentWorkspacesApi,
   type AgentWorkspace,
+  type AgentWorkspaceCreateInput,
   type AgentQuestion,
   type OpenCodeMessage,
   type OpenCodePart,
@@ -25,8 +26,49 @@ import './AgentWorkspaces.css';
 type Tab = 'chat' | 'preview' | 'terminal';
 const activeWorkspaceKey = 'forge.agentWorkspace';
 const defaultRepo = 'trentluce-personal/application-workbench';
+const MAX_REPOS = 6;
+const branchPattern = /^[A-Za-z0-9._/-]+$/;
 
 type ChatEntry = { workspaceId: string; session: OpenCodeSession };
+type RepoInput = { fullName: string; branch: string };
+
+function validBranch(value: string): boolean {
+  const branch = value.trim();
+  return !branch || branchPattern.test(branch);
+}
+
+function workspaceRepos(workspace: AgentWorkspace): Array<{ fullName: string; branch: string; folder?: string }> {
+  const repos = workspace.repos?.length
+    ? [...workspace.repos]
+    : workspace.repoFullName
+      ? [{ fullName: workspace.repoFullName, branch: workspace.repoBranch ?? '' }]
+      : [];
+  const harness = harnessFullName(workspace);
+  if (harness && !repos.some(repo => repo.fullName === harness)) {
+    repos.unshift({ fullName: harness, branch: workspace.harnessRepoBranch ?? workspace.repoBranch ?? '' });
+  }
+  return repos;
+}
+
+function harnessFullName(workspace: AgentWorkspace): string {
+  return workspace.harnessRepoFullName ?? workspace.repoFullName ?? '';
+}
+
+function workspaceDirectory(workspace: AgentWorkspace | null | undefined): string | undefined {
+  if (!workspace) return undefined;
+  const harness = harnessFullName(workspace);
+  const harnessRepo = harness ? workspace.repos?.find(repo => repo.fullName === harness) : undefined;
+  return harnessRepo?.folder ?? workspace.folder ?? undefined;
+}
+
+function repoSummary(workspace: AgentWorkspace): string | null {
+  const repos = workspaceRepos(workspace);
+  if (!repos.length) return null;
+  const harness = harnessFullName(workspace);
+  const primary = repos.find(repo => repo.fullName === harness) ?? repos[0]!;
+  const extra = repos.length - 1;
+  return `${primary.fullName}${primary.branch ? ` · ${primary.branch}` : ''}${extra > 0 ? ` +${extra}` : ''}`;
+}
 
 function messageOf(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback;
@@ -58,7 +100,7 @@ function sessionUpdated(session: OpenCodeSession): number {
 async function listWorkspaceSessions(workspace: AgentWorkspace): Promise<OpenCodeSession[]> {
   try {
     try {
-      return await agentApi.sessions(workspace.id, workspace.folder);
+      return await agentApi.sessions(workspace.id, workspaceDirectory(workspace));
     } catch (error) {
       if (error instanceof AgentWorkspacesApiError && error.status === 400) return await agentApi.sessions(workspace.id);
       throw error;
@@ -180,6 +222,7 @@ export function AgentWorkspaces() {
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [repoFullName, setRepoFullName] = useState(defaultRepo);
   const [branch, setBranch] = useState('main');
+  const [siblings, setSiblings] = useState<RepoInput[]>([]);
   const [repos, setRepos] = useState<GitHubRepo[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState('');
@@ -261,6 +304,8 @@ export function AgentWorkspaces() {
   }, [selectedId]);
 
   const selected = workspaces.find(item => item.id === selectedId) ?? null;
+  const selectedFolder = workspaceDirectory(selected);
+  const selectedRepos = selected ? workspaceRepos(selected) : [];
   const running = selected?.status === 'running';
   const workspacePickerDisabled = loading || creating || workspaces.length === 0;
   const githubConfigured = Boolean(github?.webFlowAvailable || github?.deviceFlowAvailable);
@@ -351,7 +396,7 @@ export function AgentWorkspaces() {
     setChatLoading(true);
     void (async () => {
       try {
-        let directory: string | undefined = selected.folder;
+        let directory: string | undefined = selectedFolder;
         let list: OpenCodeSession[];
         try {
           list = await agentApi.sessions(selected.id, directory);
@@ -380,7 +425,7 @@ export function AgentWorkspaces() {
       }
     })();
     return () => { cancelled = true; };
-  }, [selected?.id, running, tab, chatKey]);
+  }, [selected?.id, selectedFolder, running, tab, chatKey]);
 
   useEffect(() => {
     setQuestions([]); setQuestionError('');
@@ -570,7 +615,7 @@ export function AgentWorkspaces() {
     observer.observe(container);
     void (async () => {
       try {
-        const pty = await agentApi.createPty(selected.id, selected.folder);
+        const pty = await agentApi.createPty(selected.id, selectedFolder);
         ptyId = pty.id;
         if (disposed) { void agentApi.removePty(selected.id, ptyId).catch(() => {}); return; }
         const { ticket } = await agentApi.ptyTicket(selected.id, ptyId);
@@ -600,7 +645,7 @@ export function AgentWorkspaces() {
       if (ptyId) void agentApi.removePty(selected.id, ptyId).catch(() => {});
       term.dispose();
     };
-  }, [selected?.id, selected?.folder, running, tab, terminalKey]);
+  }, [selected?.id, selectedFolder, running, tab, terminalKey]);
 
   async function start(id: string) {
     setBusy(id);
@@ -692,9 +737,52 @@ export function AgentWorkspaces() {
   }
 
   function chooseRepo(fullName: string) {
+    setWorkspaceError('');
     setRepoFullName(fullName);
     const repo = repos.find(item => item.fullName === fullName);
     if (repo) setBranch(repo.defaultBranch);
+  }
+
+  function chooseBranch(value: string) {
+    setWorkspaceError('');
+    setBranch(value);
+  }
+
+  function addSibling() {
+    setWorkspaceError('');
+    setSiblings(current => [...current, { fullName: '', branch: 'main' }]);
+  }
+
+  function updateSibling(index: number, patch: Partial<RepoInput>) {
+    setWorkspaceError('');
+    setSiblings(current => current.map((sibling, position) => position === index ? { ...sibling, ...patch } : sibling));
+  }
+
+  function chooseSiblingRepo(index: number, fullName: string) {
+    const repo = repos.find(item => item.fullName === fullName);
+    updateSibling(index, repo ? { fullName, branch: repo.defaultBranch } : { fullName });
+  }
+
+  function removeSibling(index: number) {
+    setWorkspaceError('');
+    setSiblings(current => current.filter((_, position) => position !== index));
+  }
+
+  function repoValidation(): string {
+    const names = new Set<string>();
+    const harness = repoFullName.trim().toLowerCase();
+    if (!harness) return 'Choose a harness repository.';
+    if (siblings.length + 1 > MAX_REPOS) return `At most ${MAX_REPOS} repositories are supported.`;
+    if (!validBranch(branch)) return 'Enter a valid harness branch.';
+    names.add(harness);
+    for (const sibling of siblings) {
+      const name = sibling.fullName.trim().toLowerCase();
+      if (!name) return 'Each sibling repository needs an owner/repo name.';
+      if (names.has(name)) return 'Repositories must be unique.';
+      if (!validBranch(sibling.branch)) return 'Enter a valid sibling branch.';
+      names.add(name);
+    }
+    return '';
   }
 
   function openWorkspaceDialog() {
@@ -704,22 +792,29 @@ export function AgentWorkspaces() {
   }
 
   async function createWorkspace() {
-    if (creating || !repoFullName.trim() || !github?.connected) return;
+    if (creating || !github?.connected) return;
+    const validation = repoValidation();
+    if (validation) { setWorkspaceError(validation); return; }
     setWorkspaceError('');
-    const result = await createAgent({ fullName: repoFullName.trim(), branch: branch.trim() || 'main' });
+    const harness = { fullName: repoFullName.trim(), branch: branch.trim() || 'main' };
+    const siblingRepos = siblings.map(sibling => ({ fullName: sibling.fullName.trim(), branch: sibling.branch.trim() || 'main' }));
+    const input: AgentWorkspaceCreateInput = siblingRepos.length
+      ? { name: '', repos: [harness, ...siblingRepos], harnessRepo: harness.fullName }
+      : { name: '', repo: harness };
+    const result = await createAgent(input);
     if (!result.ok) setWorkspaceError(result.error);
     else setWorkspaceDialog(false);
   }
 
-  async function createAgent(repo?: { fullName: string; branch: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+  async function createAgent(input: AgentWorkspaceCreateInput): Promise<{ ok: true } | { ok: false; error: string }> {
     if (creating) return { ok: false, error: 'A workspace is already being created.' };
     setCreating(true);
     setActionError('');
     try {
-      const result = await agentWorkspacesApi.create({ name: '', ...(repo ? { repo } : {}) });
+      const result = await agentWorkspacesApi.create(input);
       let session: OpenCodeSession | null = null;
       try {
-        session = await agentApi.createSession(result.workspace.id, result.workspace.folder);
+        session = await agentApi.createSession(result.workspace.id, workspaceDirectory(result.workspace));
       } catch (cause) {
         setChatError(messageOf(cause, 'The workspace was created, but its first chat could not be started.'));
       }
@@ -803,7 +898,7 @@ export function AgentWorkspaces() {
     if (busy) return;
     const workspace = workspaces.find(item => item.id === workspaceId);
     if (!workspace) return;
-    const directory = workspace.folder;
+    const directory = workspaceDirectory(workspace);
     setBusy(workspaceId);
     const scope = conversation.current;
     try {
@@ -960,21 +1055,38 @@ export function AgentWorkspaces() {
 
   const workspaceForm = (
     <div className="agent-workspace-form">
-      <label htmlFor="agent-workspace-repo">Repository</label>
+      <label htmlFor="agent-workspace-repo">Harness repository</label>
       <input id="agent-workspace-repo" data-dialog-initial-focus list="agent-workspace-repos" value={repoFullName}
         onChange={event => chooseRepo(event.target.value)} placeholder="owner/repo" autoComplete="off" disabled={creating} />
       <datalist id="agent-workspace-repos">
         {repos.map(repo => <option key={repo.id} value={repo.fullName}>{repo.private ? 'Private' : 'Public'}</option>)}
       </datalist>
-      <label htmlFor="agent-workspace-branch">Branch</label>
-      <input id="agent-workspace-branch" value={branch} onChange={event => setBranch(event.target.value)}
+      <label htmlFor="agent-workspace-branch">Harness branch</label>
+      <input id="agent-workspace-branch" value={branch} onChange={event => chooseBranch(event.target.value)}
         placeholder="main" autoComplete="off" disabled={creating} />
+      <div className="agent-workspace-sibling-head">
+        <span>Sibling repositories</span>
+        <button className="text-button" type="button" disabled={creating} onClick={addSibling}><Icon icon={Plus} /> Add repository</button>
+      </div>
+      {siblings.length > 0 && (
+        <div className="agent-workspace-siblings">
+          {siblings.map((sibling, index) => (
+            <div className="agent-workspace-sibling" key={index}>
+              <input aria-label={`Sibling repository ${index + 1}`} list="agent-workspace-repos" value={sibling.fullName}
+                onChange={event => chooseSiblingRepo(index, event.target.value)} placeholder="owner/repo" autoComplete="off" disabled={creating} />
+              <input aria-label={`Sibling branch ${index + 1}`} value={sibling.branch}
+                onChange={event => updateSibling(index, { branch: event.target.value })} placeholder="main" autoComplete="off" disabled={creating} />
+              <button className="icon-button" type="button" aria-label={`Remove repository ${index + 1}`} title="Remove" disabled={creating} onClick={() => removeSibling(index)}><Icon icon={X} /></button>
+            </div>
+          ))}
+        </div>
+      )}
       {reposLoading && <p className="agent-workspace-hint"><Icon icon={LoaderCircle} className="spin" /> Loading repositories…</p>}
       {!github?.connected && <p className="agent-workspace-hint">Connect GitHub to clone a repository.</p>}
-      {workspaceError && <p className="form-error" role="alert">{workspaceError}</p>}
+      {(workspaceError || repoValidation()) && <p className="form-error" role="alert">{workspaceError || repoValidation()}</p>}
       <div className="agent-workspace-actions">
         {workspaceDialog && <button className="button secondary" type="button" disabled={creating} onClick={() => setWorkspaceDialog(false)}>Cancel</button>}
-        <button className="button primary" type="button" disabled={creating || !repoFullName.trim() || !github?.connected} onClick={() => void createWorkspace()}>
+        <button className="button primary" type="button" disabled={creating || Boolean(repoValidation()) || !github?.connected} onClick={() => void createWorkspace()}>
           {creating ? <><Icon icon={LoaderCircle} className="spin" /> Creating…</> : 'Create workspace'}
         </button>
       </div>
@@ -1016,7 +1128,7 @@ export function AgentWorkspaces() {
                   onClick={() => { setSelectedId(workspace.id); setWorkspaceMenuOpen(false); workspaceButtonRef.current?.focus(); }}>
                   <span className="agent-workspace-option-copy">
                     <span className="agent-workspace-option-name">{workspace.name}</span>
-                    {workspace.repoFullName && <span className="agent-workspace-option-repo">{workspace.repoFullName}{workspace.repoBranch ? ` · ${workspace.repoBranch}` : ''}</span>}
+                    {repoSummary(workspace) && <span className="agent-workspace-option-repo">{repoSummary(workspace)}</span>}
                   </span>
                   <span className={`agent-status ${workspace.status}`}>{workspace.status}</span>
                   {workspace.id === selectedId && <Icon icon={Check} />}
@@ -1034,7 +1146,7 @@ export function AgentWorkspaces() {
                 return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} active={isActive}
                   disabled={!!busy || creatingChat || chatLoading || (isActive && (sending || streaming || questions.length > 0))}
                   select={() => openChat(workspaceId, chat.id)} remove={() => deleteChat(workspaceId, chat.id)} rename={async title => {
-                    const updated = await agentApi.renameSession(workspaceId, chat.id, title, workspace?.folder);
+                    const updated = await agentApi.renameSession(workspaceId, chat.id, title, workspaceDirectory(workspace));
                     setChatIndex(old => old.map(item => item.workspaceId === workspaceId && item.session.id === chat.id ? { ...item, session: { ...item.session, title: updated.title ?? title } } : item));
                     if (workspaceId === selectedId) setSessions(old => old.map(item => item.id === chat.id ? { ...item, title: updated.title ?? title } : item));
                   }} />;
@@ -1061,9 +1173,22 @@ export function AgentWorkspaces() {
               <div className="agent-main-title">
                 <h2>{currentTitle || 'New chat'}</h2>
                 {!running && <span className={`agent-status ${selected.status}`}>{selected.status}</span>}
-                {selected.repoFullName && <span className="agent-main-repo">{selected.repoFullName}{selected.repoBranch ? ` · ${selected.repoBranch}` : ''}</span>}
               </div>
             </header>
+            {selectedRepos.length > 0 && (
+              <div className="agent-repo-bar" aria-label="Repositories">
+                {selectedRepos.map(repo => {
+                  const harness = repo.fullName === harnessFullName(selected);
+                  return (
+                    <span key={repo.fullName} className={`agent-repo-chip${harness ? ' harness' : ''}`}>
+                      <Icon icon={GitBranch} />
+                      <span className="agent-repo-name">{repo.fullName}{repo.branch ? ` · ${repo.branch}` : ''}</span>
+                      {harness && <span className="agent-repo-tag">harness</span>}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             <nav className="agent-tabs" aria-label="Agent views">
               <button type="button" aria-current={tab === 'chat' ? 'page' : undefined} className={tab === 'chat' ? 'active' : ''} onClick={() => setTab('chat')}><Icon icon={MessageSquare} /> Chat</button>
               <button type="button" aria-current={tab === 'preview' ? 'page' : undefined} className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}><Icon icon={Eye} /> Preview</button>

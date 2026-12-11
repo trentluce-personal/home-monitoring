@@ -88,6 +88,117 @@ test('manages and proxies agent workspaces with Codespaces disabled', async (t) 
   assert.equal((await request(`/api/agents/${id}`)).status, 404);
 });
 
+test('accepts multi-repository agents and validates repository input', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-routes-'));
+  const dbPath = join(directory, 'test.sqlite');
+  const modelPath = join(directory, 'model.json');
+  const agentStore = new FakeAgentStore();
+  const { server: agentHost } = fakeAgentHost('secret');
+  const agentPort = await listen(agentHost);
+  const env = {
+    AGENT_WORKSPACES_ENABLED: 'true',
+    CODESPACES_ENABLED: 'false',
+    AGENT_HOST_URL: `http://127.0.0.1:${agentPort}`,
+    AGENT_HOST_TOKEN: 'secret',
+    GITHUB_TOKEN: 'test-token',
+  };
+  const server = createApp({
+    dbPath,
+    modelPath,
+    webRoot: directory,
+    backlogStore: { ...openStore(dbPath, false), agentWorkspaces: agentStore },
+    env,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const request = async (path: string, method = 'GET', body?: unknown) => {
+    const response = await fetch(origin + path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, data: response.status === 204 ? undefined : await response.json() };
+  };
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    close(agentHost);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const multi = await request('/api/agents', 'POST', {
+    name: 'multi',
+    repos: [
+      { fullName: 'trentluce-personal/home-monitoring', branch: 'dev' },
+      { fullName: 'trentluce-personal/Graph' },
+    ],
+    harnessRepo: 'trentluce-personal/Graph',
+  });
+  assert.equal(multi.status, 201);
+  assert.deepEqual(multi.data.workspace.repos, [
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+    { fullName: 'trentluce-personal/Graph', branch: 'main', folder: '/workspace/Graph' },
+  ]);
+  assert.equal(multi.data.workspace.harnessRepoFullName, 'trentluce-personal/Graph');
+  assert.equal(multi.data.workspace.harnessRepoBranch, 'main');
+  assert.equal(multi.data.workspace.repoFullName, 'trentluce-personal/Graph');
+  assert.deepEqual(agentStore.records.get(multi.data.workspace.id)?.repos, multi.data.workspace.repos);
+
+  const alias = await request('/api/agents', 'POST', {
+    name: 'alias',
+    repos: [{ fullName: 'trentluce-personal/home-monitoring', branch: 'dev' }],
+    harnessRepoFullName: 'trentluce-personal/application-workbench',
+    harnessRepoBranch: 'main',
+  });
+  assert.equal(alias.status, 201);
+  assert.deepEqual(alias.data.workspace.repos, [
+    { fullName: 'trentluce-personal/application-workbench', branch: 'main', folder: '/workspace/application-workbench' },
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+  ]);
+  assert.equal(alias.data.workspace.harnessRepoFullName, 'trentluce-personal/application-workbench');
+  assert.equal(alias.data.workspace.harnessRepoBranch, 'main');
+
+  const single = await request('/api/agents', 'POST', {
+    name: 'single',
+    repo: { fullName: 'trentluce-personal/Graph', branch: 'dev' },
+  });
+  assert.equal(single.status, 201);
+  assert.deepEqual(single.data.workspace.repos, [
+    { fullName: 'trentluce-personal/Graph', branch: 'dev', folder: '/workspace/Graph' },
+  ]);
+  assert.equal(single.data.workspace.harnessRepoFullName, 'trentluce-personal/Graph');
+  assert.equal(single.data.workspace.repoFullName, 'trentluce-personal/Graph');
+
+  const duplicate = await request('/api/agents', 'POST', {
+    name: 'duplicate',
+    repos: [{ fullName: 'a/b' }, { fullName: 'A/B' }],
+  });
+  assert.equal(duplicate.status, 400);
+  assert.match(duplicate.data.error, /Duplicate repository/);
+
+  const invalid = await request('/api/agents', 'POST', {
+    name: 'invalid',
+    repos: [{ fullName: 'not-a-repo' }],
+  });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.data.error, /Invalid repository/);
+
+  const harness = await request('/api/agents', 'POST', {
+    name: 'harness',
+    repos: [{ fullName: 'a/b' }],
+    harnessRepo: 'c/d',
+  });
+  assert.equal(harness.status, 400);
+  assert.match(harness.data.error, /Harness repository/);
+
+  const shape = await request('/api/agents', 'POST', { name: 'shape', repos: 'nope' });
+  assert.equal(shape.status, 400);
+  assert.match(shape.data.error, /Repositories must be an array/);
+});
+
 test('returns 503 when agent workspaces are enabled without an agent host', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-routes-'));
   const dbPath = join(directory, 'test.sqlite');

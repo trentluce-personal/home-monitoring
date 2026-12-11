@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import neo4j from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
-import { openNeo4jBacklogStore } from '../src/neo4j-store.ts';
+import { agentWorkspaceFrom, openNeo4jBacklogStore } from '../src/neo4j-store.ts';
 import { assert } from './expected-v3.ts';
 
 const uri = process.env.NEO4J_TEST_URI;
@@ -16,6 +16,54 @@ const enabled = Boolean(uri && password);
 if (uri && /:7687(?:\/|$)/.test(uri) && process.env.NEO4J_TEST_ALLOW_PROD !== '1') {
   throw new Error('Refusing to run Neo4j tests against the production port 7687.');
 }
+
+test('parses multi-repository agent workspace properties and legacy rows', () => {
+  const multi = agentWorkspaceFrom({ properties: {
+    id: 'workspace',
+    name: 'multi',
+    containerName: 'forge-agent-workspace',
+    folder: '/workspace/application-workbench',
+    repoFullName: 'trentluce-personal/application-workbench',
+    repoBranch: 'main',
+    reposJson: JSON.stringify([
+      { fullName: 'trentluce-personal/application-workbench', branch: 'main', folder: '/workspace/application-workbench' },
+      { fullName: 'trentluce-personal/Graph', branch: 'dev', folder: '/workspace/Graph' },
+    ]),
+    harnessRepoFullName: 'trentluce-personal/Graph',
+    harnessRepoBranch: 'dev',
+    opencodePort: 41000,
+    previewPort: 41001,
+    createdAt: 'now',
+    updatedAt: 'now',
+  } });
+  assert.deepEqual(multi.repos, [
+    { fullName: 'trentluce-personal/application-workbench', branch: 'main', folder: '/workspace/application-workbench' },
+    { fullName: 'trentluce-personal/Graph', branch: 'dev', folder: '/workspace/Graph' },
+  ]);
+  assert.equal(multi.harnessRepoFullName, 'trentluce-personal/Graph');
+  assert.equal(multi.harnessRepoBranch, 'dev');
+  assert.equal(multi.repoFullName, 'trentluce-personal/Graph');
+  assert.equal(multi.repoBranch, 'dev');
+
+  const legacy = agentWorkspaceFrom({ properties: {
+    id: 'legacy',
+    name: 'legacy',
+    containerName: 'forge-agent-legacy',
+    folder: '/workspace/home-monitoring',
+    repoFullName: 'trentluce-personal/home-monitoring',
+    repoBranch: 'dev',
+    opencodePort: 0,
+    previewPort: 0,
+    createdAt: 'now',
+    updatedAt: 'now',
+  } });
+  assert.deepEqual(legacy.repos, [
+    { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
+  ]);
+  assert.equal(legacy.harnessRepoFullName, 'trentluce-personal/home-monitoring');
+  assert.equal(legacy.harnessRepoBranch, 'dev');
+  assert.equal(legacy.repoFullName, 'trentluce-personal/home-monitoring');
+});
 
 test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'backlog-neo4j-test-'));

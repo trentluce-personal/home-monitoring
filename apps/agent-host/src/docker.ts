@@ -67,12 +67,12 @@ export class Docker {
   async ps(): Promise<ContainerSummary[]> {
     const output = await this.run([
       'ps', '-a', '--filter', 'label=forge.agent',
-      '--format', '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "forge.agent"}}|{{.Label "forge.agent.name"}}|{{.Label "forge.agent.repo"}}|{{.Label "forge.agent.branch"}}',
+      '--format', '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "forge.agent"}}|{{.Label "forge.agent.name"}}|{{.Label "forge.agent.repo"}}|{{.Label "forge.agent.branch"}}|{{.Label "forge.agent.repos"}}',
     ], 15_000).catch(() => '');
     const containers: ContainerSummary[] = [];
     for (const line of output.split('\n')) {
       if (!line.trim()) continue;
-      const [id, name, state, agent, agentName, repo, branch] = line.split('|');
+      const [id, name, state, agent, agentName, repo, branch, repos] = line.split('|');
       if (!id || !name || !state || !agent) continue;
       containers.push({
         id,
@@ -83,6 +83,7 @@ export class Docker {
           ...(agentName ? { 'forge.agent.name': agentName } : {}),
           ...(repo ? { 'forge.agent.repo': repo } : {}),
           ...(branch ? { 'forge.agent.branch': branch } : {}),
+          ...(repos ? { 'forge.agent.repos': repos } : {}),
         },
       });
     }

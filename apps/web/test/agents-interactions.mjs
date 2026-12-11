@@ -284,3 +284,83 @@ test('Agents opens the new workspace dialog with the default repository', async 
   await b('Cancel', dialog).click();
   await dialog.waitFor({ state: 'hidden' });
 });
+
+test('Agents creates a multi-repo workspace from a harness and sibling repositories', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  await openAgents();
+  await page.getByRole('heading', { name: 'No workspace yet' }).waitFor();
+  assert.equal(await page.getByLabel('Harness repository').inputValue(), 'trentluce-personal/application-workbench');
+  assert.equal(await page.getByLabel('Harness branch').inputValue(), 'main');
+  await page.waitForFunction(() => document.querySelectorAll('#agent-workspace-repos option').length === 2);
+  await b('Add repository').click();
+  const sibling = page.getByLabel('Sibling repository 1');
+  await sibling.fill('trentluce-personal/home-monitoring');
+  assert.equal(await page.getByLabel('Sibling branch 1').inputValue(), 'develop');
+  await b('Create workspace').click();
+  await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
+  assert.deepEqual(state.workspaceCreates[0], {
+    name: '',
+    repos: [
+      { fullName: 'trentluce-personal/application-workbench', branch: 'main' },
+      { fullName: 'trentluce-personal/home-monitoring', branch: 'develop' },
+    ],
+    harnessRepo: 'trentluce-personal/application-workbench',
+  });
+  assert.equal(state.workspaceCreates[0].repo, undefined);
+  assert.deepEqual(state.sessionDirectories, ['/workspace/application-workbench']);
+  await page.getByText('trentluce-personal/application-workbench · main').waitFor();
+  await page.getByText('trentluce-personal/home-monitoring · develop').waitFor();
+  await page.getByText('harness', { exact: true }).waitFor();
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Multi repo prompt');
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/s2/prompt_async')),
+    page.locator('.agent-composer').getByRole('button', { name: 'Send' }).click(),
+  ]);
+  assert.equal(state.promptDirectories[0], '/workspace/application-workbench');
+});
+
+test('Agents validates sibling repositories and can remove them', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  await openAgents();
+  await page.getByRole('heading', { name: 'No workspace yet' }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('#agent-workspace-repos option').length === 2);
+  await b('Add repository').click();
+  const sibling = page.getByLabel('Sibling repository 1');
+  await sibling.fill('trentluce-personal/application-workbench');
+  await page.getByText('Repositories must be unique.').waitFor();
+  assert.equal(await b('Create workspace').isDisabled(), true);
+  await sibling.fill('');
+  await page.getByText('Each sibling repository needs an owner/repo name.').waitFor();
+  assert.equal(await b('Create workspace').isDisabled(), true);
+  await b('Remove repository 1').click();
+  assert.equal(await page.getByLabel('Sibling repository 1').count(), 0);
+  await page.getByText('Repositories must be unique.').waitFor({ state: 'hidden' });
+  assert.equal(await b('Create workspace').isEnabled(), true);
+});
+
+test('Agents validates branches and the repository cap', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  await openAgents();
+  await page.getByRole('heading', { name: 'No workspace yet' }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('#agent-workspace-repos option').length === 2);
+  await page.getByLabel('Harness branch').fill('bad branch');
+  await page.getByText('Enter a valid harness branch.').waitFor();
+  assert.equal(await b('Create workspace').isDisabled(), true);
+  await page.getByLabel('Harness branch').fill('main');
+  assert.equal(await b('Create workspace').isEnabled(), true);
+  for (let index = 1; index <= 5; index += 1) {
+    await b('Add repository').click();
+    await page.getByLabel(`Sibling repository ${index}`).fill(`owner/repo-${index}`);
+  }
+  assert.equal(await b('Create workspace').isEnabled(), true);
+  await b('Add repository').click();
+  await page.getByText('At most 6 repositories are supported.').waitFor();
+  assert.equal(await b('Create workspace').isDisabled(), true);
+});
