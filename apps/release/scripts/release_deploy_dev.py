@@ -31,6 +31,10 @@ TMP_ROOT = Path(os.getenv('RELEASE_TMP') or str(WORK_ROOT / 'tmp'))
 DEV_PORT = int(os.getenv('DEV_PORT') or '3101')
 DEV_HOST = os.getenv('DEV_HOST') or 'forge-dev.thelucelab.com'
 DROP_IN = '/etc/systemd/system/forge-dev.service.d/10-staging.conf'
+AGENT_IMAGE_REPO = 'forge-agent-runtime'
+DEV_AGENT_IMAGE = AGENT_IMAGE_REPO + ':dev'
+AGENT_HOST_DEV_SERVICE = 'forge-agent-host-dev.service'
+AGENT_HOST_DEV_PORT = int(os.getenv('AGENT_HOST_DEV_PORT') or '3004')
 
 
 def write_result(payload):
@@ -43,6 +47,76 @@ def sudo_run(args):
     return subprocess.run(
         ['sudo', '-n', *args], check=True, capture_output=True, text=True,
     )
+
+
+def docker(*args):
+    return subprocess.run(['docker', *args], check=True, capture_output=True, text=True)
+
+
+def image_id(tag):
+    return subprocess.run(
+        ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def image_id_or_none(tag):
+    result = subprocess.run(
+        ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag],
+        capture_output=True, text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def wait_agent_health(attempts=30):
+    last = None
+    for _ in range(attempts):
+        try:
+            connection = http.client.HTTPConnection('127.0.0.1', AGENT_HOST_DEV_PORT, timeout=5)
+            try:
+                connection.request('GET', '/healthz')
+                response = connection.getresponse()
+                body = response.read()
+                if response.status == 200 and json.loads(body).get('ok') is True:
+                    return
+                last = 'HTTP ' + str(response.status)
+            finally:
+                connection.close()
+        except Exception as error:  # noqa: BLE001 - retry transient startup failures
+            last = error
+        time.sleep(1)
+    raise ValueError('agent health timeout on 127.0.0.1:' + str(AGENT_HOST_DEV_PORT) + ': ' + str(last))
+
+
+def promote_agent_image(doc):
+    agent = doc.get('agentImage') or {}
+    expected = agent.get('id')
+    tag = agent.get('tag')
+    require(expected and tag, 'artifact has no agent image; cannot promote agent runtime')
+    require(tag.startswith(AGENT_IMAGE_REPO + ':'), 'unexpected agent image tag: ' + str(tag))
+    built = image_id(tag)
+    require(built == expected, 'built agent image id mismatch: ' + built + ' != ' + expected)
+    previous = image_id_or_none(DEV_AGENT_IMAGE)
+    retagged_at = datetime.now(timezone.utc).isoformat()
+    try:
+        docker('tag', tag, DEV_AGENT_IMAGE)
+        require(image_id(DEV_AGENT_IMAGE) == expected, 'retagged agent image id mismatch')
+        sudo_run(['systemctl', 'restart', AGENT_HOST_DEV_SERVICE])
+        wait_agent_health()
+    except BaseException:
+        if previous:
+            try:
+                docker('tag', previous, DEV_AGENT_IMAGE)
+                require(image_id(DEV_AGENT_IMAGE) == previous, 'restored agent image id mismatch')
+            except BaseException as restore_error:
+                print('AGENT IMAGE RESTORE FAILED: ' + str(restore_error), file=sys.stderr)
+        try:
+            sudo_run(['systemctl', 'restart', AGENT_HOST_DEV_SERVICE])
+        except BaseException as restart_error:
+            print('AGENT SERVICE RESTART FAILED: ' + str(restart_error), file=sys.stderr)
+        raise
+    return {'tag': tag, 'id': expected, 'previous': previous,
+            'promoted': True, 'retaggedAt': retagged_at}
 
 
 def extract(bundle, dest):
@@ -166,13 +240,16 @@ def main(argv):
             sudo_run(['systemctl', 'restart', 'forge-dev.service'])
         raise
 
+    agent = promote_agent_image(doc)
+    print('agent image promoted: ' + agent['tag'] + ' (' + agent['id'] + ')', flush=True)
+
     evidence = {
         'id': aid,
         'revision': doc['revision'],
         'verifiedAt': datetime.now(timezone.utc).isoformat(),
         'status': status,
         'indexHtmlSha256': index_hash,
-        'agentImage': doc.get('agentImage'),
+        'agentImage': agent,
     }
     payload = json.dumps(evidence, indent=2, sort_keys=True)
     (evidence_dir / 'evidence.json').write_text(payload + '\n')

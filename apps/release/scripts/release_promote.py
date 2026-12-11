@@ -10,9 +10,10 @@ This is the server-side port of Workbench scripts/release_promote.py. It
 replaces SSH/scp with local filesystem operations, runs file operations as the
 service user, and uses passwordless `sudo -n` for systemd.
 
-GAP(agent-image): agent runtime image promotion is not implemented here yet. The
-artifact manifest still records the image digest, but this service does not
-transfer or retag the image on agent-host.
+After the app and UI verify, it streams the recorded agent image to the
+`agent-host` machine, retags `forge-agent-runtime:latest`, restarts
+`agent-host.service`, and verifies `/healthz`; any failure restores the previous
+`latest` tag and restarts the service.
 """
 import datetime
 import http.client
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -35,6 +37,107 @@ PROD_ROOT = Path(os.getenv('PROD_ROOT') or '/srv/forge')
 PROD_PORT = int(os.getenv('PROD_PORT') or '3001')
 PROD_HOST = os.getenv('PROD_HOST') or 'forge.thelucelab.com'
 TMP_ROOT = Path(os.getenv('RELEASE_TMP') or str(Path(os.getenv('RELEASE_WORK_ROOT') or '/srv/forge-release') / 'tmp'))
+AGENT_IMAGE_REPO = 'forge-agent-runtime'
+PROD_AGENT_IMAGE = AGENT_IMAGE_REPO + ':latest'
+AGENT_HOST_ADDR = os.getenv('AGENT_HOST_ADDR') or '192.168.1.12'
+AGENT_HOST_USER = os.getenv('AGENT_HOST_USER') or 'trent'
+AGENT_HOST_SSH_KEY_PATH = os.getenv('AGENT_HOST_SSH_KEY_PATH') or '/home/forge/.ssh/agent_host_ed25519'
+AGENT_HOST_SERVICE = 'agent-host.service'
+AGENT_HOST_PORT = int(os.getenv('AGENT_HOST_PORT') or '3003')
+
+
+def agent_ssh_command():
+    return ['ssh', '-i', AGENT_HOST_SSH_KEY_PATH, '-o', 'BatchMode=yes',
+            '-o', 'StrictHostKeyChecking=yes', AGENT_HOST_USER + '@' + AGENT_HOST_ADDR]
+
+
+def agent_ssh(*args):
+    return subprocess.run(agent_ssh_command() + list(args), check=True,
+                          capture_output=True, text=True)
+
+
+def agent_ssh_or_fail(*args):
+    return subprocess.run(agent_ssh_command() + list(args),
+                          capture_output=True, text=True)
+
+
+def agent_image_id(tag):
+    return agent_ssh('docker', 'image', 'inspect', '--format={{.Id}}', tag).stdout.strip()
+
+
+def agent_image_id_or_none(tag):
+    result = agent_ssh_or_fail('docker', 'image', 'inspect', '--format={{.Id}}', tag)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def load_agent_image(tag):
+    save = subprocess.Popen(['docker', 'save', tag], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    gzip_proc = subprocess.Popen(['gzip', '-1'], stdin=save.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    ssh_proc = subprocess.Popen(agent_ssh_command() + ['docker', 'load'], stdin=gzip_proc.stdout,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    save.stdout.close()
+    gzip_proc.stdout.close()
+    out, err = ssh_proc.communicate()
+    save_err = save.stderr.read()
+    gzip_err = gzip_proc.stderr.read()
+    save_rc = save.wait()
+    gzip_rc = gzip_proc.wait()
+    require(save_rc == 0, 'docker save failed: ' + save_err.decode(errors='replace'))
+    require(gzip_rc == 0, 'gzip failed: ' + gzip_err.decode(errors='replace'))
+    require(ssh_proc.returncode == 0, 'docker load failed: ' + (err or out))
+
+
+def wait_agent_health(attempts=30):
+    last = None
+    for _ in range(attempts):
+        result = agent_ssh_or_fail('curl', '-fsS', 'http://127.0.0.1:' + str(AGENT_HOST_PORT) + '/healthz')
+        if result.returncode == 0:
+            try:
+                payload = json.loads(result.stdout)
+            except ValueError as error:
+                last = error
+            else:
+                if payload.get('ok') is True:
+                    return payload
+                last = 'health not ok: ' + result.stdout.strip()
+        else:
+            last = result.stderr.strip() or 'health request failed'
+        time.sleep(1)
+    raise ValueError('agent health timeout on ' + AGENT_HOST_ADDR + ': ' + str(last))
+
+
+def promote_prod_image(doc):
+    agent = doc.get('agentImage') or {}
+    expected = agent.get('id')
+    tag = agent.get('tag')
+    require(expected and tag, 'artifact has no agent image; cannot promote agent runtime')
+    require(tag.startswith(AGENT_IMAGE_REPO + ':'), 'unexpected agent image tag: ' + str(tag))
+    built = d.image_id(tag)
+    require(built == expected, 'built agent image id mismatch: ' + built + ' != ' + expected)
+    previous = agent_image_id_or_none(PROD_AGENT_IMAGE)
+    loaded = None
+    try:
+        load_agent_image(tag)
+        loaded = agent_image_id(tag)
+        require(loaded == expected, 'loaded agent image id mismatch: ' + str(loaded))
+        agent_ssh('docker', 'tag', expected, PROD_AGENT_IMAGE)
+        require(agent_image_id(PROD_AGENT_IMAGE) == expected, 'remote latest tag id mismatch')
+        agent_ssh('sudo', '-n', 'systemctl', 'restart', AGENT_HOST_SERVICE)
+        wait_agent_health()
+    except BaseException:
+        if previous:
+            try:
+                agent_ssh('docker', 'tag', previous, PROD_AGENT_IMAGE)
+                require(agent_image_id(PROD_AGENT_IMAGE) == previous, 'remote latest restore id mismatch')
+            except BaseException as restore_error:
+                print('AGENT IMAGE RESTORE FAILED: ' + str(restore_error), file=sys.stderr)
+        try:
+            agent_ssh('sudo', '-n', 'systemctl', 'restart', AGENT_HOST_SERVICE)
+        except BaseException as restart_error:
+            print('AGENT SERVICE RESTART FAILED: ' + str(restart_error), file=sys.stderr)
+        raise
+    return {'tag': tag, 'id': expected, 'previous': previous,
+            'promoted': True, 'loaded': loaded}
 
 
 def write_result(payload):
@@ -141,6 +244,8 @@ def execute(aid, base, doc, ui_id, current_ui):
             backend_install(stage)
             print('backend installed', flush=True)
         status = verify_prod(doc, ui_id)
+        agent = promote_prod_image(doc)
+        print('agent image promoted: ' + agent['tag'] + ' (' + agent['id'] + ')', flush=True)
     except BaseException as error:
         print('promotion failed; restoring ' + backup, file=sys.stderr)
         try:
@@ -164,7 +269,7 @@ def execute(aid, base, doc, ui_id, current_ui):
         'promotedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'approvalId': os.getenv('RELEASE_APPROVAL_ID', ''),
         'status': status,
-        'agentImage': doc.get('agentImage'),
+        'agentImage': agent,
     }
     (evidence_dir / 'evidence.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
     print('prod verified ' + aid)
