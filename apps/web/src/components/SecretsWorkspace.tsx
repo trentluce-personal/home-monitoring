@@ -29,6 +29,8 @@ const additionalScopes = [
   { value: 'release:operate', label: 'Request releases', description: 'Build, deploy dev, and request promote or rollback' },
   { value: 'read:host', label: 'Read hosts', description: 'View managed hosts, unit status, and logs' },
   { value: 'host:operate', label: 'Operate hosts', description: 'Request restarts for owner approval' },
+  { value: 'read:browser', label: 'Read browser', description: 'Open dev targets, capture screenshots, read text, and list sessions' },
+  { value: 'browser:use', label: 'Use browser', description: 'Click and fill on allowlisted dev targets (includes read:browser)' },
 ];
 
 function message(cause: unknown, fallback: string) {

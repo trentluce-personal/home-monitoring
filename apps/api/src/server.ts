@@ -21,6 +21,16 @@ import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
 import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
 import { HostopsServiceClient } from './hostops-service.ts';
+import {
+  BrowserServiceClient,
+  browserClickInput,
+  browserCloseInput,
+  browserFillInput,
+  browserOpenInput,
+  browserScreenshotInput,
+  browserTextInput,
+  redactFillResult,
+} from './browser-service.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
 import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
@@ -38,12 +48,13 @@ const mime: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
-type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'hostops' | 'vault' | 'codespaces' | 'graph' | 'github';
+type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'hostops' | 'browser' | 'vault' | 'codespaces' | 'graph' | 'github';
 function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
   if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
   if (/^\/api\/(agent\/)?hostops(\/|$)/.test(path)) return ['hostops'];
+  if (/^\/api\/agent\/browser(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
   if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
     return path === '/api/model-apply' ? ['models', 'graph'] : ['models'];
@@ -436,6 +447,10 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     token: env.HOSTOPS_SERVICE_TOKEN,
   });
   const hostops = backlog.hostops ? new HostopsService(backlog.hostops, hostopsClient, options.hostopsOptions) : undefined;
+  const browserClient = new BrowserServiceClient({
+    baseUrl: env.BROWSER_SERVICE_URL,
+    token: env.BROWSER_SERVICE_TOKEN,
+  });
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();
@@ -1249,6 +1264,49 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const hostRequest = await requireHostops().get(tokenHostActor(record), agentHostopMatch[1]!, meta);
         await agentAudit(record, request, 'hostops.get', null, 1);
         return json(response, 200, { request: hostRequest });
+      }
+      if (url.pathname === '/api/agent/browser/open' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
+        const result = await browserClient.open(browserOpenInput(await optionalBody(request)));
+        await agentAudit(record, request, 'browser.open');
+        return json(response, 200, result);
+      }
+      if (url.pathname === '/api/agent/browser/screenshot' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
+        const result = await browserClient.screenshot(browserScreenshotInput(await optionalBody(request)));
+        await agentAudit(record, request, 'browser.screenshot');
+        return json(response, 200, result);
+      }
+      if (url.pathname === '/api/agent/browser/text' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
+        const result = await browserClient.text(browserTextInput(await optionalBody(request)));
+        await agentAudit(record, request, 'browser.text');
+        return json(response, 200, result);
+      }
+      if (url.pathname === '/api/agent/browser/close' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
+        const result = await browserClient.close(browserCloseInput(await optionalBody(request)));
+        await agentAudit(record, request, 'browser.close');
+        return json(response, 200, result);
+      }
+      if (url.pathname === '/api/agent/browser/click' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:use');
+        const result = await browserClient.click(browserClickInput(await optionalBody(request)));
+        await agentAudit(record, request, 'browser.click');
+        return json(response, 200, result);
+      }
+      if (url.pathname === '/api/agent/browser/fill' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:use');
+        const input = browserFillInput(await optionalBody(request, 256 * 1024));
+        const result = await browserClient.fill(input);
+        await agentAudit(record, request, 'browser.fill');
+        return json(response, 200, redactFillResult(result, input.value));
+      }
+      if (url.pathname === '/api/agent/browser/sessions' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
+        const result = await browserClient.sessions();
+        await agentAudit(record, request, 'browser.sessions');
+        return json(response, 200, result);
       }
       if (url.pathname === '/api/releases' && method === 'GET') {
         const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);

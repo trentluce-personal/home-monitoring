@@ -37,6 +37,11 @@ HOSTOPS_PORT = int(os.getenv('HOSTOPS_PORT') or '3007')
 HOSTOPS_ENV = '/etc/forge-hostops/forge-hostops.env'
 DEV_HOSTOPS_ENV = '/etc/forge-dev/hostops.env'
 HOSTOPS_DROP_IN = '/etc/systemd/system/forge-dev.service.d/12-hostops.conf'
+BROWSER_SERVICE = 'forge-browser.service'
+BROWSER_PORT = int(os.getenv('BROWSER_PORT') or '3008')
+BROWSER_ENV = '/etc/forge-browser/forge-browser.env'
+DEV_BROWSER_ENV = '/etc/forge-dev/browser.env'
+BROWSER_DROP_IN = '/etc/systemd/system/forge-dev.service.d/13-browser.conf'
 AGENT_IMAGE_REPO = 'forge-agent-runtime'
 DEV_AGENT_IMAGE = AGENT_IMAGE_REPO + ':dev'
 AGENT_HOST_DEV_SERVICE = 'forge-agent-host-dev.service'
@@ -82,6 +87,49 @@ def wait_hostops_health(attempts=30):
             last = error
         time.sleep(1)
     raise ValueError('hostops health timeout on 127.0.0.1:' + str(HOSTOPS_PORT) + ': ' + str(last))
+
+
+def wait_browser_health(attempts=30):
+    last = None
+    for _ in range(attempts):
+        try:
+            connection = http.client.HTTPConnection('127.0.0.1', BROWSER_PORT, timeout=5)
+            try:
+                connection.request('GET', '/healthz')
+                response = connection.getresponse()
+                body = response.read()
+                if response.status == 200:
+                    payload = json.loads(body)
+                    chrome = payload.get('chrome')
+                    if (payload.get('ok') is True and payload.get('service') == 'forge-browser'
+                            and isinstance(chrome, str) and chrome not in ('', 'unavailable')):
+                        return payload
+                    last = 'unexpected health payload: ' + body.decode(errors='replace')
+                else:
+                    last = 'HTTP ' + str(response.status)
+            finally:
+                connection.close()
+        except Exception as error:  # noqa: BLE001 - retry transient startup failures
+            last = error
+        time.sleep(1)
+    raise ValueError('browser health timeout on 127.0.0.1:' + str(BROWSER_PORT) + ': ' + str(last))
+
+
+def restart_mcp_dev():
+    state = subprocess.run(
+        ['systemctl', 'show', '-p', 'LoadState', '--value', 'forge-mcp-dev.service'],
+        capture_output=True, text=True,
+    )
+    if state.returncode != 0 or state.stdout.strip() != 'loaded':
+        print('forge-mcp-dev.service not loaded; skipping restart', flush=True)
+        return
+    sudo_run(['systemctl', 'restart', 'forge-mcp-dev.service'])
+    active = subprocess.run(
+        ['systemctl', 'is-active', 'forge-mcp-dev.service'],
+        capture_output=True, text=True,
+    )
+    require(active.stdout.strip() == 'active',
+            'forge-mcp-dev.service did not become active after restart')
 
 
 def docker(*args):
@@ -196,7 +244,7 @@ def verify_bundle(root, content):
     require(manifest(read_tree(root / 'apps/web/dist', root / 'site/styles.css')) == content['ui'], 'ui mismatch in bundle')
     require(rb.tree_sums(root / 'site') == content['site'], 'site mismatch in bundle')
     for key, rel in (('api', 'apps/api/dist'), ('agentHost', 'apps/agent-host/dist'),
-                     ('hostops', 'apps/hostops/dist'),
+                     ('browser', 'apps/browser/dist'), ('hostops', 'apps/hostops/dist'),
                      ('mcp', 'apps/mcp/dist'), ('release', 'apps/release/dist')):
         require(rb.tree_sums(root / rel) == content[key], key + ' mismatch in bundle')
     require(digest((root / 'package-lock.json').read_bytes()) == content['lockfile'], 'lockfile mismatch in bundle')
@@ -311,6 +359,29 @@ def main(argv):
     hostops_health = wait_hostops_health()
 
     require_root_file(
+        BROWSER_ENV,
+        BROWSER_ENV + ' is missing; it is provisioned separately and is required by '
+        'forge-browser.service (do not create it during deploy)')
+    require_root_file(
+        DEV_BROWSER_ENV,
+        DEV_BROWSER_ENV + ' is missing; it is provisioned separately and is required by '
+        'forge-dev.service (do not create it during deploy)')
+    sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0644',
+              str(release / 'apps/browser/forge-browser.service'),
+              '/etc/systemd/system/forge-browser.service'])
+    browser_drop_in = TMP_ROOT / '13-browser.conf'
+    browser_drop_in.write_text('[Service]\nEnvironmentFile=/etc/forge-dev/browser.env\n')
+    sudo_run(['mkdir', '-p', '/etc/systemd/system/forge-dev.service.d'])
+    existing_browser = subprocess.run(['sudo', '-n', 'test', '-f', BROWSER_DROP_IN])
+    if existing_browser.returncode != 0:
+        sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0644',
+                  str(browser_drop_in), BROWSER_DROP_IN])
+    sudo_run(['systemctl', 'daemon-reload'])
+    sudo_run(['systemctl', 'enable', '--now', 'forge-browser.service'])
+    sudo_run(['systemctl', 'restart', 'forge-browser.service'])
+    browser_health = wait_browser_health()
+
+    require_root_file(
         DEV_HOSTOPS_ENV,
         DEV_HOSTOPS_ENV + ' is missing; it is provisioned separately and is required by '
         'forge-dev.service (do not create it during deploy)')
@@ -324,6 +395,7 @@ def main(argv):
 
     sudo_run(['systemctl', 'daemon-reload'])
     sudo_run(['systemctl', 'restart', 'forge-dev.service'])
+    restart_mcp_dev()
 
     expected_index = doc['content']['ui']['index.html']
     try:
@@ -341,6 +413,7 @@ def main(argv):
             os.symlink(previous, temp)
             os.replace(temp, current)
             sudo_run(['systemctl', 'restart', 'forge-dev.service'])
+            sudo_run(['systemctl', 'restart', 'forge-browser.service'])
         raise
 
     agent = promote_agent_image(doc)
@@ -353,6 +426,7 @@ def main(argv):
         'status': status,
         'indexHtmlSha256': index_hash,
         'hostopsHealth': hostops_health,
+        'browserHealth': browser_health,
         'agentImage': agent,
     }
     payload = json.dumps(evidence, indent=2, sort_keys=True)

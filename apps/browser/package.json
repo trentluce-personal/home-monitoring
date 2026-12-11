@@ -1,0 +1,20 @@
+{
+  "name": "@home-monitoring/browser",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "node --test test/*.test.ts",
+    "verify:dev": "node scripts/verify-dev.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.64.0-alpha-1790635538000"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

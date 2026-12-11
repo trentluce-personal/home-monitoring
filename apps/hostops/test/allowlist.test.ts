@@ -20,7 +20,7 @@ test('accepts only the restart subset', () => {
     assert.equal(validateUnit(unit, 'restart'), unit);
     assert.equal(restartAllowed(unit), true);
   }
-  for (const unit of ['forge.service', 'forge-dev.service', 'forge-release.service']) {
+  for (const unit of ['forge.service', 'forge-dev.service', 'forge-release.service', 'forge-browser.service']) {
     assert.equal(restartAllowed(unit), false);
     assert.throws(() => validateUnit(unit, 'restart'), /restart/);
   }

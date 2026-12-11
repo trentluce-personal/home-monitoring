@@ -8,6 +8,7 @@ export const STATUS_UNITS = [
   'forge-mcp-dev.service',
   'forge-release.service',
   'forge-agent-host-dev.service',
+  'forge-browser.service',
 ] as const;
 
 export const RESTART_UNITS = [

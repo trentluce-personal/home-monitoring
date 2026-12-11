@@ -49,7 +49,7 @@ class AllowlistTests(unittest.TestCase):
                 helper.validate_unit('app-host', value, 'status')
 
     def test_rejects_restart_of_read_only_units(self):
-        for unit in ('forge.service', 'forge-dev.service', 'forge-release.service', 'forge-hostops.service'):
+        for unit in ('forge.service', 'forge-dev.service', 'forge-release.service', 'forge-hostops.service', 'forge-browser.service'):
             with self.assertRaises(helper.HelperError) as context:
                 helper.validate_unit('app-host', unit, 'restart')
             self.assertEqual(context.exception.code, 'unit-not-allowed')

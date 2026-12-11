@@ -50,6 +50,10 @@ function text(value: string) {
   return { content: [{ type: 'text' as const, text: value }] };
 }
 
+function image(data: string, mimeType: string) {
+  return { type: 'image' as const, data, mimeType };
+}
+
 function failure(error: unknown) {
   return {
     content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
@@ -447,6 +451,139 @@ function createMcpServer(token: string): McpServer {
   }, async ({ host, unit, reason }) => {
     try {
       return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/hostops/restart', { host, unit, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_open', {
+    description: 'Open a browser session against a dev target.',
+    inputSchema: {
+      target: z.enum(['forge-dev', 'luce-dev']).describe('Dev target to open'),
+      path: z.string().optional().describe('Path to open'),
+      viewport: z.enum(['desktop', 'mobile']).optional().describe('Viewport preset'),
+      colorScheme: z.enum(['light', 'dark']).optional().describe('Preferred color scheme'),
+    },
+  }, async ({ target, path, viewport, colorScheme }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/browser/open', { target, path, viewport, colorScheme }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_screenshot', {
+    description: 'Capture a screenshot from a browser session.',
+    inputSchema: {
+      sessionId: z.string().describe('Browser session id'),
+      fullPage: z.boolean().optional().describe('Capture the full page'),
+      format: z.enum(['png', 'jpeg']).optional().describe('Image format'),
+    },
+  }, async ({ sessionId, fullPage, format }) => {
+    try {
+      const body = await writeJson(token, 'POST', '/api/agent/browser/screenshot', { sessionId, fullPage, format }) as {
+        screenshot?: {
+          mimeType?: string;
+          data?: string;
+          width?: unknown;
+          height?: unknown;
+          bytes?: unknown;
+          sha256?: unknown;
+        };
+        page?: { url?: unknown; title?: unknown };
+        metadata?: Record<string, unknown>;
+        [key: string]: unknown;
+      };
+      const shot = body.screenshot;
+      if (!shot?.data || !shot.mimeType) throw new Error('Browser screenshot response missing image data.');
+      const source = { ...body, ...(body.metadata ?? {}), ...shot } as Record<string, unknown>;
+      const page = (body.page ?? {}) as Record<string, unknown>;
+      const metadata = {
+        url: page.url ?? source.url,
+        title: page.title ?? source.title,
+        width: source.width,
+        height: source.height,
+        bytes: source.bytes,
+        sha256: source.sha256,
+      };
+      return {
+        content: [
+          image(shot.data, shot.mimeType),
+          { type: 'text' as const, text: JSON.stringify(metadata, null, 2) },
+        ],
+      };
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_click', {
+    description: 'Click an element in a browser session.',
+    inputSchema: {
+      sessionId: z.string().describe('Browser session id'),
+      selector: z.string().describe('CSS selector'),
+      button: z.enum(['left', 'right', 'middle']).optional().describe('Mouse button'),
+    },
+  }, async ({ sessionId, selector, button }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/browser/click', { sessionId, selector, button }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_fill', {
+    description: 'Fill an element in a browser session without echoing the value.',
+    inputSchema: {
+      sessionId: z.string().describe('Browser session id'),
+      selector: z.string().describe('CSS selector'),
+      value: z.string().describe('Value to fill'),
+      submit: z.boolean().optional().describe('Submit after filling'),
+    },
+  }, async ({ sessionId, selector, value, submit }) => {
+    try {
+      const result = await writeJson(token, 'POST', '/api/agent/browser/fill', { sessionId, selector, value, submit });
+      const body = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
+      const metadata = Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'value'));
+      return text(JSON.stringify({ ...metadata, valueLength: value.length }, null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_text', {
+    description: 'Read text from a browser session.',
+    inputSchema: {
+      sessionId: z.string().describe('Browser session id'),
+      selector: z.string().optional().describe('CSS selector'),
+    },
+  }, async ({ sessionId, selector }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/browser/text', { sessionId, selector }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_close', {
+    description: 'Close a browser session.',
+    inputSchema: {
+      sessionId: z.string().describe('Browser session id'),
+    },
+  }, async ({ sessionId }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/browser/close', { sessionId }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_sessions', {
+    description: 'List open browser sessions.',
+    inputSchema: {},
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/browser/sessions'), null, 2));
     } catch (error) {
       return failure(error);
     }

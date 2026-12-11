@@ -23,6 +23,7 @@ HOSTS: dict[str, dict[str, frozenset[str]]] = {
             'forge-mcp-dev.service',
             'forge-release.service',
             'forge-agent-host-dev.service',
+            'forge-browser.service',
         }),
         'restart': frozenset({
             'forge-mcp-dev.service',
