@@ -52,4 +52,11 @@ export const backlogSchemaStatements = [
   'CREATE RANGE INDEX `release_request_created_at_idx` IF NOT EXISTS FOR (r:`ReleaseRequest`) ON (r.`createdAt`)',
   'CREATE RANGE INDEX `release_audit_created_at_idx` IF NOT EXISTS FOR (a:`ReleaseAudit`) ON (a.`createdAt`)',
   'CREATE RANGE INDEX `release_audit_request_idx` IF NOT EXISTS FOR (a:`ReleaseAudit`) ON (a.`requestId`)',
+  'CREATE CONSTRAINT `host_request_id_unique` IF NOT EXISTS FOR (r:`HostRequest`) REQUIRE (r.`id`) IS UNIQUE',
+  'CREATE CONSTRAINT `host_audit_id_unique` IF NOT EXISTS FOR (a:`HostAudit`) REQUIRE (a.`id`) IS UNIQUE',
+  'CREATE RANGE INDEX `host_request_status_idx` IF NOT EXISTS FOR (r:`HostRequest`) ON (r.`status`)',
+  'CREATE RANGE INDEX `host_request_host_idx` IF NOT EXISTS FOR (r:`HostRequest`) ON (r.`host`)',
+  'CREATE RANGE INDEX `host_request_created_at_idx` IF NOT EXISTS FOR (r:`HostRequest`) ON (r.`createdAt`)',
+  'CREATE RANGE INDEX `host_audit_created_at_idx` IF NOT EXISTS FOR (a:`HostAudit`) ON (a.`createdAt`)',
+  'CREATE RANGE INDEX `host_audit_request_idx` IF NOT EXISTS FOR (a:`HostAudit`) ON (a.`requestId`)',
 ] as const;

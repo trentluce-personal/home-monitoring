@@ -24,9 +24,11 @@ import './SecretsWorkspace.css';
 type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
 
 const allScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'];
-const optionalScopes = [
+const additionalScopes = [
   { value: 'read:release', label: 'Read releases', description: 'View release requests and status' },
   { value: 'release:operate', label: 'Request releases', description: 'Build, deploy dev, and request promote or rollback' },
+  { value: 'read:host', label: 'Read hosts', description: 'View managed hosts, unit status, and logs' },
+  { value: 'host:operate', label: 'Operate hosts', description: 'Request restarts for owner approval' },
 ];
 
 function message(cause: unknown, fallback: string) {
@@ -679,8 +681,8 @@ export function SecretsWorkspace() {
                 ))}
               </fieldset>
               <fieldset className="secrets-token-environments">
-                <legend>Release scopes</legend>
-                {optionalScopes.map(scope => (
+                <legend>Additional scopes</legend>
+                {additionalScopes.map(scope => (
                   <label key={scope.value} title={scope.description}>
                     <input
                       type="checkbox"

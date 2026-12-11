@@ -1,0 +1,27 @@
+[Unit]
+Description=Forge host-ops capability service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# First slice runs as forge. Dedicated-user hardening is a follow-up.
+User=forge
+Group=forge
+Environment=HOME=/home/forge
+Environment=PATH=/home/forge/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/forge-hostops/forge-hostops.env
+# Install apps/hostops/dist at /srv/forge-hostops/app/dist. The service calls
+# the root-owned helper through passwordless `sudo -n`; do not add
+# NoNewPrivileges=yes, which blocks setuid sudo.
+WorkingDirectory=/srv/forge-hostops/app
+ExecStart=/home/forge/.local/bin/mise exec -- node dist/index.js
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=/srv/forge-hostops
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

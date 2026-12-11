@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
+import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -25,6 +25,7 @@ const CodespacesWorkspace = lazy(() => import('./components/CodespacesWorkspace'
 const AgentWorkspaces = lazy(() => import('./components/AgentWorkspaces').then(module => ({ default: module.AgentWorkspaces })));
 const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then(module => ({ default: module.SecretsWorkspace })));
 const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').then(module => ({ default: module.ReleasesWorkspace })));
+const HostOpsWorkspace = lazy(() => import('./components/HostOpsWorkspace').then(module => ({ default: module.HostOpsWorkspace })));
 const AdminWorkspace = lazy(() => import('./components/AdminWorkspace').then(module => ({ default: module.AdminWorkspace })));
 
 type Editor = { kind: 'project'; project?: Project } | { kind: 'task'; task: Task; initialStatus?: never } | { kind: 'task'; task?: never; initialStatus: Status } | null;
@@ -53,6 +54,7 @@ export function App() {
   const [agentsVisited, setAgentsVisited] = useState(false);
   const [vaultVisited, setVaultVisited] = useState(false);
   const [releasesVisited, setReleasesVisited] = useState(false);
+  const [hostopsVisited, setHostopsVisited] = useState(false);
   const [monitorVisited, setMonitorVisited] = useState(false);
   const [adminVisited, setAdminVisited] = useState(false);
   const modelPersistence = useModelPersistence();
@@ -143,6 +145,7 @@ export function App() {
     codespaces: 'Codespaces',
     vault: 'Secrets',
     releases: 'Releases',
+    hostops: 'Host Ops',
     admin: 'Admin',
   };
   const selectedProject = projects.find(project => project.id === projectId);
@@ -340,6 +343,7 @@ export function App() {
               <li><button className={`nav-item ${workspace === 'codespaces' ? 'active' : ''}`} aria-label="Codespaces" title="Codespaces" aria-current={workspace === 'codespaces' ? 'true' : undefined} disabled={navBusy} onClick={() => { setCodespacesVisited(true); navigateWorkspace('codespaces'); }}><Icon icon={Boxes} /><span>Codespaces</span></button></li>
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'releases' ? 'active' : ''}`} aria-label="Releases" title="Releases" aria-current={workspace === 'releases' ? 'true' : undefined} disabled={navBusy} onClick={() => { setReleasesVisited(true); navigateWorkspace('releases'); }}><Icon icon={Rocket} /><span>Releases</span></button></li>}
+              {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'hostops' ? 'active' : ''}`} aria-label="Host Ops" title="Host Ops" aria-current={workspace === 'hostops' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHostopsVisited(true); navigateWorkspace('hostops'); }}><Icon icon={Server} /><span>Host Ops</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'admin' ? 'active' : ''}`} aria-label="Admin" title="Admin" aria-current={workspace === 'admin' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAdminVisited(true); navigateWorkspace('admin'); }}><Icon icon={ShieldCheck} /><span>Admin</span></button></li>}
             </ul>
           </nav>
@@ -411,6 +415,11 @@ export function App() {
         {releasesVisited && <div className="releases-workspace-shell" hidden={workspace !== 'releases'}>
           <WorkspaceErrorBoundary name="Releases">
             <Suspense fallback={<WorkspaceLoading label="Opening releases" />}><ReleasesWorkspace active={workspace === 'releases'} /></Suspense>
+          </WorkspaceErrorBoundary>
+        </div>}
+        {hostopsVisited && <div className="hostops-workspace-shell" hidden={workspace !== 'hostops'}>
+          <WorkspaceErrorBoundary name="Host Ops">
+            <Suspense fallback={<WorkspaceLoading label="Opening host ops" />}><HostOpsWorkspace active={workspace === 'hostops'} /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {adminVisited && <div className="admin-workspace-shell" hidden={workspace !== 'admin'}>

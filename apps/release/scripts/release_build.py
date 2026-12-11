@@ -100,6 +100,10 @@ def content_for(checkout, agent_image):
         'site': tree_sums(checkout / 'site'),
         'api': tree_sums(checkout / 'apps/api/dist'),
         'agentHost': tree_sums(checkout / 'apps/agent-host/dist'),
+        'hostops': tree_sums(checkout / 'apps/hostops/dist'),
+        'hostopsHelper': tree_sums(checkout / 'apps/hostops/helper'),
+        'hostopsService': digest((checkout / 'apps/hostops/forge-hostops.service').read_bytes()),
+        'hostopsSudoers': digest((checkout / 'apps/hostops/forge-hostops.sudoers').read_bytes()),
         'mcp': tree_sums(checkout / 'apps/mcp/dist'),
         'release': tree_sums(checkout / 'apps/release/dist'),
         'releaseScripts': tree_sums(checkout / 'apps/release/scripts'),
@@ -113,15 +117,20 @@ def content_for(checkout, agent_image):
 def bundle_files(checkout):
     checkout = Path(checkout)
     paths = [checkout / name for name in ('package.json', 'package-lock.json', 'mise.toml')]
-    paths += [checkout / 'apps' / app / 'package.json' for app in ('api', 'web', 'agent-host', 'mcp', 'release')]
+    paths += [checkout / 'apps' / app / 'package.json' for app in ('api', 'web', 'agent-host', 'mcp', 'release', 'hostops')]
     for rel in ('apps/api/dist', 'apps/web/dist', 'apps/agent-host/dist', 'apps/mcp/dist',
-                'apps/release/dist', 'apps/release/scripts', 'site'):
+                'apps/release/dist', 'apps/release/scripts', 'apps/hostops/dist', 'site'):
         root = checkout / rel
         require(root.is_dir(), 'missing bundle path: ' + rel)
         paths += [p for p in sorted(root.rglob('*')) if p.is_file() and not p.is_symlink()]
     service = checkout / 'apps/release/forge-release.service'
     require(service.is_file(), 'missing bundle path: apps/release/forge-release.service')
     paths.append(service)
+    for rel in ('apps/hostops/forge-hostops.service', 'apps/hostops/forge-hostops.sudoers',
+                'apps/hostops/helper/forge_hostops_helper.py'):
+        path = checkout / rel
+        require(path.is_file(), 'missing bundle path: ' + rel)
+        paths.append(path)
     return paths
 
 

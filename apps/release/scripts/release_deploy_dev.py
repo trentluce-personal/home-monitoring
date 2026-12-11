@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -31,6 +32,11 @@ TMP_ROOT = Path(os.getenv('RELEASE_TMP') or str(WORK_ROOT / 'tmp'))
 DEV_PORT = int(os.getenv('DEV_PORT') or '3101')
 DEV_HOST = os.getenv('DEV_HOST') or 'forge-dev.thelucelab.com'
 DROP_IN = '/etc/systemd/system/forge-dev.service.d/10-staging.conf'
+HOSTOPS_ROOT = Path(os.getenv('HOSTOPS_ROOT') or '/srv/forge-hostops')
+HOSTOPS_PORT = int(os.getenv('HOSTOPS_PORT') or '3007')
+HOSTOPS_ENV = '/etc/forge-hostops/forge-hostops.env'
+DEV_HOSTOPS_ENV = '/etc/forge-dev/hostops.env'
+HOSTOPS_DROP_IN = '/etc/systemd/system/forge-dev.service.d/12-hostops.conf'
 AGENT_IMAGE_REPO = 'forge-agent-runtime'
 DEV_AGENT_IMAGE = AGENT_IMAGE_REPO + ':dev'
 AGENT_HOST_DEV_SERVICE = 'forge-agent-host-dev.service'
@@ -47,6 +53,35 @@ def sudo_run(args):
     return subprocess.run(
         ['sudo', '-n', *args], check=True, capture_output=True, text=True,
     )
+
+
+def require_root_file(path, message):
+    result = subprocess.run(['sudo', '-n', 'test', '-f', path], capture_output=True, text=True)
+    require(result.returncode == 0, message)
+
+
+def wait_hostops_health(attempts=30):
+    last = None
+    for _ in range(attempts):
+        try:
+            connection = http.client.HTTPConnection('127.0.0.1', HOSTOPS_PORT, timeout=5)
+            try:
+                connection.request('GET', '/healthz')
+                response = connection.getresponse()
+                body = response.read()
+                if response.status == 200:
+                    payload = json.loads(body)
+                    if payload.get('ok') is True and payload.get('service') == 'forge-hostops':
+                        return payload
+                    last = 'unexpected health payload: ' + body.decode(errors='replace')
+                else:
+                    last = 'HTTP ' + str(response.status)
+            finally:
+                connection.close()
+        except Exception as error:  # noqa: BLE001 - retry transient startup failures
+            last = error
+        time.sleep(1)
+    raise ValueError('hostops health timeout on 127.0.0.1:' + str(HOSTOPS_PORT) + ': ' + str(last))
 
 
 def docker(*args):
@@ -161,6 +196,7 @@ def verify_bundle(root, content):
     require(manifest(read_tree(root / 'apps/web/dist', root / 'site/styles.css')) == content['ui'], 'ui mismatch in bundle')
     require(rb.tree_sums(root / 'site') == content['site'], 'site mismatch in bundle')
     for key, rel in (('api', 'apps/api/dist'), ('agentHost', 'apps/agent-host/dist'),
+                     ('hostops', 'apps/hostops/dist'),
                      ('mcp', 'apps/mcp/dist'), ('release', 'apps/release/dist')):
         require(rb.tree_sums(root / rel) == content[key], key + ' mismatch in bundle')
     require(digest((root / 'package-lock.json').read_bytes()) == content['lockfile'], 'lockfile mismatch in bundle')
@@ -236,7 +272,6 @@ def main(argv):
 
     release = DEV_ROOT / 'releases' / aid
     if release.exists():
-        import shutil
         shutil.rmtree(release)
     extract(bundle, release)
     subprocess.run(['mise', 'exec', '--', 'npm', 'ci', '--omit=dev'], cwd=release,
@@ -246,6 +281,46 @@ def main(argv):
     (evidence_dir / 'manifest.json').write_text(manifest_path.read_text())
     release, previous = switch_current(aid)
     print('installed ' + aid, flush=True)
+
+    require_root_file(
+        HOSTOPS_ENV,
+        HOSTOPS_ENV + ' is missing; it is provisioned separately and is required by '
+        'forge-hostops.service (do not create it during deploy)')
+    hostops_app = HOSTOPS_ROOT / 'app'
+    sudo_run(['mkdir', '-p', str(hostops_app)])
+    sudo_run(['chown', '-R', 'forge:forge', str(HOSTOPS_ROOT)])
+    if (hostops_app / 'dist').exists():
+        shutil.rmtree(hostops_app / 'dist')
+    shutil.copytree(release / 'apps/hostops/dist', hostops_app / 'dist')
+    shutil.copy2(release / 'apps/hostops/package.json', hostops_app / 'package.json')
+    shutil.copy2(release / 'mise.toml', hostops_app / 'mise.toml')
+    print('installed hostops app ' + aid, flush=True)
+    sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0755',
+              str(release / 'apps/hostops/helper/forge_hostops_helper.py'),
+              '/usr/local/sbin/forge-hostops-helper'])
+    sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0440',
+              str(release / 'apps/hostops/forge-hostops.sudoers'),
+              '/etc/sudoers.d/forge-hostops'])
+    sudo_run(['visudo', '-c', '-f', '/etc/sudoers.d/forge-hostops'])
+    sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0644',
+              str(release / 'apps/hostops/forge-hostops.service'),
+              '/etc/systemd/system/forge-hostops.service'])
+    sudo_run(['systemctl', 'daemon-reload'])
+    sudo_run(['systemctl', 'enable', '--now', 'forge-hostops.service'])
+    sudo_run(['systemctl', 'restart', 'forge-hostops.service'])
+    hostops_health = wait_hostops_health()
+
+    require_root_file(
+        DEV_HOSTOPS_ENV,
+        DEV_HOSTOPS_ENV + ' is missing; it is provisioned separately and is required by '
+        'forge-dev.service (do not create it during deploy)')
+    hostops_drop_in = TMP_ROOT / '12-hostops.conf'
+    hostops_drop_in.write_text('[Service]\nEnvironmentFile=/etc/forge-dev/hostops.env\n')
+    sudo_run(['mkdir', '-p', '/etc/systemd/system/forge-dev.service.d'])
+    existing = subprocess.run(['sudo', '-n', 'test', '-f', HOSTOPS_DROP_IN])
+    if existing.returncode != 0:
+        sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0644',
+                  str(hostops_drop_in), HOSTOPS_DROP_IN])
 
     sudo_run(['systemctl', 'daemon-reload'])
     sudo_run(['systemctl', 'restart', 'forge-dev.service'])
@@ -277,6 +352,7 @@ def main(argv):
         'verifiedAt': datetime.now(timezone.utc).isoformat(),
         'status': status,
         'indexHtmlSha256': index_hash,
+        'hostopsHealth': hostops_health,
         'agentImage': agent,
     }
     payload = json.dumps(evidence, indent=2, sort_keys=True)

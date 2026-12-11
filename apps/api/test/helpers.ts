@@ -24,6 +24,12 @@ import type {
   ReleaseRequestPatch,
   ReleaseRequestRecord,
 } from '../src/release-store.ts';
+import type {
+  HostAudit,
+  HostPersistence,
+  HostRequest,
+  HostRequestPatch,
+} from '../src/hostops-store.ts';
 import { HttpError } from '../src/validation.ts';
 
 export async function listen(server: Server): Promise<number> {
@@ -231,6 +237,49 @@ export class MemoryRelease implements ReleasePersistence {
   }
 }
 
+export class MemoryHostops implements HostPersistence {
+  requestsById = new Map<string, HostRequest>();
+  auditList: HostAudit[] = [];
+
+  async requests(limit: number) {
+    return [...this.requestsById.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map(record => ({ ...record }));
+  }
+
+  async request(id: string) {
+    const record = this.requestsById.get(id);
+    return record ? { ...record } : null;
+  }
+
+  async createRequest(record: HostRequest) {
+    this.requestsById.set(record.id, { ...record });
+    return { ...record };
+  }
+
+  async updateRequest(id: string, patch: HostRequestPatch, expect?: { status?: HostRequest['status']; consumedAt?: null }) {
+    const current = this.requestsById.get(id);
+    if (!current) return null;
+    if (expect?.status !== undefined && current.status !== expect.status) return null;
+    if (expect?.consumedAt === null && current.consumedAt !== null) return null;
+    const next: HostRequest = { ...current };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value;
+    }
+    this.requestsById.set(id, next);
+    return { ...next };
+  }
+
+  async createAudit(record: HostAudit) {
+    this.auditList.push({ ...record });
+  }
+
+  async audits(limit: number) {
+    return this.auditList.slice(-limit).reverse().map(record => ({ ...record }));
+  }
+}
+
 export class MemoryAuth implements AuthPersistence {
   userRecords = new Map<string, ForgeUserRecord>();
   sessionRecords = new Map<string, ForgeSessionRecord>();
@@ -381,6 +430,104 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     }
     if (url.pathname === '/rollback' && request.method === 'POST') {
       response.end(JSON.stringify({ ok: true, ...payload }));
+      return;
+    }
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: 'not found' }));
+  });
+  return { server, state };
+}
+
+export interface FakeHostopsUnit {
+  fingerprint: string;
+  status?: Record<string, unknown>;
+  logs?: unknown;
+}
+
+export interface FakeHostopsCall {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+export interface FakeHostopsState {
+  units: Map<string, FakeHostopsUnit>;
+  inventory: unknown;
+  logs: unknown;
+  restartResult: unknown;
+  results: Map<string, unknown>;
+  calls: FakeHostopsCall[];
+  failRestart: string | null;
+}
+
+export function fakeHostopsService(token: string): { server: Server; state: FakeHostopsState } {
+  const state: FakeHostopsState = {
+    units: new Map(),
+    inventory: { hosts: [] },
+    logs: { lines: [] },
+    restartResult: null,
+    results: new Map(),
+    calls: [],
+    failRestart: null,
+  };
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401);
+      response.end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let body: unknown = null;
+    if (raw) {
+      try { body = JSON.parse(raw); }
+      catch { body = raw; }
+    }
+    state.calls.push({ method: request.method ?? '', path: `${url.pathname}${url.search}`, body });
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/inventory' && request.method === 'GET') {
+      response.end(JSON.stringify(state.inventory));
+      return;
+    }
+    if (url.pathname === '/status' && request.method === 'GET') {
+      const host = url.searchParams.get('host') ?? '';
+      const unit = url.searchParams.get('unit') ?? '';
+      const record = state.units.get(`${host}/${unit}`);
+      if (!record) {
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'unit not found' }));
+        return;
+      }
+      response.end(JSON.stringify(record.status ?? { host, unit, fingerprint: record.fingerprint }));
+      return;
+    }
+    if (url.pathname === '/logs' && request.method === 'GET') {
+      const host = url.searchParams.get('host') ?? '';
+      const unit = url.searchParams.get('unit') ?? '';
+      const record = state.units.get(`${host}/${unit}`);
+      response.end(JSON.stringify(record?.logs ?? state.logs));
+      return;
+    }
+    if (url.pathname === '/restart' && request.method === 'POST') {
+      if (state.failRestart) {
+        response.writeHead(500);
+        response.end(JSON.stringify({ error: state.failRestart }));
+        return;
+      }
+      response.end(JSON.stringify(state.restartResult ?? { ok: true, ...(body && typeof body === 'object' ? body : {}) }));
+      return;
+    }
+    const resultMatch = /^\/results\/([^/]+)$/.exec(url.pathname);
+    if (resultMatch && request.method === 'GET') {
+      const result = state.results.get(decodeURIComponent(resultMatch[1]!));
+      if (result === undefined) {
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'result not found' }));
+        return;
+      }
+      response.end(JSON.stringify(result));
       return;
     }
     response.writeHead(404);

@@ -19,6 +19,8 @@ import { createAgentSessionService, type AgentSessionService } from './agent-ses
 import { SecretsService } from './secrets.ts';
 import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
+import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
+import { HostopsServiceClient } from './hostops-service.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
 import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
@@ -36,11 +38,12 @@ const mime: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
-type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'vault' | 'codespaces' | 'graph' | 'github';
+type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'hostops' | 'vault' | 'codespaces' | 'graph' | 'github';
 function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
   if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
+  if (/^\/api\/(agent\/)?hostops(\/|$)/.test(path)) return ['hostops'];
   if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
   if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
     return path === '/api/model-apply' ? ['models', 'graph'] : ['models'];
@@ -292,6 +295,9 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
     return /^\/api\/releases\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
+  if (pathname === '/api/hostops' || pathname.startsWith('/api/hostops/')) {
+    return /^\/api\/hostops\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
+  }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
   return 'write';
 }
@@ -337,7 +343,7 @@ export function createAgentProviderAuth(secrets: SecretReader | undefined): () =
   };
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const publicOrigins = configuredPublicOrigins(env);
@@ -425,6 +431,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       console.error('release reconcile failed:', error instanceof Error ? error.message : String(error));
     });
   }
+  const hostopsClient = new HostopsServiceClient({
+    baseUrl: env.HOSTOPS_SERVICE_URL,
+    token: env.HOSTOPS_SERVICE_TOKEN,
+  });
+  const hostops = backlog.hostops ? new HostopsService(backlog.hostops, hostopsClient, options.hostopsOptions) : undefined;
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();
@@ -566,6 +577,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
   }
   function tokenReleaseActor(record: { id: string; name: string }) {
+    return { type: 'token' as const, id: record.id, label: record.name };
+  }
+  function requireHostops() {
+    if (!hostops) throw new HttpError(503, 'Host operation requests require the Neo4j store.');
+    return hostops;
+  }
+  function userHostActor(user: ForgeUserRecord | null) {
+    return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
+  }
+  function tokenHostActor(record: { id: string; name: string }) {
     return { type: 'token' as const, id: record.id, label: record.name };
   }
   async function agentAudit(record: { id: string; name: string }, request: IncomingMessage, action: string, environmentId: string | null = null, keyCount = 0) {
@@ -1179,6 +1200,56 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'release.rollback', null, 1);
         return json(response, 200, { request: release });
       }
+      if (url.pathname === '/api/agent/hostops' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:host');
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireHostops().list(tokenHostActor(record), limit, meta);
+        await agentAudit(record, request, 'hostops.list', null, requests.length);
+        return json(response, 200, { requests });
+      }
+      if (url.pathname === '/api/agent/hostops/inventory' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:host');
+        const inventory = await requireHostops().inventory(tokenHostActor(record), meta);
+        await agentAudit(record, request, 'hostops.inventory', null, 0);
+        return json(response, 200, { inventory });
+      }
+      if (url.pathname === '/api/agent/hostops/status' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:host');
+        const status = await requireHostops().status(
+          tokenHostActor(record),
+          url.searchParams.get('host') ?? '',
+          url.searchParams.get('unit') ?? '',
+          meta,
+        );
+        await agentAudit(record, request, 'hostops.status', null, 1);
+        return json(response, 200, { status });
+      }
+      if (url.pathname === '/api/agent/hostops/logs' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:host');
+        const logs = await requireHostops().logs(
+          tokenHostActor(record),
+          url.searchParams.get('host') ?? '',
+          url.searchParams.get('unit') ?? '',
+          url.searchParams.get('lines') ?? undefined,
+          url.searchParams.get('since') ?? undefined,
+          meta,
+        );
+        await agentAudit(record, request, 'hostops.logs', null, 1);
+        return json(response, 200, { logs });
+      }
+      if (url.pathname === '/api/agent/hostops/restart' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'host:operate');
+        const hostRequest = await requireHostops().requestRestart(tokenHostActor(record), await body(request), meta);
+        await agentAudit(record, request, 'hostops.restart.request', null, 1);
+        return json(response, 200, { request: hostRequest });
+      }
+      const agentHostopMatch = /^\/api\/agent\/hostops\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentHostopMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:host');
+        const hostRequest = await requireHostops().get(tokenHostActor(record), agentHostopMatch[1]!, meta);
+        await agentAudit(record, request, 'hostops.get', null, 1);
+        return json(response, 200, { request: hostRequest });
+      }
       if (url.pathname === '/api/releases' && method === 'GET') {
         const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1203,6 +1274,58 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         const release = await requireReleases().reject(userReleaseActor(user), requestId, await optionalBody(request), meta);
         return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/hostops' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireHostops().list(userHostActor(user), limit, meta);
+        return json(response, 200, { requests });
+      }
+      if (url.pathname === '/api/hostops/inventory' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const inventory = await requireHostops().inventory(userHostActor(user), meta);
+        return json(response, 200, { inventory });
+      }
+      if (url.pathname === '/api/hostops/status' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const status = await requireHostops().status(
+          userHostActor(user),
+          url.searchParams.get('host') ?? '',
+          url.searchParams.get('unit') ?? '',
+          meta,
+        );
+        return json(response, 200, { status });
+      }
+      if (url.pathname === '/api/hostops/logs' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const logs = await requireHostops().logs(
+          userHostActor(user),
+          url.searchParams.get('host') ?? '',
+          url.searchParams.get('unit') ?? '',
+          url.searchParams.get('lines') ?? undefined,
+          url.searchParams.get('since') ?? undefined,
+          meta,
+        );
+        return json(response, 200, { logs });
+      }
+      const hostopMatch = /^\/api\/hostops\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (hostopMatch && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const hostRequest = await requireHostops().get(userHostActor(user), hostopMatch[1]!, meta);
+        return json(response, 200, { request: hostRequest });
+      }
+      const hostopDecisionMatch = /^\/api\/hostops\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (hostopDecisionMatch && method === 'POST') {
+        if (!authEnabled || !auth) throw new HttpError(403, 'Host operation approval requires an authenticated owner.');
+        const user = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        requireAuth().requireCapability(user, 'owner');
+        const requestId = hostopDecisionMatch[1]!;
+        if (hostopDecisionMatch[2] === 'approve') {
+          const hostRequest = await requireHostops().approve(userHostActor(user), requestId, meta);
+          return json(response, 200, { request: hostRequest });
+        }
+        const hostRequest = await requireHostops().reject(userHostActor(user), requestId, await optionalBody(request), meta);
+        return json(response, 200, { request: hostRequest });
       }
       if (url.pathname === '/api/vault/status' && method === 'GET') {
         if (!vault) return json(response, 200, { available: false, configured: false, unlocked: false, idleTimeoutMs: 0 });
