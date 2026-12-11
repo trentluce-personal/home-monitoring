@@ -13,7 +13,7 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { createCodespaceService } from './codespaces.ts';
-import { AgentHostClient } from './agent-host.ts';
+import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { SecretsService } from './secrets.ts';
@@ -307,6 +307,30 @@ function errorRedirect(response: ServerResponse, request: IncomingMessage, retur
   redirect(response, target.toString());
 }
 
+interface SecretReader {
+  environments(): Promise<Array<{ id: string; name: string }>>;
+  secrets(environmentId: string): Promise<Array<{ id: string; key: string }>>;
+  revealSecret(secretId: string): Promise<{ value: string }>;
+}
+
+export function createAgentProviderAuth(secrets: SecretReader | undefined): () => Promise<ProviderAuth | null> {
+  return async () => {
+    if (!secrets) return null;
+    try {
+      const forge = (await secrets.environments()).find(environment => environment.name.toLowerCase() === 'forge');
+      if (!forge) return null;
+      const secret = (await secrets.secrets(forge.id)).find(item => item.key === 'DEEP_INFRA_API_KEY');
+      if (!secret) return null;
+      const value = (await secrets.revealSecret(secret.id)).value;
+      if (!value) return null;
+      return { providerId: 'deepinfra', apiKey: value };
+    } catch {
+      console.warn('agent provider auth lookup failed; creating the workspace without provider auth.');
+      return null;
+    }
+  };
+}
+
 export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
@@ -415,7 +439,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
     ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, agentDefaultRepo, agentSecretFiles, async () => {
         try { return await github.token(); } catch { return ''; }
-      })
+      }, createAgentProviderAuth(secrets))
     : undefined;
   const agentSessions = createAgentSessionService(backlog.agentSessions);
   function requireAgentWorkspaces(): AgentWorkspaceService {

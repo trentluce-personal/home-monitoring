@@ -179,6 +179,36 @@ test('passes the connected GitHub token to the agent host', async () => {
   assert.equal(captured?.gitToken, 'gho_test_token');
 });
 
+test('passes provider auth to a new workspace', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return live; } }),
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ providerId: 'deepinfra', apiKey: 'secret-key' }),
+  );
+  await service.create({ name: 'demo' });
+  assert.deepEqual(captured?.providerAuth, { providerId: 'deepinfra', apiKey: 'secret-key' });
+});
+
+test('omits provider auth when none is available', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return live; } }),
+    undefined,
+    undefined,
+    undefined,
+    async () => null,
+  );
+  await service.create({ name: 'demo' });
+  assert.equal(captured?.providerAuth, undefined);
+});
+
 test('does not require a GitHub token for an empty workspace', async () => {
   const store = new FakeAgentStore();
   let captured: AgentHostCreateInput | undefined;

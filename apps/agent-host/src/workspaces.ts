@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentHostConfig } from './config.ts';
@@ -21,11 +21,17 @@ export interface WorkspaceView {
   previewPort: number;
 }
 
+export interface ProviderAuth {
+  providerId: string;
+  apiKey: string;
+}
+
 export interface CreateWorkspaceInput {
   name?: string;
   repo?: { fullName?: string; branch?: string };
   secrets?: Record<string, string>;
   gitToken?: string;
+  providerAuth?: ProviderAuth;
 }
 
 export interface ResolvedWorkspace {
@@ -76,6 +82,42 @@ function validateRepo(value: unknown): RepoSpec {
 
 function repoName(fullName: string | null): string {
   return fullName?.split('/')[1] ?? '';
+}
+
+export async function mergeProviderAuth(opencodeDir: string, auth: ProviderAuth): Promise<void> {
+  const authPath = join(opencodeDir, 'auth.json');
+  let providers: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(await readFile(authPath, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      providers = parsed as Record<string, unknown>;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  providers[auth.providerId] = { type: 'api', key: auth.apiKey };
+  const tempPath = join(opencodeDir, `.auth.json.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    await writeFile(tempPath, `${JSON.stringify(providers, null, 2)}\n`, { mode: 0o600 });
+    await rename(tempPath, authPath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function validateProviderAuth(value: unknown): ProviderAuth {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'Invalid provider auth.');
+  }
+  const input = value as { providerId?: unknown; apiKey?: unknown };
+  if (typeof input.providerId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(input.providerId)) {
+    throw new HttpError(400, 'Invalid provider id.');
+  }
+  if (typeof input.apiKey !== 'string' || input.apiKey.length === 0 || input.apiKey.length > 16_384) {
+    throw new HttpError(400, 'Invalid provider key.');
+  }
+  return { providerId: input.providerId, apiKey: input.apiKey };
 }
 
 export class DockerWorkspaceService implements WorkspaceService {
@@ -147,6 +189,14 @@ export class DockerWorkspaceService implements WorkspaceService {
     }
   }
 
+  private opencodeConfigContent(): string {
+    return JSON.stringify({
+      model: this.config.model,
+      default_agent: this.config.defaultAgent,
+      experimental: { mcp_timeout: 15000 },
+    });
+  }
+
   private async view(
     id: string,
     state: string,
@@ -201,6 +251,7 @@ export class DockerWorkspaceService implements WorkspaceService {
         throw new HttpError(400, 'Invalid GitHub token.');
       }
     }
+    const providerAuth = input.providerAuth === undefined ? null : validateProviderAuth(input.providerAuth);
     if (input.secrets !== undefined) {
       if (!input.secrets || typeof input.secrets !== 'object' || Array.isArray(input.secrets)) {
         throw new HttpError(400, 'Secrets must be an object.');
@@ -224,6 +275,7 @@ export class DockerWorkspaceService implements WorkspaceService {
     await mkdir(workspaceDir, { recursive: true });
     await mkdir(opencodeDir, { recursive: true });
     await writeFile(join(root, 'opencode-password'), password, { mode: 0o600 });
+    if (providerAuth) await mergeProviderAuth(opencodeDir, providerAuth);
 
     const labels = [
       '--label', `forge.agent=${id}`,
@@ -244,7 +296,7 @@ export class DockerWorkspaceService implements WorkspaceService {
         '--security-opt', 'no-new-privileges',
         '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
         '-e', 'PREVIEW_PORT=5173',
-        '-e', 'OPENCODE_CONFIG_CONTENT={"experimental":{"mcp_timeout":15000}}',
+        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent()}`,
         '-p', '127.0.0.1::4096',
         '-p', '127.0.0.1::5173',
         '-v', `${workspaceDir}:/workspace`,

@@ -1,5 +1,5 @@
 import type { AgentWorkspace, AgentWorkspacePatch, AgentWorkspaceStore } from './backlog-store.ts';
-import type { AgentHostClient, AgentHostWorkspace } from './agent-host.ts';
+import type { AgentHostClient, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
 import { HttpError } from './validation.ts';
 
 export type AgentWorkspaceStatus = 'running' | 'stopped' | 'missing' | 'unknown';
@@ -94,6 +94,7 @@ export function createAgentWorkspaceService(
   defaultRepo: string | null | undefined = 'trentluce-personal/application-workbench',
   secretProvider?: () => Promise<Record<string, string>>,
   tokenProvider?: () => Promise<string>,
+  providerAuthProvider?: () => Promise<ProviderAuth | null>,
 ): AgentWorkspaceService {
   function requireStore(): AgentWorkspaceStore {
     if (!store) throw new HttpError(503, 'Agent workspaces require the Neo4j store.');
@@ -149,11 +150,13 @@ export function createAgentWorkspaceService(
         gitToken = (await tokenProvider().catch(() => '')).trim();
         if (!gitToken) throw new HttpError(409, 'GitHub is not connected. Connect GitHub to create an agent with a repository.');
       }
+      const providerAuth = providerAuthProvider ? await providerAuthProvider() : null;
       const live = await client.create({
         name,
         ...(repo ? { repo: { fullName: repo.fullName, branch: repo.branch } } : {}),
         ...(Object.keys(secrets).length ? { secrets } : {}),
         ...(gitToken ? { gitToken } : {}),
+        ...(providerAuth ? { providerAuth } : {}),
       });
       try {
         const record = await requireStore().create({

@@ -12,11 +12,17 @@ export interface AgentHostWorkspace {
   previewPort: number;
 }
 
+export interface ProviderAuth {
+  providerId: string;
+  apiKey: string;
+}
+
 export interface AgentHostCreateInput {
   name?: string;
   repo?: { fullName: string; branch?: string };
   secrets?: Record<string, string>;
   gitToken?: string;
+  providerAuth?: ProviderAuth;
 }
 
 export interface AgentHostHealth {

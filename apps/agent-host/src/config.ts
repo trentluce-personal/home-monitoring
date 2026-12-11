@@ -8,12 +8,23 @@ export interface AgentHostConfig {
   cpuLimit: string;
   pidsLimit: number;
   githubToken: string;
+  model: string;
+  defaultAgent: string;
 }
 
 function positiveInt(value: string | undefined, fallback: number, field: string): number {
   if (value === undefined || value.trim() === '') return fallback;
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`${field} must be a positive integer.`);
+  return parsed;
+}
+
+function text(value: string | undefined, fallback: string, field: string): string {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = value.trim();
+  if (parsed.length > 200 || /\p{Cc}/u.test(parsed)) {
+    throw new Error(`${field} must be 1-200 characters without control characters.`);
+  }
   return parsed;
 }
 
@@ -30,5 +41,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
     cpuLimit: env.AGENT_CPU_LIMIT?.trim() || '1',
     pidsLimit: positiveInt(env.AGENT_PIDS_LIMIT, 512, 'AGENT_PIDS_LIMIT'),
     githubToken: env.GITHUB_TOKEN?.trim() || '',
+    model: text(env.AGENT_MODEL, 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017', 'AGENT_MODEL'),
+    defaultAgent: text(env.AGENT_DEFAULT_AGENT, 'dispatcher', 'AGENT_DEFAULT_AGENT'),
   };
 }

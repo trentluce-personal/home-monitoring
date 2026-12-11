@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentHostConfig } from '../src/config.ts';
 import type { ContainerInfo, ContainerSummary, Docker } from '../src/docker.ts';
-import { DockerWorkspaceService } from '../src/workspaces.ts';
+import { DockerWorkspaceService, mergeProviderAuth } from '../src/workspaces.ts';
 import { close, listen } from './helpers.ts';
 
 class FakeDocker {
   runs: string[][] = [];
+  beforeRun?: (args: string[]) => void | Promise<void>;
   private readonly ports: Map<number, number>;
   private readonly inspectValue: ContainerInfo | null;
   private readonly psValue: ContainerSummary[];
@@ -27,6 +28,7 @@ class FakeDocker {
 
   async run(args: string[]): Promise<string> {
     this.runs.push(args);
+    if (this.beforeRun) await this.beforeRun(args);
     return '';
   }
 
@@ -62,6 +64,8 @@ function config(root: string): AgentHostConfig {
     cpuLimit: '1',
     pidsLimit: 128,
     githubToken: '',
+    model: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
+    defaultAgent: 'dispatcher',
   };
 }
 
@@ -105,7 +109,125 @@ test('rejects invalid workspace input', async () => {
   try {
     await assert.rejects(() => service.create({ name: '' }), /Workspace name/);
     await assert.rejects(() => service.create({ repo: { fullName: 'bad' } }), /Invalid repository/);
+    await assert.rejects(
+      () => service.create({ name: 'demo', providerAuth: { providerId: 'bad id', apiKey: 'key' } }),
+      /provider id/,
+    );
+    await assert.rejects(
+      () => service.create({ name: 'demo', providerAuth: { providerId: 'deepinfra', apiKey: '' } }),
+      /provider key/,
+    );
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('merges provider auth into an existing auth.json with mode 0600', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const opencodeDir = join(root, 'opencode');
+  const authPath = join(opencodeDir, 'auth.json');
+  await mkdir(opencodeDir, { recursive: true });
+  await writeFile(authPath, JSON.stringify({ other: { type: 'api', key: 'keep' } }), { mode: 0o600 });
+  try {
+    await mergeProviderAuth(opencodeDir, { providerId: 'deepinfra', apiKey: 'secret-key' });
+    assert.deepEqual(JSON.parse(await readFile(authPath, 'utf8')), {
+      other: { type: 'api', key: 'keep' },
+      deepinfra: { type: 'api', key: 'secret-key' },
+    });
+    assert.equal((await stat(authPath)).mode & 0o777, 0o600);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writes provider auth for a new workspace', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  const mountSuffix = ':/home/agent/.local/share/opencode';
+  let authAtRun: { content: unknown; mode: number } | null = null;
+  docker.beforeRun = async args => {
+    if (args[0] !== 'run') return;
+    const volume = args.find(arg => arg.endsWith(mountSuffix));
+    assert.ok(volume, 'opencode volume was not mounted');
+    const authPath = join(volume.slice(0, -mountSuffix.length), 'auth.json');
+    authAtRun = {
+      content: JSON.parse(await readFile(authPath, 'utf8')),
+      mode: (await stat(authPath)).mode & 0o777,
+    };
+  };
+  try {
+    const view = await service.create({
+      name: 'demo',
+      providerAuth: { providerId: 'deepinfra', apiKey: 'secret-key' },
+    });
+    assert.deepEqual(authAtRun, {
+      content: { deepinfra: { type: 'api', key: 'secret-key' } },
+      mode: 0o600,
+    });
+    const opencodeDir = join(root, view.id, 'opencode');
+    const authPath = join(opencodeDir, 'auth.json');
+    assert.deepEqual(JSON.parse(await readFile(authPath, 'utf8')), {
+      deepinfra: { type: 'api', key: 'secret-key' },
+    });
+    assert.equal((await stat(authPath)).mode & 0o777, 0o600);
+    const entries = await readdir(opencodeDir);
+    assert.ok(!entries.some(name => /^\.auth\.json\..*\.tmp$/.test(name)), 'temporary auth file was left behind');
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(!run?.some(arg => arg.includes('secret-key')), 'provider key must not be passed to docker run');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('does not create auth.json without provider auth', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    const view = await service.create({ name: 'demo' });
+    await assert.rejects(() => stat(join(root, view.id, 'opencode', 'auth.json')), /ENOENT/);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('injects the configured model and default agent into OPENCODE_CONFIG_CONTENT', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), model: 'deepinfra/custom-model', defaultAgent: 'builder' },
+  );
+  try {
+    await service.create({ name: 'demo' });
+    const run = docker.runs.find(args => args[0] === 'run');
+    const entry = run?.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), {
+      model: 'deepinfra/custom-model',
+      default_agent: 'builder',
+      experimental: { mcp_timeout: 15000 },
+    });
+  } finally {
+    close(health);
     await rm(root, { recursive: true, force: true });
   }
 });
