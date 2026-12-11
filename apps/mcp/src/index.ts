@@ -7,6 +7,16 @@ const apiBase = (process.env.FORGE_API_URL ?? 'http://127.0.0.1:3001').replace(/
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? '3002');
 
+function parseBasePath(value: string | undefined): string {
+  if (!value) return '';
+  if (!value.startsWith('/') || value.endsWith('/') || value.includes('?') || value.includes('#')) {
+    throw new Error(`Invalid MCP_BASE_PATH: ${JSON.stringify(value)}. Use an empty value or a path like "/mcp-dev".`);
+  }
+  return value;
+}
+
+const basePath = parseBasePath(process.env.MCP_BASE_PATH);
+
 type Environment = { id: string; name: string };
 type Secret = { id: string; key: string };
 
@@ -390,6 +400,14 @@ function reply(response: ServerResponse, status: number, body: unknown): void {
 
 const httpServer = createHttpServer(async (request, response) => {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+  if (basePath) {
+    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) {
+      reply(response, 404, { error: 'Not found.' });
+      return;
+    }
+    url.pathname = url.pathname.slice(basePath.length) || '/';
+    request.url = `${url.pathname}${url.search}`;
+  }
   if (url.pathname === '/health' || url.pathname === '/healthz' || url.pathname === '/status') {
     reply(response, 200, { ok: true, service: 'forge-mcp' });
     return;
@@ -441,7 +459,7 @@ const httpServer = createHttpServer(async (request, response) => {
 });
 
 httpServer.listen(port, host, () => {
-  console.log(`Forge MCP listening at http://${host}:${port}/mcp`);
+  console.log(`Forge MCP listening at http://${host}:${port}${basePath}/mcp`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
