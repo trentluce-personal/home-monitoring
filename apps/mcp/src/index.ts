@@ -372,6 +372,86 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('host_inventory', {
+    description: 'List managed hosts and their units.',
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/hostops/inventory'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_status', {
+    description: 'Read the status of one unit on a managed host.',
+    inputSchema: {
+      host: z.string().describe('Managed host name'),
+      unit: z.string().describe('Unit name'),
+    },
+  }, async ({ host, unit }) => {
+    try {
+      const query = new URLSearchParams({ host, unit });
+      return text(JSON.stringify(await readJson(token, `/api/agent/hostops/status?${query}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_logs', {
+    description: 'Read recent logs for one unit on a managed host.',
+    inputSchema: {
+      host: z.string().describe('Managed host name'),
+      unit: z.string().describe('Unit name'),
+      lines: z.number().optional().describe('Number of log lines'),
+      since: z.enum(['15m', '1h', '6h', '24h', '7d']).optional().describe('Log window'),
+    },
+  }, async ({ host, unit, lines, since }) => {
+    try {
+      const query = new URLSearchParams({ host, unit });
+      if (lines !== undefined) query.set('lines', String(lines));
+      if (since !== undefined) query.set('since', since);
+      return text(JSON.stringify(await readJson(token, `/api/agent/hostops/logs?${query}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_requests', {
+    description: 'List host operation requests.',
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/hostops'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_request', {
+    description: 'Read one host operation request.',
+    inputSchema: { id: z.string().describe('Host operation request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await readJson(token, `/api/agent/hostops/${encodeURIComponent(id)}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_restart_request', {
+    description: 'Request a restart of one unit on a managed host.',
+    inputSchema: {
+      host: z.string().describe('Managed host name'),
+      unit: z.string().describe('Unit name'),
+      reason: z.string().optional().describe('Reason for restart'),
+    },
+  }, async ({ host, unit, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/hostops/restart', { host, unit, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   return server;
 }
 
