@@ -34,6 +34,13 @@ HOSTS: dict[str, dict[str, frozenset[str]]] = {
 
 UNIT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9@_.-]{0,127}\.service$')
 SINCE_VALUES = frozenset({'15m', '1h', '6h', '24h', '7d'})
+SINCE_ARGUMENTS = {
+    '15m': '-15m',
+    '1h': '-1h',
+    '6h': '-6h',
+    '24h': '-24h',
+    '7d': '-7d',
+}
 MAX_LINES = 500
 MAX_BYTES = 256 * 1024
 STATUS_PROPERTIES = (
@@ -217,7 +224,7 @@ def journal_logs(unit: str, lines: int, since: str) -> tuple[str, int, bool]:
         '-n',
         str(lines),
         '--since',
-        since,
+        SINCE_ARGUMENTS[since],
         '--no-pager',
         '-o',
         'short-iso',

@@ -159,6 +159,28 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(size, len(text.encode('utf-8')))
         args = run.call_args.args[0]
         self.assertEqual(args[:6], ['journalctl', '-u', 'forge-dev.service', '-n', '100', '--since'])
+        self.assertEqual(args[6], '-1h')
+
+    def test_logs_maps_since_enum_to_journalctl_argument(self):
+        expected = {
+            '15m': '-15m',
+            '1h': '-1h',
+            '6h': '-6h',
+            '24h': '-24h',
+            '7d': '-7d',
+        }
+        for since, argument in expected.items():
+            with mock.patch.object(helper, 'run_command') as run:
+                run.return_value = mock.Mock(returncode=0, stdout='', stderr='')
+                helper.journal_logs('forge-dev.service', 10, since)
+            self.assertEqual(run.call_args.args[0][6], argument)
+
+    def test_logs_rejects_invalid_since(self):
+        with mock.patch.object(helper, 'run_command') as run:
+            with self.assertRaises(helper.HelperError) as context:
+                helper.dispatch(['logs', 'app-host', 'forge-dev.service', '10', '2h'])
+        self.assertEqual(context.exception.code, 'invalid-since')
+        run.assert_not_called()
 
     def test_restart_revalidates_and_returns_status(self):
         output = 'Id=forge-mcp-dev.service\nActiveState=active\nSubState=running\n'
