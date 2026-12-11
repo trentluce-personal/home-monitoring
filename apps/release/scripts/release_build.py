@@ -101,6 +101,7 @@ def content_for(checkout, agent_image):
         'api': tree_sums(checkout / 'apps/api/dist'),
         'agentHost': tree_sums(checkout / 'apps/agent-host/dist'),
         'browser': tree_sums(checkout / 'apps/browser/dist'),
+        'browserService': digest((checkout / 'apps/browser/forge-browser.service').read_bytes()),
         'hostops': tree_sums(checkout / 'apps/hostops/dist'),
         'hostopsHelper': tree_sums(checkout / 'apps/hostops/helper'),
         'hostopsService': digest((checkout / 'apps/hostops/forge-hostops.service').read_bytes()),
