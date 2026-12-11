@@ -11,7 +11,7 @@ Environment=HOME=/home/forge
 Environment=PATH=/home/forge/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EnvironmentFile=/etc/forge-browser/forge-browser.env
 WorkingDirectory=/srv/forge-dev/current
-ExecStart=mise exec -- node apps/browser/dist/index.js
+ExecStart=/home/forge/.local/bin/mise exec -- node apps/browser/dist/index.js
 # Chrome's sandbox stays enabled. Add --no-sandbox only if the host kernel
 # blocks it, and record that exception with the deployment.
 UMask=0077
