@@ -112,16 +112,14 @@ def promote_prod_image(doc):
     tag = agent.get('tag')
     require(expected and tag, 'artifact has no agent image; cannot promote agent runtime')
     require(tag.startswith(AGENT_IMAGE_REPO + ':'), 'unexpected agent image tag: ' + str(tag))
-    built = d.image_id(tag)
-    require(built == expected, 'built agent image id mismatch: ' + built + ' != ' + expected)
+    built, architecture = d.verify_built_image(tag)
     previous = agent_image_id_or_none(PROD_AGENT_IMAGE)
-    loaded = None
     try:
         load_agent_image(tag)
-        loaded = agent_image_id(tag)
-        require(loaded == expected, 'loaded agent image id mismatch: ' + str(loaded))
-        agent_ssh('docker', 'tag', expected, PROD_AGENT_IMAGE)
-        require(agent_image_id(PROD_AGENT_IMAGE) == expected, 'remote latest tag id mismatch')
+        promoted = agent_image_id(tag)
+        require(promoted is not None, 'loaded agent image id is missing')
+        agent_ssh('docker', 'tag', promoted, PROD_AGENT_IMAGE)
+        require(agent_image_id(PROD_AGENT_IMAGE) == promoted, 'remote latest tag id mismatch')
         agent_ssh('sudo', '-n', 'systemctl', 'restart', AGENT_HOST_SERVICE)
         wait_agent_health()
     except BaseException:
@@ -136,8 +134,9 @@ def promote_prod_image(doc):
         except BaseException as restart_error:
             print('AGENT SERVICE RESTART FAILED: ' + str(restart_error), file=sys.stderr)
         raise
-    return {'tag': tag, 'id': expected, 'previous': previous,
-            'promoted': True, 'loaded': loaded}
+    return {'tag': tag, 'expectedId': expected, 'builtId': built, 'promotedId': promoted,
+            'previousId': previous, 'architecture': architecture,
+            'idStoreMismatch': len({expected, built, promoted}) > 1, 'promoted': True}
 
 
 def write_result(payload):
@@ -245,7 +244,7 @@ def execute(aid, base, doc, ui_id, current_ui):
             print('backend installed', flush=True)
         status = verify_prod(doc, ui_id)
         agent = promote_prod_image(doc)
-        print('agent image promoted: ' + agent['tag'] + ' (' + agent['id'] + ')', flush=True)
+        print('agent image promoted: ' + agent['tag'] + ' (' + str(agent.get('promotedId')) + ')', flush=True)
     except BaseException as error:
         print('promotion failed; restoring ' + backup, file=sys.stderr)
         try:

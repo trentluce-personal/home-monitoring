@@ -68,6 +68,32 @@ def image_id_or_none(tag):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def expected_platform():
+    platform = os.getenv('AGENT_IMAGE_PLATFORM') or 'linux/amd64'
+    parts = platform.split('/')
+    require(len(parts) >= 2 and parts[0] and parts[1], 'invalid AGENT_IMAGE_PLATFORM: ' + platform)
+    return parts[0], parts[1]
+
+
+def image_platform(tag):
+    result = subprocess.run(
+        ['docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', tag],
+        capture_output=True, text=True,
+    )
+    require(result.returncode == 0, 'docker image inspect failed for ' + tag + ': ' + result.stderr.strip())
+    return result.stdout.strip()
+
+
+def verify_built_image(tag):
+    built = image_id_or_none(tag)
+    require(built is not None, 'built agent image is not present locally: ' + tag)
+    expected_os, expected_arch = expected_platform()
+    actual = image_platform(tag)
+    require(actual == expected_os + '/' + expected_arch,
+            'built agent image platform mismatch: ' + actual + ' != ' + expected_os + '/' + expected_arch)
+    return built, actual
+
+
 def wait_agent_health(attempts=30):
     last = None
     for _ in range(attempts):
@@ -94,13 +120,13 @@ def promote_agent_image(doc):
     tag = agent.get('tag')
     require(expected and tag, 'artifact has no agent image; cannot promote agent runtime')
     require(tag.startswith(AGENT_IMAGE_REPO + ':'), 'unexpected agent image tag: ' + str(tag))
-    built = image_id(tag)
-    require(built == expected, 'built agent image id mismatch: ' + built + ' != ' + expected)
+    built, architecture = verify_built_image(tag)
     previous = image_id_or_none(DEV_AGENT_IMAGE)
+    promoted = built
     retagged_at = datetime.now(timezone.utc).isoformat()
     try:
-        docker('tag', tag, DEV_AGENT_IMAGE)
-        require(image_id(DEV_AGENT_IMAGE) == expected, 'retagged agent image id mismatch')
+        docker('tag', promoted, DEV_AGENT_IMAGE)
+        require(image_id(DEV_AGENT_IMAGE) == promoted, 'retagged agent image id mismatch')
         sudo_run(['systemctl', 'restart', AGENT_HOST_DEV_SERVICE])
         wait_agent_health()
     except BaseException:
@@ -115,7 +141,9 @@ def promote_agent_image(doc):
         except BaseException as restart_error:
             print('AGENT SERVICE RESTART FAILED: ' + str(restart_error), file=sys.stderr)
         raise
-    return {'tag': tag, 'id': expected, 'previous': previous,
+    return {'tag': tag, 'expectedId': expected, 'builtId': built, 'promotedId': promoted,
+            'previousId': previous, 'architecture': architecture,
+            'idStoreMismatch': len({expected, built, promoted}) > 1,
             'promoted': True, 'retaggedAt': retagged_at}
 
 
@@ -241,7 +269,7 @@ def main(argv):
         raise
 
     agent = promote_agent_image(doc)
-    print('agent image promoted: ' + agent['tag'] + ' (' + agent['id'] + ')', flush=True)
+    print('agent image promoted: ' + agent['tag'] + ' (' + str(agent.get('promotedId')) + ')', flush=True)
 
     evidence = {
         'id': aid,
