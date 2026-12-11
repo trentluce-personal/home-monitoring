@@ -25,9 +25,15 @@ export interface ReleaseServiceOptions {
   now?: () => number;
   newId?: () => string;
   approvalTtlMs?: number;
+  reconcileIntervalMs?: number;
+  reconcileTimeoutMs?: number;
+  staleRunningMs?: number;
 }
 
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
+const defaultReconcileIntervalMs = 2_000;
+const defaultReconcileTimeoutMs = 60_000;
+const defaultStaleRunningMs = 60 * 60 * 1000;
 const maxReason = 1000;
 const maxError = 1000;
 const maxJson = 16000;
@@ -161,6 +167,9 @@ export class ReleaseService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly approvalTtlMs: number;
+  private readonly reconcileIntervalMs: number;
+  private readonly reconcileTimeoutMs: number;
+  private readonly staleRunningMs: number;
 
   constructor(persistence: ReleasePersistence, client: ReleaseServiceClient, options: ReleaseServiceOptions = {}) {
     this.persistence = persistence;
@@ -168,6 +177,9 @@ export class ReleaseService {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
     this.approvalTtlMs = options.approvalTtlMs ?? defaultApprovalTtlMs;
+    this.reconcileIntervalMs = options.reconcileIntervalMs ?? defaultReconcileIntervalMs;
+    this.reconcileTimeoutMs = options.reconcileTimeoutMs ?? defaultReconcileTimeoutMs;
+    this.staleRunningMs = options.staleRunningMs ?? defaultStaleRunningMs;
   }
 
   private timestamp(): string {
@@ -220,28 +232,56 @@ export class ReleaseService {
   async reconcile(): Promise<void> {
     const requests = await this.persistence.requests(200);
     const actor: ReleaseActor = { type: 'token', id: 'release-reconciler', label: 'release reconciler' };
-    for (const request of requests) {
-      if (request.status !== 'running') continue;
+    await Promise.all(requests
+      .filter(request => request.status === 'running')
+      .map(request => this.reconcileRunning(actor, request)));
+  }
+
+  private isStaleRunning(request: ReleaseRequestRecord): boolean {
+    const created = Date.parse(request.createdAt);
+    return Number.isFinite(created) && this.now() - created > this.staleRunningMs;
+  }
+
+  private async reconcileRunning(actor: ReleaseActor, request: ReleaseRequestRecord): Promise<void> {
+    const deadline = this.now() + this.reconcileTimeoutMs;
+    for (;;) {
       let outcome: unknown;
       try {
         outcome = await this.client.result(request.id);
       } catch {
-        continue;
+        outcome = null;
       }
       const stored = recordValue(outcome);
-      if (!stored) continue;
-      const status: ReleaseStatus = stored.status === 'failed' ? 'failed' : 'succeeded';
-      const result = stored.result ?? null;
-      const error = typeof stored.error === 'string' && stored.error ? stored.error : null;
-      const now = this.timestamp();
-      const updated = await this.persistence.updateRequest(request.id, {
-        status,
-        resultJson: safeJson(result),
-        error,
-        updatedAt: now,
-      }, { status: 'running' });
-      if (!updated) continue;
-      await this.audit(actor, 'release.reconcile', updated, status, {}, { id: request.id }, result);
+      if (stored) {
+        const status: ReleaseStatus = stored.status === 'failed' ? 'failed' : 'succeeded';
+        const result = stored.result ?? null;
+        const error = typeof stored.error === 'string' && stored.error ? stored.error : null;
+        const updated = await this.persistence.updateRequest(request.id, {
+          status,
+          resultJson: safeJson(result),
+          error,
+          updatedAt: this.timestamp(),
+        }, { status: 'running' });
+        if (updated) {
+          await this.audit(actor, 'release.reconcile', updated, status, {}, { id: request.id }, result);
+        }
+        return;
+      }
+      if (this.isStaleRunning(request)) {
+        const error = 'No release result was recorded.';
+        const updated = await this.persistence.updateRequest(request.id, {
+          status: 'failed',
+          resultJson: safeJson({ error }),
+          error,
+          updatedAt: this.timestamp(),
+        }, { status: 'running' });
+        if (updated) {
+          await this.audit(actor, 'release.reconcile', updated, 'failed', {}, { id: request.id }, { error });
+        }
+        return;
+      }
+      if (this.now() + this.reconcileIntervalMs > deadline) return;
+      await new Promise(resolve => setTimeout(resolve, this.reconcileIntervalMs));
     }
   }
 

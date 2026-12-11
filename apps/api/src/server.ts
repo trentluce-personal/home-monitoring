@@ -17,7 +17,7 @@ import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { SecretsService } from './secrets.ts';
-import { ReleaseService } from './release.ts';
+import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
@@ -337,7 +337,7 @@ export function createAgentProviderAuth(secrets: SecretReader | undefined): () =
   };
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const publicOrigins = configuredPublicOrigins(env);
@@ -419,7 +419,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     baseUrl: env.RELEASE_SERVICE_URL,
     token: env.RELEASE_SERVICE_TOKEN,
   });
-  const releases = backlog.release ? new ReleaseService(backlog.release, releaseClient) : undefined;
+  const releases = backlog.release ? new ReleaseService(backlog.release, releaseClient, options.releaseOptions) : undefined;
   if (releases) {
     void releases.reconcile().catch(error => {
       console.error('release reconcile failed:', error instanceof Error ? error.message : String(error));

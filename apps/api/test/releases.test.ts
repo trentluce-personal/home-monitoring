@@ -9,11 +9,16 @@ import { SecretsService } from '../src/secrets.ts';
 import { close, fakeReleaseService, listen, MemoryAuth, MemoryRelease, MemorySecrets } from './helpers.ts';
 import type { FakeReleaseState } from './helpers.ts';
 import type { ReleaseRequestRecord } from '../src/release-store.ts';
+import type { ReleaseServiceOptions } from '../src/release.ts';
 import { assert } from './expected-v3.ts';
 
 async function fixture(
   t: TestContext,
-  options: { auth?: boolean; seed?: (persistence: MemoryRelease, state: FakeReleaseState) => void } = {},
+  options: {
+    auth?: boolean;
+    seed?: (persistence: MemoryRelease, state: FakeReleaseState) => void;
+    releaseOptions?: ReleaseServiceOptions;
+  } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'forge-releases-'));
   const backlog = openStore(join(directory, 'backlog.sqlite'));
@@ -39,6 +44,7 @@ async function fixture(
     backlogStore: { ...backlog, secrets: secretsPersistence, release: releasePersistence },
     authStore: authPersistence,
     env,
+    releaseOptions: options.releaseOptions,
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -289,8 +295,11 @@ test('rollback binds the release status revision and executes after approval', a
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
 });
 
-function runningRequest(id: string, action: ReleaseRequestRecord['action']): ReleaseRequestRecord {
-  const now = new Date().toISOString();
+function runningRequest(
+  id: string,
+  action: ReleaseRequestRecord['action'],
+  createdAt = new Date().toISOString(),
+): ReleaseRequestRecord {
   return {
     id,
     action,
@@ -304,12 +313,26 @@ function runningRequest(id: string, action: ReleaseRequestRecord['action']): Rel
     approvalId: null,
     resultJson: null,
     error: null,
-    createdAt: now,
-    updatedAt: now,
+    createdAt,
+    updatedAt: createdAt,
     decidedAt: null,
     decidedByLabel: null,
     consumedAt: null,
   };
+}
+
+async function waitForRequest(
+  persistence: MemoryRelease,
+  id: string,
+  status: string,
+  attempts = 400,
+): Promise<ReleaseRequestRecord> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const record = persistence.requestsById.get(id);
+    if (record?.status === status) return record;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail(`request ${id} did not become ${status}`);
 }
 
 test('startup reconciliation finalizes running requests from release results', async (t) => {
@@ -339,12 +362,7 @@ test('startup reconciliation finalizes running requests from release results', a
   });
 
   async function waitFor(id: string, status: string): Promise<ReleaseRequestRecord> {
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      const record = f.releasePersistence.requestsById.get(id);
-      if (record?.status === status) return record;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail(`request ${id} did not become ${status}`);
+    return waitForRequest(f.releasePersistence, id, status);
   }
 
   const succeeded = await waitFor(succeededId, 'succeeded');
@@ -357,6 +375,65 @@ test('startup reconciliation finalizes running requests from release results', a
   assert.ok(f.fake.state.calls.some(call => call.method === 'GET' && call.path === `/results/${succeededId}`));
   assert.ok(f.releasePersistence.auditList.some(record =>
     record.action === 'release.reconcile' && record.requestId === succeededId));
+});
+
+test('reconciliation retries until a delayed release result appears', async (t) => {
+  const id = '00000000-0000-4000-8000-000000000003';
+  const f = await fixture(t, {
+    releaseOptions: { reconcileIntervalMs: 10, reconcileTimeoutMs: 2_000 },
+    seed: (persistence) => {
+      persistence.requestsById.set(id, runningRequest(id, 'deploy-dev'));
+    },
+  });
+
+  setTimeout(() => {
+    f.fake.state.results.set(id, {
+      requestId: id,
+      operation: 'deploy-dev',
+      status: 'succeeded',
+      result: { artifactId: 'artifact-1', current: 'artifact-1' },
+      error: null,
+      finishedAt: '2026-12-11T00:00:00.000Z',
+    });
+  }, 50);
+
+  const succeeded = await waitForRequest(f.releasePersistence, id, 'succeeded');
+  assert.match(succeeded.resultJson ?? '', /artifact-1/);
+  assert.equal(succeeded.error, null);
+  assert.ok(f.fake.state.calls.filter(call => call.path === `/results/${id}`).length >= 2);
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.reconcile' && record.requestId === id && record.status === 'succeeded'));
+});
+
+test('reconciliation fails a stale running request with no result', async (t) => {
+  const id = '00000000-0000-4000-8000-000000000004';
+  const staleAt = new Date(Date.now() - 61 * 60 * 1000).toISOString();
+  const f = await fixture(t, {
+    releaseOptions: { reconcileIntervalMs: 10, reconcileTimeoutMs: 500 },
+    seed: (persistence) => {
+      persistence.requestsById.set(id, runningRequest(id, 'build', staleAt));
+    },
+  });
+
+  const failed = await waitForRequest(f.releasePersistence, id, 'failed');
+  assert.equal(failed.error, 'No release result was recorded.');
+  assert.match(failed.resultJson ?? '', /No release result was recorded/);
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.reconcile' && record.requestId === id && record.status === 'failed'));
+});
+
+test('reconciliation leaves a recent running request with no result running', async (t) => {
+  const id = '00000000-0000-4000-8000-000000000005';
+  const f = await fixture(t, {
+    releaseOptions: { reconcileIntervalMs: 10, reconcileTimeoutMs: 60 },
+    seed: (persistence) => {
+      persistence.requestsById.set(id, runningRequest(id, 'build'));
+    },
+  });
+
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(f.releasePersistence.requestsById.get(id)?.status, 'running');
+  assert.ok(f.fake.state.calls.filter(call => call.path === `/results/${id}`).length >= 2);
 });
 
 test('rollback binds the prod revision when status reports dev and prod revisions', async (t) => {
