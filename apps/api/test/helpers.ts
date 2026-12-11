@@ -302,6 +302,7 @@ export interface FakeReleaseCall {
 
 export interface FakeReleaseState {
   artifacts: Map<string, FakeReleaseArtifact>;
+  results: Map<string, unknown>;
   status: Record<string, unknown>;
   calls: FakeReleaseCall[];
 }
@@ -309,6 +310,7 @@ export interface FakeReleaseState {
 export function fakeReleaseService(token: string): { server: Server; state: FakeReleaseState } {
   const state: FakeReleaseState = {
     artifacts: new Map(),
+    results: new Map(),
     status: { ok: true, status: 'ok', revision: 'dev-revision' },
     calls: [],
   };
@@ -342,6 +344,17 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
         return;
       }
       response.end(JSON.stringify({ artifact }));
+      return;
+    }
+    const resultMatch = /^\/results\/([^/]+)$/.exec(url.pathname);
+    if (resultMatch && request.method === 'GET') {
+      const result = state.results.get(decodeURIComponent(resultMatch[1]!));
+      if (result === undefined) {
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'result not found' }));
+        return;
+      }
+      response.end(JSON.stringify(result));
       return;
     }
     const payload = body && typeof body === 'object' ? body as Record<string, unknown> : {};

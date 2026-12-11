@@ -7,9 +7,14 @@ import { createApp } from '../src/server.ts';
 import { openStore } from '../src/store.ts';
 import { SecretsService } from '../src/secrets.ts';
 import { close, fakeReleaseService, listen, MemoryAuth, MemoryRelease, MemorySecrets } from './helpers.ts';
+import type { FakeReleaseState } from './helpers.ts';
+import type { ReleaseRequestRecord } from '../src/release-store.ts';
 import { assert } from './expected-v3.ts';
 
-async function fixture(t: TestContext, options: { auth?: boolean } = {}) {
+async function fixture(
+  t: TestContext,
+  options: { auth?: boolean; seed?: (persistence: MemoryRelease, state: FakeReleaseState) => void } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), 'forge-releases-'));
   const backlog = openStore(join(directory, 'backlog.sqlite'));
   const secretsPersistence = new MemorySecrets();
@@ -19,6 +24,7 @@ async function fixture(t: TestContext, options: { auth?: boolean } = {}) {
   const other = (await secrets.createToken({ name: 'other', scopes: ['read:backlog'] })).token;
   const releasePersistence = new MemoryRelease();
   const fake = fakeReleaseService('release-token');
+  options.seed?.(releasePersistence, fake.state);
   const releaseBase = `http://127.0.0.1:${await listen(fake.server)}`;
   const authPersistence = options.auth === false ? undefined : new MemoryAuth();
   const env: NodeJS.ProcessEnv = {
@@ -150,7 +156,9 @@ test('promote stays pending until owner approval, then executes exactly once', a
 
   const promoteCalls = f.fake.state.calls.filter(call => call.path === '/promote');
   assert.equal(promoteCalls.length, 1);
-  assert.deepEqual(promoteCalls[0]!.body, { artifactId: 'artifact-1', approvalId: request.approvalId });
+  assert.deepEqual(promoteCalls[0]!.body, {
+    artifactId: 'artifact-1', approvalId: request.approvalId, requestId: request.id,
+  });
 
   const duplicate = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(duplicate.status, 409);
@@ -268,7 +276,9 @@ test('rollback binds the release status revision and executes after approval', a
   assert.equal(approved.data.request.status, 'succeeded');
   const calls = f.fake.state.calls.filter(call => call.path === '/rollback');
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.body, { backup: 'backup-1', approvalId: request.approvalId });
+  assert.deepEqual(calls[0]!.body, {
+    backup: 'backup-1', approvalId: request.approvalId, requestId: request.id,
+  });
 
   f.fake.state.status = { ok: true, status: 'ok', revision: 'other-revision' };
   const second = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-2' }, { token: f.operator });
@@ -277,6 +287,76 @@ test('rollback binds the release status revision and executes after approval', a
   const refused = await f.request(`/api/releases/${second.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(refused.status, 409);
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
+});
+
+function runningRequest(id: string, action: ReleaseRequestRecord['action']): ReleaseRequestRecord {
+  const now = new Date().toISOString();
+  return {
+    id,
+    action,
+    artifactId: 'artifact-1',
+    revision: null,
+    status: 'running',
+    reason: '',
+    requestedByType: 'token',
+    requestedById: 'token-1',
+    requestedByLabel: 'operator',
+    approvalId: null,
+    resultJson: null,
+    error: null,
+    createdAt: now,
+    updatedAt: now,
+    decidedAt: null,
+    decidedByLabel: null,
+    consumedAt: null,
+  };
+}
+
+test('startup reconciliation finalizes running requests from release results', async (t) => {
+  const succeededId = '00000000-0000-4000-8000-000000000001';
+  const failedId = '00000000-0000-4000-8000-000000000002';
+  const f = await fixture(t, {
+    seed: (persistence, state) => {
+      persistence.requestsById.set(succeededId, runningRequest(succeededId, 'deploy-dev'));
+      persistence.requestsById.set(failedId, runningRequest(failedId, 'build'));
+      state.results.set(succeededId, {
+        requestId: succeededId,
+        operation: 'deploy-dev',
+        status: 'succeeded',
+        result: { artifactId: 'artifact-1', current: 'artifact-1' },
+        error: null,
+        finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+      state.results.set(failedId, {
+        requestId: failedId,
+        operation: 'build',
+        status: 'failed',
+        result: null,
+        error: 'build failed',
+        finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+    },
+  });
+
+  async function waitFor(id: string, status: string): Promise<ReleaseRequestRecord> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const record = f.releasePersistence.requestsById.get(id);
+      if (record?.status === status) return record;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail(`request ${id} did not become ${status}`);
+  }
+
+  const succeeded = await waitFor(succeededId, 'succeeded');
+  assert.match(succeeded.resultJson ?? '', /artifact-1/);
+  assert.equal(succeeded.error, null);
+
+  const failed = await waitFor(failedId, 'failed');
+  assert.equal(failed.error, 'build failed');
+
+  assert.ok(f.fake.state.calls.some(call => call.method === 'GET' && call.path === `/results/${succeededId}`));
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.reconcile' && record.requestId === succeededId));
 });
 
 test('rollback binds the prod revision when status reports dev and prod revisions', async (t) => {

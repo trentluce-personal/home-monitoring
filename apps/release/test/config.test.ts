@@ -19,6 +19,7 @@ test('applies the shared contract defaults', () => {
   assert.equal(config.host, '127.0.0.1');
   assert.equal(config.port, 3005);
   assert.equal(config.workRoot, '/srv/forge-release');
+  assert.equal(config.resultsRoot, '/srv/forge-release/results');
   assert.equal(config.repo, '/srv/forge-release/home-monitoring');
   assert.equal(config.repoUrl, 'https://github.com/trentluce-personal/home-monitoring.git');
   assert.equal(config.artifactRoot, '/srv/forge-release/artifacts');
@@ -32,12 +33,14 @@ test('reads overrides and derives repo paths from the work root', () => {
     HOST: '::1',
     PORT: '4000',
     RELEASE_WORK_ROOT: '/tmp/release',
+    RELEASE_RESULTS_ROOT: '/tmp/results',
     RELEASE_REPO_URL: 'https://example.com/repo.git',
     DEV_ROOT: '/tmp/dev',
     PROD_ROOT: '/tmp/prod',
   });
   assert.equal(config.host, '::1');
   assert.equal(config.port, 4000);
+  assert.equal(config.resultsRoot, '/tmp/results');
   assert.equal(config.repo, '/tmp/release/home-monitoring');
   assert.equal(config.artifactRoot, '/tmp/release/artifacts');
   assert.equal(config.devRoot, '/tmp/dev');

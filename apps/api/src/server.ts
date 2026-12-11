@@ -420,6 +420,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     token: env.RELEASE_SERVICE_TOKEN,
   });
   const releases = backlog.release ? new ReleaseService(backlog.release, releaseClient) : undefined;
+  if (releases) {
+    void releases.reconcile().catch(error => {
+      console.error('release reconcile failed:', error instanceof Error ? error.message : String(error));
+    });
+  }
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();

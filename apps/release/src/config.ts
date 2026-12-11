@@ -5,6 +5,7 @@ export interface ReleaseConfig {
   host: string;
   port: number;
   workRoot: string;
+  resultsRoot: string;
   repo: string;
   repoUrl: string;
   artifactRoot: string;
@@ -67,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ReleaseConfig 
     host: loopbackHost(env.HOST),
     port: positiveInt(env.PORT, 3005, 'PORT'),
     workRoot,
+    resultsRoot: absolutePath(env.RELEASE_RESULTS_ROOT, `${workRoot}/results`, 'RELEASE_RESULTS_ROOT'),
     repo: absolutePath(env.RELEASE_REPO, `${workRoot}/home-monitoring`, 'RELEASE_REPO'),
     repoUrl: repoUrl(env.RELEASE_REPO_URL, 'https://github.com/trentluce-personal/home-monitoring.git'),
     artifactRoot: absolutePath(env.RELEASE_ARTIFACT_ROOT, `${workRoot}/artifacts`, 'RELEASE_ARTIFACT_ROOT'),

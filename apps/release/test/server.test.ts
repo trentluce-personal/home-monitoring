@@ -180,6 +180,71 @@ test('returns the shared operation result shapes', async t => {
   assert.equal(rollbackBody.restored, backup);
 });
 
+test('writes and serves operation results keyed by requestId', async t => {
+  const { root, server, port } = await setup();
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  const headers = { ...auth, 'content-type': 'application/json' };
+
+  const response = await fetch(`http://127.0.0.1:${port}/deploy-dev`, {
+    method: 'POST', headers, body: JSON.stringify({ artifactId: AID, requestId: 'request-1' }),
+  });
+  assert.equal(response.status, 200);
+
+  const stored = JSON.parse(await readFile(join(root, 'release', 'results', 'request-1.json'), 'utf8')) as {
+    requestId: string;
+    operation: string;
+    status: string;
+    result: Record<string, unknown>;
+    error: string | null;
+    finishedAt: string;
+  };
+  assert.equal(stored.requestId, 'request-1');
+  assert.equal(stored.operation, 'deploy-dev');
+  assert.equal(stored.status, 'succeeded');
+  assert.equal(stored.result.artifactId, AID);
+  assert.equal(stored.error, null);
+  assert.ok(stored.finishedAt);
+
+  const result = await fetch(`http://127.0.0.1:${port}/results/request-1`, { headers: auth });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), stored);
+
+  const missing = await fetch(`http://127.0.0.1:${port}/results/missing`, { headers: auth });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json() as { error: { code: string } }).error.code, 'result-not-found');
+});
+
+test('writes a failed result when the operation fails', async t => {
+  const { root, server, port } = await setup({
+    build: async () => {
+      throw new Error('boom');
+    },
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/build`, {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: 'main', requestId: 'request-failed' }),
+  });
+  assert.equal(response.status, 500);
+
+  const stored = JSON.parse(await readFile(join(root, 'release', 'results', 'request-failed.json'), 'utf8')) as {
+    status: string;
+    result: unknown;
+    error: string | null;
+  };
+  assert.equal(stored.status, 'failed');
+  assert.equal(stored.result, null);
+  assert.equal(stored.error, 'boom');
+});
+
 test('runs one operation at a time and audits the request', async t => {
   const started = deferred();
   const gate = deferred();

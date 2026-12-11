@@ -250,7 +250,18 @@ test('injects the Forge MCP server URL into OPENCODE_CONFIG_CONTENT', async () =
     const entry = run?.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
     assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
     assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)).mcp, {
-      servers: { forge: { url: 'https://forge.example.com/mcp' } },
+      servers: {
+        forge: {
+          type: 'remote',
+          url: 'https://forge.example.com/mcp',
+          oauth: false,
+          headers: {
+            'CF-Access-Client-Id': '{file:.secrets/forge-access-client-id}',
+            'CF-Access-Client-Secret': '{file:.secrets/forge-access-client-secret}',
+            'Authorization': 'Bearer {file:.secrets/forge-agent-token}',
+          },
+        },
+      },
     });
   } finally {
     close(health);

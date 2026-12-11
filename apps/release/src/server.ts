@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ReleaseConfig } from './config.ts';
 import { errorBody, HttpError, json, readJson } from './http.ts';
@@ -38,6 +38,17 @@ interface OperationMeta {
   revision?: string;
 }
 
+interface StoredResult {
+  requestId: string;
+  operation: string;
+  status: 'succeeded' | 'failed';
+  result: unknown;
+  error: string | null;
+  finishedAt: string;
+}
+
+const REQUEST_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+
 function authorized(request: IncomingMessage, token: string): boolean {
   const header = request.headers.authorization ?? '';
   const match = /^Bearer (.+)$/i.exec(header);
@@ -50,6 +61,7 @@ function authorized(request: IncomingMessage, token: string): boolean {
 function operationFor(path: string, method: string): string {
   if (path === '/status' && method === 'GET') return 'status';
   if (/^\/artifacts\/[^/]+$/.test(path) && method === 'GET') return 'artifact';
+  if (/^\/results\/[^/]+$/.test(path) && method === 'GET') return 'result';
   if (path === '/build' && method === 'POST') return 'build';
   if (path === '/deploy-dev' && method === 'POST') return 'deploy-dev';
   if (path === '/promote' && method === 'POST') return 'promote';
@@ -64,10 +76,41 @@ function objectBody(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function requestIdOf(request: IncomingMessage): string | undefined {
+function headerRequestId(request: IncomingMessage): string | undefined {
   const header = request.headers['x-request-id'];
   if (typeof header !== 'string') return undefined;
-  return /^[A-Za-z0-9._:-]{1,200}$/.test(header) ? header : undefined;
+  return REQUEST_ID.test(header) ? header : undefined;
+}
+
+function validateRequestId(value: unknown): string {
+  if (typeof value !== 'string' || !REQUEST_ID.test(value)) {
+    throw new HttpError(400, 'invalid-request-id', 'requestId must be 1-200 safe characters.');
+  }
+  return value;
+}
+
+function bodyRequestId(body: Record<string, unknown>, request: IncomingMessage): string | undefined {
+  if (body.requestId === undefined) return headerRequestId(request);
+  return validateRequestId(body.requestId);
+}
+
+function resultPath(config: ReleaseConfig, requestId: string): string {
+  return join(config.resultsRoot, `${requestId}.json`);
+}
+
+async function writeResult(config: ReleaseConfig, entry: StoredResult): Promise<void> {
+  await mkdir(config.resultsRoot, { recursive: true });
+  await writeFile(resultPath(config, entry.requestId), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+}
+
+async function readResult(config: ReleaseConfig, requestId: string): Promise<StoredResult | null> {
+  try {
+    return JSON.parse(await readFile(resultPath(config, requestId), 'utf8')) as StoredResult;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if (error instanceof SyntaxError) throw new HttpError(500, 'invalid-state', 'Stored result is invalid JSON.');
+    throw error;
+  }
 }
 
 export function createReleaseServer(
@@ -109,6 +152,38 @@ export function createReleaseServer(
     }
   }
 
+  async function runOperation<T>(
+    operation: string,
+    requestId: string | undefined,
+    meta: OperationMeta,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let status: StoredResult['status'] = 'succeeded';
+    let result: unknown = null;
+    let error: string | null = null;
+    try {
+      result = await exclusive(operation, meta, work);
+      return result as T;
+    } catch (cause) {
+      status = 'failed';
+      error = cause instanceof Error ? cause.message : String(cause);
+      throw cause;
+    } finally {
+      if (requestId) {
+        await writeResult(config, {
+          requestId,
+          operation,
+          status,
+          result: status === 'succeeded' ? result : null,
+          error,
+          finishedAt: new Date().toISOString(),
+        }).catch(writeError => {
+          console.error('release result write failed:', writeError);
+        });
+      }
+    }
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const path = url.pathname;
@@ -130,8 +205,6 @@ export function createReleaseServer(
       return;
     }
 
-    const requestId = requestIdOf(request);
-
     try {
       if (path === '/status') {
         if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
@@ -149,11 +222,23 @@ export function createReleaseServer(
         return;
       }
 
+      const resultMatch = /^\/results\/([^/]+)$/.exec(path);
+      if (resultMatch) {
+        if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
+        const id = validateRequestId(decodeURIComponent(resultMatch[1]!));
+        const stored = await readResult(config, id);
+        if (!stored) throw new HttpError(404, 'result-not-found', 'Result not found.');
+        json(response, 200, stored);
+        return;
+      }
+
       if (path === '/build') {
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
+        const requestId = bodyRequestId(body, request);
         const revision = validateRevision(body.revision);
-        const result = await exclusive('build', { requestId, revision }, () => service.build(revision));
+        const result = await runOperation('build', requestId, { requestId, revision },
+          () => service.build(revision));
         json(response, 200, { ok: true, operation: 'build', ...result });
         return;
       }
@@ -161,8 +246,10 @@ export function createReleaseServer(
       if (path === '/deploy-dev') {
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
+        const requestId = bodyRequestId(body, request);
         const artifactId = validateArtifactId(body.artifactId);
-        const result = await exclusive('deploy-dev', { requestId, artifactId }, () => service.deployDev(artifactId));
+        const result = await runOperation('deploy-dev', requestId, { requestId, artifactId },
+          () => service.deployDev(artifactId));
         json(response, 200, { ok: true, operation: 'deploy-dev', ...result });
         return;
       }
@@ -170,9 +257,10 @@ export function createReleaseServer(
       if (path === '/promote') {
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
+        const requestId = bodyRequestId(body, request);
         const artifactId = validateArtifactId(body.artifactId);
         const approvalId = validateApprovalId(body.approvalId);
-        const result = await exclusive('promote', { requestId, artifactId },
+        const result = await runOperation('promote', requestId, { requestId, artifactId },
           () => service.promote(artifactId, approvalId));
         json(response, 200, { ok: true, operation: 'promote', ...result });
         return;
@@ -181,9 +269,11 @@ export function createReleaseServer(
       if (path === '/rollback') {
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
+        const requestId = bodyRequestId(body, request);
         const backup = validateBackup(body.backup, config.prodRoot);
         const approvalId = validateApprovalId(body.approvalId);
-        const result = await exclusive('rollback', { requestId }, () => service.rollback(backup, approvalId));
+        const result = await runOperation('rollback', requestId, { requestId },
+          () => service.rollback(backup, approvalId));
         json(response, 200, { ok: true, operation: 'rollback', ...result });
         return;
       }

@@ -33,6 +33,7 @@ export class ReleaseServiceClient {
     method: 'GET' | 'POST',
     payload?: unknown,
     timeoutMs = this.timeoutMs ?? operationTimeoutMs,
+    allowNotFound = false,
   ): Promise<unknown> {
     if (!this.token) throw new HttpError(503, 'The release service is not configured.');
     const controller = new AbortController();
@@ -60,6 +61,7 @@ export class ReleaseServiceClient {
         catch { parsed = raw; }
       }
       if (!response.ok) {
+        if (allowNotFound && response.status === 404) return null;
         let message = '';
         if (typeof parsed === 'string') message = parsed;
         else if (parsed && typeof parsed === 'object') {
@@ -82,19 +84,23 @@ export class ReleaseServiceClient {
     return this.call(`/artifacts/${encodeURIComponent(id)}`, 'GET');
   }
 
-  build(revision: string): Promise<unknown> {
-    return this.call('/build', 'POST', { revision }, this.timeoutMs ?? buildTimeoutMs);
+  result(requestId: string): Promise<unknown> {
+    return this.call(`/results/${encodeURIComponent(requestId)}`, 'GET', undefined, undefined, true);
   }
 
-  deployDev(id: string): Promise<unknown> {
-    return this.call('/deploy-dev', 'POST', { artifactId: id });
+  build(revision: string, requestId?: string): Promise<unknown> {
+    return this.call('/build', 'POST', { revision, ...(requestId ? { requestId } : {}) }, this.timeoutMs ?? buildTimeoutMs);
   }
 
-  promote(id: string, approvalId: string): Promise<unknown> {
-    return this.call('/promote', 'POST', { artifactId: id, approvalId });
+  deployDev(id: string, requestId?: string): Promise<unknown> {
+    return this.call('/deploy-dev', 'POST', { artifactId: id, ...(requestId ? { requestId } : {}) });
   }
 
-  rollback(backup: string, approvalId: string): Promise<unknown> {
-    return this.call('/rollback', 'POST', { backup, approvalId });
+  promote(id: string, approvalId: string, requestId?: string): Promise<unknown> {
+    return this.call('/promote', 'POST', { artifactId: id, approvalId, ...(requestId ? { requestId } : {}) });
+  }
+
+  rollback(backup: string, approvalId: string, requestId?: string): Promise<unknown> {
+    return this.call('/rollback', 'POST', { backup, approvalId, ...(requestId ? { requestId } : {}) });
   }
 }

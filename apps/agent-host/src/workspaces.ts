@@ -196,7 +196,20 @@ export class DockerWorkspaceService implements WorkspaceService {
       experimental: { mcp_timeout: 15000 },
     };
     if (this.config.forgeMcpUrl) {
-      config.mcp = { servers: { forge: { url: this.config.forgeMcpUrl } } };
+      config.mcp = {
+        servers: {
+          forge: {
+            type: 'remote',
+            url: this.config.forgeMcpUrl,
+            oauth: false,
+            headers: {
+              'CF-Access-Client-Id': '{file:.secrets/forge-access-client-id}',
+              'CF-Access-Client-Secret': '{file:.secrets/forge-access-client-secret}',
+              'Authorization': 'Bearer {file:.secrets/forge-agent-token}',
+            },
+          },
+        },
+      };
     }
     return JSON.stringify(config);
   }

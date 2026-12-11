@@ -30,7 +30,8 @@ export interface ReleaseServiceOptions {
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
 const maxReason = 1000;
 const maxError = 1000;
-const maxJson = 4000;
+const maxJson = 16000;
+const maxJsonPreview = 8000;
 const secretKeyPattern = /token|secret|password|passwd|authorization|api[-_]?key|credential/i;
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -122,9 +123,14 @@ export function safeJson(value: unknown): string {
     const json = JSON.stringify(redact(value));
     encoded = json === undefined ? 'null' : json;
   } catch {
-    encoded = '"[unserializable]"';
+    return '"[unserializable]"';
   }
-  return encoded.length > maxJson ? `${encoded.slice(0, maxJson)}…` : encoded;
+  if (encoded.length <= maxJson) return encoded;
+  return JSON.stringify({
+    truncated: true,
+    originalLength: encoded.length,
+    preview: encoded.slice(0, maxJsonPreview),
+  });
 }
 
 function safeError(error: unknown): string {
@@ -211,6 +217,34 @@ export class ReleaseService {
     return this.persistence.audits(Math.min(200, Math.max(1, limit)));
   }
 
+  async reconcile(): Promise<void> {
+    const requests = await this.persistence.requests(200);
+    const actor: ReleaseActor = { type: 'token', id: 'release-reconciler', label: 'release reconciler' };
+    for (const request of requests) {
+      if (request.status !== 'running') continue;
+      let outcome: unknown;
+      try {
+        outcome = await this.client.result(request.id);
+      } catch {
+        continue;
+      }
+      const stored = recordValue(outcome);
+      if (!stored) continue;
+      const status: ReleaseStatus = stored.status === 'failed' ? 'failed' : 'succeeded';
+      const result = stored.result ?? null;
+      const error = typeof stored.error === 'string' && stored.error ? stored.error : null;
+      const now = this.timestamp();
+      const updated = await this.persistence.updateRequest(request.id, {
+        status,
+        resultJson: safeJson(result),
+        error,
+        updatedAt: now,
+      }, { status: 'running' });
+      if (!updated) continue;
+      await this.audit(actor, 'release.reconcile', updated, status, {}, { id: request.id }, result);
+    }
+  }
+
   async build(actor: ReleaseActor, value: unknown, context: ReleaseContext = {}): Promise<ReleaseRequestRecord> {
     const input = object(value, ['revision']);
     const revision = identifierInput(input.revision, 'Revision');
@@ -222,7 +256,8 @@ export class ReleaseService {
       reason: '',
       actor,
     });
-    return this.executeImmediate(actor, request, context, 'release.build', () => this.client.build(revision));
+    return this.executeImmediate(actor, request, context, 'release.build',
+      () => this.client.build(revision, request.id));
   }
 
   async deployDev(actor: ReleaseActor, value: unknown, context: ReleaseContext = {}): Promise<ReleaseRequestRecord> {
@@ -236,7 +271,8 @@ export class ReleaseService {
       reason: '',
       actor,
     });
-    return this.executeImmediate(actor, request, context, 'release.deploy-dev', () => this.client.deployDev(artifactId));
+    return this.executeImmediate(actor, request, context, 'release.deploy-dev',
+      () => this.client.deployDev(artifactId, request.id));
   }
 
   async promote(actor: ReleaseActor, value: unknown, context: ReleaseContext = {}): Promise<ReleaseRequestRecord> {
@@ -411,9 +447,9 @@ export class ReleaseService {
     let error: string | null = null;
     try {
       if (request.action === 'promote') {
-        result = await this.client.promote(request.artifactId!, request.approvalId!);
+        result = await this.client.promote(request.artifactId!, request.approvalId!, request.id);
       } else {
-        result = await this.client.rollback(request.artifactId!, request.approvalId!);
+        result = await this.client.rollback(request.artifactId!, request.approvalId!, request.id);
       }
     } catch (cause) {
       status = 'failed';
