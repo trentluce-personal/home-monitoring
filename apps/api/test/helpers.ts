@@ -3,6 +3,27 @@ import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import type { AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceStore } from '../src/backlog-store.ts';
 import type { AgentHostWorkspace } from '../src/agent-host.ts';
+import type {
+  AuthPersistence,
+  ForgeAuthAuditRecord,
+  ForgeSessionPatch,
+  ForgeSessionRecord,
+  ForgeUserRecord,
+} from '../src/auth-store.ts';
+import type {
+  AgentTokenPatch,
+  AgentTokenRecord,
+  SecretAuditRecord,
+  SecretEnvironment,
+  SecretRecord,
+  SecretsPersistence,
+} from '../src/secrets-store.ts';
+import type {
+  ReleaseAuditRecord,
+  ReleasePersistence,
+  ReleaseRequestPatch,
+  ReleaseRequestRecord,
+} from '../src/release-store.ts';
 import { HttpError } from '../src/validation.ts';
 
 export async function listen(server: Server): Promise<number> {
@@ -123,6 +144,234 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
     }
     response.writeHead(404);
     response.end();
+  });
+  return { server, state };
+}
+
+export class MemorySecrets implements SecretsPersistence {
+  tokensById = new Map<string, AgentTokenRecord>();
+  auditList: SecretAuditRecord[] = [];
+
+  async environments() { return [] as SecretEnvironment[]; }
+  async environment() { return null; }
+  async createEnvironment(record: SecretEnvironment) { return record; }
+  async updateEnvironment() { return null; }
+  async deleteEnvironment() { return false; }
+  async secrets() { return [] as SecretRecord[]; }
+  async secret() { return null; }
+  async createSecret(record: SecretRecord) { return record; }
+  async updateSecret() { return null; }
+  async deleteSecret() { return false; }
+  async replaceSecrets() { return [] as SecretRecord[]; }
+  async tokens() { return [...this.tokensById.values()].map(token => ({ ...token, scopes: [...token.scopes], environmentIds: [...token.environmentIds] })); }
+  async token(id: string) {
+    const token = this.tokensById.get(id);
+    return token ? { ...token, scopes: [...token.scopes], environmentIds: [...token.environmentIds] } : null;
+  }
+  async tokenByHash(tokenHash: string) {
+    const token = [...this.tokensById.values()].find(candidate => candidate.tokenHash === tokenHash);
+    return token ? { ...token, scopes: [...token.scopes], environmentIds: [...token.environmentIds] } : null;
+  }
+  async createToken(record: AgentTokenRecord) {
+    this.tokensById.set(record.id, { ...record, scopes: [...record.scopes], environmentIds: [...record.environmentIds] });
+    return { ...record, scopes: [...record.scopes], environmentIds: [...record.environmentIds] };
+  }
+  async updateToken(id: string, patch: AgentTokenPatch) {
+    const token = this.tokensById.get(id);
+    if (!token) return null;
+    const next = { ...token, ...patch };
+    this.tokensById.set(id, next);
+    return { ...next, scopes: [...next.scopes], environmentIds: [...next.environmentIds] };
+  }
+  async deleteToken() { return false; }
+  async audit(record: SecretAuditRecord) { this.auditList.push({ ...record }); }
+  async audits(limit: number) { return this.auditList.slice(-limit).reverse().map(record => ({ ...record })); }
+}
+
+export class MemoryRelease implements ReleasePersistence {
+  requestsById = new Map<string, ReleaseRequestRecord>();
+  auditList: ReleaseAuditRecord[] = [];
+
+  async requests(limit: number) {
+    return [...this.requestsById.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map(record => ({ ...record }));
+  }
+
+  async request(id: string) {
+    const record = this.requestsById.get(id);
+    return record ? { ...record } : null;
+  }
+
+  async createRequest(record: ReleaseRequestRecord) {
+    this.requestsById.set(record.id, { ...record });
+    return { ...record };
+  }
+
+  async updateRequest(id: string, patch: ReleaseRequestPatch, expect?: { status?: ReleaseRequestRecord['status']; consumedAt?: null }) {
+    const current = this.requestsById.get(id);
+    if (!current) return null;
+    if (expect?.status !== undefined && current.status !== expect.status) return null;
+    if (expect?.consumedAt === null && current.consumedAt !== null) return null;
+    const next: ReleaseRequestRecord = { ...current };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value;
+    }
+    this.requestsById.set(id, next);
+    return { ...next };
+  }
+
+  async createAudit(record: ReleaseAuditRecord) {
+    this.auditList.push({ ...record });
+  }
+
+  async audits(limit: number) {
+    return this.auditList.slice(-limit).reverse().map(record => ({ ...record }));
+  }
+}
+
+export class MemoryAuth implements AuthPersistence {
+  userRecords = new Map<string, ForgeUserRecord>();
+  sessionRecords = new Map<string, ForgeSessionRecord>();
+  auditRecords: ForgeAuthAuditRecord[] = [];
+
+  async users() { return [...this.userRecords.values()]; }
+  async user(id: string) { return this.userRecords.get(id) ?? null; }
+  async userByUsernameKey(usernameKey: string) {
+    return [...this.userRecords.values()].find(user => user.usernameKey === usernameKey) ?? null;
+  }
+  async createUser(record: ForgeUserRecord) {
+    if ([...this.userRecords.values()].some(user => user.usernameKey === record.usernameKey)) throw new Error('duplicate username');
+    this.userRecords.set(record.id, { ...record });
+    return { ...record };
+  }
+  async updateUser(record: ForgeUserRecord) {
+    if (!this.userRecords.has(record.id)) return null;
+    this.userRecords.set(record.id, { ...record });
+    return { ...record };
+  }
+  async session(id: string) { return this.sessionRecords.get(id) ?? null; }
+  async sessionByTokenHash(tokenHash: string) {
+    return [...this.sessionRecords.values()].find(session => session.tokenHash === tokenHash) ?? null;
+  }
+  async createSession(record: ForgeSessionRecord) {
+    this.sessionRecords.set(record.id, { ...record });
+    return { ...record };
+  }
+  async updateSession(id: string, patch: ForgeSessionPatch) {
+    const current = this.sessionRecords.get(id);
+    if (!current) return null;
+    const next = {
+      ...current,
+      ...(patch.lastSeenAt === undefined ? {} : { lastSeenAt: patch.lastSeenAt }),
+      ...(patch.expiresAt === undefined ? {} : { expiresAt: patch.expiresAt }),
+      ...(patch.revokedAt === undefined ? {} : { revokedAt: patch.revokedAt }),
+    };
+    this.sessionRecords.set(id, next);
+    return { ...next };
+  }
+  async deleteSession(id: string) { return this.sessionRecords.delete(id); }
+  async deleteUserSessions(userId: string) {
+    for (const [id, session] of this.sessionRecords) if (session.userId === userId) this.sessionRecords.delete(id);
+  }
+  async sessionsFor(userId: string) {
+    return [...this.sessionRecords.values()].filter(session => session.userId === userId && session.revokedAt === null);
+  }
+  async audit(record: ForgeAuthAuditRecord) { this.auditRecords.push({ ...record }); }
+  async audits(limit: number) {
+    return [...this.auditRecords].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
+  }
+  expireAll() {
+    for (const [id, session] of this.sessionRecords) this.sessionRecords.set(id, { ...session, expiresAt: new Date(0).toISOString() });
+  }
+}
+
+export interface FakeReleaseArtifact {
+  id: string;
+  revision: string;
+  verified?: boolean;
+  evidence?: unknown;
+}
+
+export interface FakeReleaseCall {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+export interface FakeReleaseState {
+  artifacts: Map<string, FakeReleaseArtifact>;
+  status: Record<string, unknown>;
+  calls: FakeReleaseCall[];
+}
+
+export function fakeReleaseService(token: string): { server: Server; state: FakeReleaseState } {
+  const state: FakeReleaseState = {
+    artifacts: new Map(),
+    status: { ok: true, status: 'ok', revision: 'dev-revision' },
+    calls: [],
+  };
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401);
+      response.end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let body: unknown = null;
+    if (raw) {
+      try { body = JSON.parse(raw); }
+      catch { body = raw; }
+    }
+    state.calls.push({ method: request.method ?? '', path: url.pathname, body });
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/status' && request.method === 'GET') {
+      response.end(JSON.stringify(state.status));
+      return;
+    }
+    const artifactMatch = /^\/artifacts\/([^/]+)$/.exec(url.pathname);
+    if (artifactMatch && request.method === 'GET') {
+      const artifact = state.artifacts.get(decodeURIComponent(artifactMatch[1]!));
+      if (!artifact) {
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'artifact not found' }));
+        return;
+      }
+      response.end(JSON.stringify({ artifact }));
+      return;
+    }
+    const payload = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+    if (url.pathname === '/build' && request.method === 'POST') {
+      const revision = typeof payload.revision === 'string' ? payload.revision : '';
+      const id = `artifact-${revision}`;
+      const artifact: FakeReleaseArtifact = {
+        id,
+        revision,
+        verified: true,
+        evidence: { verifiedAt: new Date().toISOString(), checks: ['test:ui'] },
+      };
+      state.artifacts.set(id, artifact);
+      response.end(JSON.stringify({ artifact }));
+      return;
+    }
+    if (url.pathname === '/deploy-dev' && request.method === 'POST') {
+      response.end(JSON.stringify({ ok: true, ...payload }));
+      return;
+    }
+    if (url.pathname === '/promote' && request.method === 'POST') {
+      response.end(JSON.stringify({ ok: true, ...payload }));
+      return;
+    }
+    if (url.pathname === '/rollback' && request.method === 'POST') {
+      response.end(JSON.stringify({ ok: true, ...payload }));
+      return;
+    }
+    response.writeHead(404);
+    response.end(JSON.stringify({ error: 'not found' }));
   });
   return { server, state };
 }

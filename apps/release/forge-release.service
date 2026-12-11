@@ -1,0 +1,24 @@
+[Unit]
+Description=Forge release capability service
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=forge
+Group=forge
+Environment=HOME=/home/forge
+Environment=PATH=/home/forge/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=/etc/forge-release/forge-release.env
+# Install apps/release/dist and apps/release/scripts at
+# /srv/forge-release/app/{dist,scripts}; the runner resolves scripts relative
+# to dist (../scripts).
+WorkingDirectory=/srv/forge-release/app
+ExecStart=/home/forge/.local/bin/mise exec -- node dist/index.js
+UMask=0077
+PrivateTmp=yes
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

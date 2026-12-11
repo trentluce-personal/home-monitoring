@@ -4,11 +4,15 @@ import { dirname } from 'node:path';
 import type { AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { HttpError, id, text } from './validation.ts';
 
-export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'] as const;
+export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph', 'read:release', 'release:operate'] as const;
 export type SecretScope = typeof secretScopes[number];
 
+const defaultTokenScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'] as const;
+
 function scopeSatisfies(granted: string[], required: SecretScope): boolean {
-  return granted.includes(required) || (required === 'read:backlog' && granted.includes('write:backlog'));
+  return granted.includes(required)
+    || (required === 'read:backlog' && granted.includes('write:backlog'))
+    || (required === 'read:release' && granted.includes('release:operate'));
 }
 export type SecretEnvFormat = 'dotenv' | 'shell';
 
@@ -122,7 +126,7 @@ function tokenName(value: unknown): string {
 }
 
 function tokenScopes(value: unknown): string[] {
-  if (value === undefined) return [...secretScopes];
+  if (value === undefined) return [...defaultTokenScopes];
   if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'Provide at least one token scope.');
   const result: string[] = [];
   for (const item of value) {

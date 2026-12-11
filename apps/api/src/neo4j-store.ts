@@ -17,6 +17,7 @@ import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
+import type { ReleaseAction, ReleaseActorType, ReleaseAuditRecord, ReleasePersistence, ReleaseRequestPatch, ReleaseRequestRecord, ReleaseStatus } from './release-store.ts';
 import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
 import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import type { Project, Tag, Task } from './store.ts';
@@ -38,6 +39,7 @@ export interface Neo4jBacklogStore extends BacklogStore {
   agentWorkspaces: AgentWorkspaceStore;
   agentSessions: AgentSessionStore;
   secrets: SecretsPersistence;
+  release: ReleasePersistence;
   auth: AuthPersistence;
 }
 
@@ -396,6 +398,48 @@ function secretAuditFrom(value: unknown): SecretAuditRecord {
     environmentId: p.environmentId == null ? null : String(p.environmentId),
     action: String(p.action),
     keyCount: Number(p.keyCount ?? 0),
+    ip: p.ip == null ? '' : String(p.ip),
+    userAgent: p.userAgent == null ? '' : String(p.userAgent),
+    createdAt: String(p.createdAt),
+  };
+}
+
+function releaseRequestFrom(value: unknown): ReleaseRequestRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    action: String(p.action) as ReleaseAction,
+    artifactId: p.artifactId == null ? null : String(p.artifactId),
+    revision: p.revision == null ? null : String(p.revision),
+    status: String(p.status) as ReleaseStatus,
+    reason: p.reason == null ? '' : String(p.reason),
+    requestedByType: String(p.requestedByType) as ReleaseActorType,
+    requestedById: String(p.requestedById),
+    requestedByLabel: String(p.requestedByLabel),
+    approvalId: p.approvalId == null ? null : String(p.approvalId),
+    resultJson: p.resultJson == null ? null : String(p.resultJson),
+    error: p.error == null ? null : String(p.error),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    decidedAt: p.decidedAt == null ? null : String(p.decidedAt),
+    decidedByLabel: p.decidedByLabel == null ? null : String(p.decidedByLabel),
+    consumedAt: p.consumedAt == null ? null : String(p.consumedAt),
+  };
+}
+
+function releaseAuditFrom(value: unknown): ReleaseAuditRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    actorType: String(p.actorType),
+    actorId: String(p.actorId),
+    actorLabel: String(p.actorLabel),
+    action: String(p.action),
+    requestId: p.requestId == null ? null : String(p.requestId),
+    artifactId: p.artifactId == null ? null : String(p.artifactId),
+    status: p.status == null ? null : String(p.status),
+    requestJson: p.requestJson == null ? '' : String(p.requestJson),
+    resultJson: p.resultJson == null ? '' : String(p.resultJson),
     ip: p.ip == null ? '' : String(p.ip),
     userAgent: p.userAgent == null ? '' : String(p.userAgent),
     createdAt: String(p.createdAt),
@@ -1681,6 +1725,108 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               { limit },
             ));
             return result.records.map(record => secretAuditFrom(record.get('a')));
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    release: {
+      requests(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (r:ReleaseRequest) RETURN r ORDER BY r.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => releaseRequestFrom(record.get('r')));
+          } finally { await current.close(); }
+        });
+      },
+
+      request(requestId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (r:ReleaseRequest {id:$id}) RETURN r LIMIT 1',
+              { id: requestId },
+            ));
+            return result.records.length ? releaseRequestFrom(result.records[0]!.get('r')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createRequest(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (r:ReleaseRequest {
+                id:$id, action:$action, artifactId:$artifactId, revision:$revision,
+                status:$status, reason:$reason, requestedByType:$requestedByType,
+                requestedById:$requestedById, requestedByLabel:$requestedByLabel,
+                approvalId:$approvalId, resultJson:$resultJson, error:$error,
+                createdAt:$createdAt, updatedAt:$updatedAt, decidedAt:$decidedAt,
+                decidedByLabel:$decidedByLabel, consumedAt:$consumedAt
+              })
+              RETURN r
+            `, record));
+            return releaseRequestFrom(result.records[0]!.get('r'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateRequest(requestId, patch, expect) {
+        return run(async () => {
+          const current = session();
+          try {
+            const values: Record<string, unknown> = {};
+            for (const [key, value] of Object.entries(patch)) {
+              if (value !== undefined) values[key] = value;
+            }
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (r:ReleaseRequest {id:$id})
+              WHERE ($expectStatus IS NULL OR r.status = $expectStatus)
+                AND (NOT $expectUnconsumed OR r.consumedAt IS NULL)
+              SET r += $values
+              RETURN r
+            `, {
+              id: requestId,
+              values,
+              expectStatus: expect?.status ?? null,
+              expectUnconsumed: expect?.consumedAt === null,
+            }));
+            return result.records.length ? releaseRequestFrom(result.records[0]!.get('r')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createAudit(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (a:ReleaseAudit {
+                id:$id, actorType:$actorType, actorId:$actorId, actorLabel:$actorLabel,
+                action:$action, requestId:$requestId, artifactId:$artifactId,
+                status:$status, requestJson:$requestJson, resultJson:$resultJson,
+                ip:$ip, userAgent:$userAgent, createdAt:$createdAt
+              })
+            `, record));
+          } finally { await current.close(); }
+        });
+      },
+
+      audits(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (a:ReleaseAudit) RETURN a ORDER BY a.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => releaseAuditFrom(record.get('a')));
           } finally { await current.close(); }
         });
       },

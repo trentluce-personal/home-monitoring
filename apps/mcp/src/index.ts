@@ -291,6 +291,77 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('release_list', {
+    description: 'List release requests.',
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/releases'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_status', {
+    description: 'Read one release request.',
+    inputSchema: { id: z.string().describe('Release request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await readJson(token, `/api/agent/releases/${encodeURIComponent(id)}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_build', {
+    description: 'Build a release artifact from a revision.',
+    inputSchema: { revision: z.string().describe('Revision to build') },
+  }, async ({ revision }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/build', { revision }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_deploy_dev', {
+    description: 'Deploy a release artifact to the dev environment.',
+    inputSchema: { artifactId: z.string().describe('Artifact id') },
+  }, async ({ artifactId }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/deploy-dev', { artifactId }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_promote_request', {
+    description: 'Request promotion of a release artifact to prod for human approval.',
+    inputSchema: {
+      artifactId: z.string().describe('Artifact id'),
+      reason: z.string().optional().describe('Reason for promotion'),
+    },
+  }, async ({ artifactId, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/promote', { artifactId, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_rollback_request', {
+    description: 'Request a rollback to a backup for human approval.',
+    inputSchema: {
+      backup: z.string().describe('Backup identifier'),
+      reason: z.string().optional().describe('Reason for rollback'),
+    },
+  }, async ({ backup, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/rollback', { backup, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   return server;
 }
 

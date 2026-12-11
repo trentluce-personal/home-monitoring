@@ -1,0 +1,302 @@
+import { test, type TestContext } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createApp } from '../src/server.ts';
+import { openStore } from '../src/store.ts';
+import { SecretsService } from '../src/secrets.ts';
+import { close, fakeReleaseService, listen, MemoryAuth, MemoryRelease, MemorySecrets } from './helpers.ts';
+import { assert } from './expected-v3.ts';
+
+async function fixture(t: TestContext, options: { auth?: boolean } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'forge-releases-'));
+  const backlog = openStore(join(directory, 'backlog.sqlite'));
+  const secretsPersistence = new MemorySecrets();
+  const secrets = new SecretsService(secretsPersistence, { keyPath: join(directory, 'secrets.key') });
+  const reader = (await secrets.createToken({ name: 'reader', scopes: ['read:release'] })).token;
+  const operator = (await secrets.createToken({ name: 'operator', scopes: ['release:operate'] })).token;
+  const other = (await secrets.createToken({ name: 'other', scopes: ['read:backlog'] })).token;
+  const releasePersistence = new MemoryRelease();
+  const fake = fakeReleaseService('release-token');
+  const releaseBase = `http://127.0.0.1:${await listen(fake.server)}`;
+  const authPersistence = options.auth === false ? undefined : new MemoryAuth();
+  const env: NodeJS.ProcessEnv = {
+    RELEASE_SERVICE_URL: releaseBase,
+    RELEASE_SERVICE_TOKEN: 'release-token',
+    ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
+  };
+  const server = createApp({
+    dbPath: join(directory, 'internal.sqlite'),
+    modelPath: join(directory, 'model.json'),
+    webRoot: directory,
+    backlogStore: { ...backlog, secrets: secretsPersistence, release: releasePersistence },
+    authStore: authPersistence,
+    env,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    close(fake.server);
+    await rm(directory, { recursive: true, force: true });
+  });
+  async function request(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    requestOptions: { token?: string; cookie?: string } = {},
+  ) {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (requestOptions.token) headers.Authorization = `Bearer ${requestOptions.token}`;
+    if (requestOptions.cookie) headers.Cookie = requestOptions.cookie;
+    const response = await fetch(base + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const setCookie = response.headers.getSetCookie()[0] ?? '';
+    const data = response.status === 204 ? undefined : await response.json();
+    return { status: response.status, data, setCookie, cookie: setCookie.split(';')[0] ?? '' };
+  }
+  async function owner() {
+    const result = await request('/api/auth/setup', 'POST', { username: 'owner', password: 'owner-password-1' });
+    assert.equal(result.status, 201);
+    return { cookie: result.cookie, user: result.data.user };
+  }
+  return { request, owner, fake, releasePersistence, secretsPersistence, reader, operator, other };
+}
+
+function artifact(id: string, revision: string, verified = true) {
+  return {
+    id,
+    revision,
+    verified,
+    ...(verified ? { evidence: { checks: ['test:ui'], verifiedAt: '2026-12-10T00:00:00.000Z' } } : {}),
+  };
+}
+
+test('release scopes gate agent routes', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.request('/api/agent/releases', 'GET', undefined, { token: f.other })).status, 403);
+  assert.equal((await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader })).status, 200);
+  assert.equal((await f.request('/api/agent/releases', 'GET', undefined, { token: f.operator })).status, 200);
+  assert.equal((await f.request('/api/agent/releases/build', 'POST', { revision: 'rev-a' }, { token: f.reader })).status, 403);
+  assert.equal((await f.request('/api/agent/releases/build', 'POST', { revision: 'rev-a' }, { token: f.other })).status, 403);
+  assert.equal(f.fake.state.calls.length, 0);
+});
+
+test('agent build and deploy execute through the release service and are audited', async (t) => {
+  const f = await fixture(t);
+  const build = await f.request('/api/agent/releases/build', 'POST', { revision: 'rev-a' }, { token: f.operator });
+  assert.equal(build.status, 200);
+  assert.equal(build.data.request.status, 'succeeded');
+  assert.equal(build.data.request.action, 'build');
+  assert.equal(build.data.request.revision, 'rev-a');
+
+  const deploy = await f.request('/api/agent/releases/deploy-dev', 'POST', { artifactId: 'artifact-rev-a' }, { token: f.operator });
+  assert.equal(deploy.status, 200);
+  assert.equal(deploy.data.request.status, 'succeeded');
+  assert.equal(deploy.data.request.action, 'deploy-dev');
+  assert.equal(deploy.data.request.artifactId, 'artifact-rev-a');
+
+  assert.deepEqual(f.fake.state.calls.map(call => `${call.method} ${call.path}`), ['POST /build', 'POST /deploy-dev']);
+
+  const list = await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader });
+  assert.equal(list.status, 200);
+  assert.deepEqual(
+    list.data.requests.map((request: { action: string }) => request.action).sort(),
+    ['build', 'deploy-dev'],
+  );
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.build' && record.actorType === 'token'));
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.deploy-dev' && record.status === 'succeeded'));
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.build'));
+});
+
+test('promote stays pending until owner approval, then executes exactly once', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1', reason: 'ship it' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const request = promote.data.request;
+  assert.equal(request.status, 'pending');
+  assert.equal(request.action, 'promote');
+  assert.equal(request.artifactId, 'artifact-1');
+  assert.equal(request.revision, 'rev-1');
+  assert.ok(request.approvalId);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+
+  const list = await f.request('/api/releases', 'GET', undefined, { cookie: owner.cookie });
+  assert.equal(list.status, 200);
+  assert.ok(list.data.requests.some((candidate: { id: string }) => candidate.id === request.id));
+  const detail = await f.request(`/api/releases/${request.id}`, 'GET', undefined, { cookie: owner.cookie });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.request.id, request.id);
+
+  const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.ok(approved.data.request.consumedAt);
+  assert.equal(approved.data.request.decidedByLabel, 'owner');
+
+  const promoteCalls = f.fake.state.calls.filter(call => call.path === '/promote');
+  assert.equal(promoteCalls.length, 1);
+  assert.deepEqual(promoteCalls[0]!.body, { artifactId: 'artifact-1', approvalId: request.approvalId });
+
+  const duplicate = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(duplicate.status, 409);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 1);
+
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.promote.request' && record.status === 'pending'));
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.approve' && record.status === 'succeeded' && record.actorType === 'user'));
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.promote'));
+});
+
+test('an agent token cannot approve, and AUTH_MODE=off denies approval', async (t) => {
+  const secured = await fixture(t);
+  await secured.owner();
+  secured.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await secured.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: secured.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+  assert.equal((await secured.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { token: secured.operator })).status, 401);
+  assert.equal(secured.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+
+  const open = await fixture(t, { auth: false });
+  open.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const pending = await open.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: open.operator });
+  assert.equal(pending.status, 200);
+  assert.equal((await open.request(`/api/releases/${pending.data.request.id}/approve`, 'POST', undefined, { token: open.operator })).status, 403);
+});
+
+test('owner rejection closes a pending request without executing', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+
+  const rejected = await f.request(`/api/releases/${requestId}/reject`, 'POST', { reason: 'not yet' }, { cookie: owner.cookie });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'owner');
+  assert.match(rejected.data.request.resultJson, /not yet/);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+  assert.equal((await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie })).status, 409);
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.reject' && record.status === 'rejected'));
+});
+
+test('owner rejection accepts a request with no body or content type', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+
+  const rejected = await f.request(`/api/releases/${requestId}/reject`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'owner');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+});
+
+test('evidence mismatch and missing evidence refuse promotion', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-2'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-2' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+
+  f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-3'));
+  const mismatch = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(mismatch.status, 409);
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'pending');
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+
+  f.fake.state.artifacts.set('artifact-3', artifact('artifact-3', 'rev-4', false));
+  const missing = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-3' }, { token: f.operator });
+  assert.equal(missing.status, 409);
+});
+
+test('expired pending requests cannot be approved', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+  const stored = f.releasePersistence.requestsById.get(requestId);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+  const expired = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(expired.status, 409);
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'expired');
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.expire' && record.status === 'expired'));
+});
+
+test('rollback binds the release status revision and executes after approval', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'dev-revision' };
+
+  const rollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1', reason: 'recover' }, { token: f.operator });
+  assert.equal(rollback.status, 200);
+  const request = rollback.data.request;
+  assert.equal(request.status, 'pending');
+  assert.equal(request.action, 'rollback');
+  assert.equal(request.artifactId, 'backup-1');
+  assert.equal(request.revision, 'dev-revision');
+
+  const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  const calls = f.fake.state.calls.filter(call => call.path === '/rollback');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body, { backup: 'backup-1', approvalId: request.approvalId });
+
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'other-revision' };
+  const second = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-2' }, { token: f.operator });
+  assert.equal(second.status, 200);
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'changed-again' };
+  const refused = await f.request(`/api/releases/${second.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(refused.status, 409);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
+});
+
+test('rollback binds the prod revision when status reports dev and prod revisions', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  f.fake.state.status = {
+    ok: true,
+    status: 'ok',
+    dev: { currentArtifact: 'artifact-dev', revision: 'dev-revision' },
+    prod: { currentUi: 'ui-prod', revision: 'prod-revision' },
+  };
+
+  const rollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1', reason: 'recover' }, { token: f.operator });
+  assert.equal(rollback.status, 200);
+  const request = rollback.data.request;
+  assert.equal(request.status, 'pending');
+  assert.equal(request.revision, 'prod-revision');
+
+  const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
+});

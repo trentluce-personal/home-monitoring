@@ -10,13 +10,15 @@ import { openStore } from './store.ts';
 import { openConfiguredBacklogStore } from './neo4j-store.ts';
 import { resolveBacklogEnvironment, type EventSink } from './backlog-events.ts';
 import type { BacklogStore } from './backlog-store.ts';
-import { body, json } from './http.ts';
+import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { createCodespaceService } from './codespaces.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { SecretsService } from './secrets.ts';
+import { ReleaseService } from './release.ts';
+import { ReleaseServiceClient } from './release-service.ts';
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
 import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
@@ -34,10 +36,11 @@ const mime: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
-type LiveDomain = 'backlog' | 'models' | 'secrets' | 'vault' | 'codespaces' | 'graph' | 'github';
+type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'vault' | 'codespaces' | 'graph' | 'github';
 function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
+  if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
   if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
   if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
     return path === '/api/model-apply' ? ['models', 'graph'] : ['models'];
@@ -286,6 +289,9 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
   if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
+  if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
+    return /^\/api\/releases\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
+  }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
   return 'write';
 }
@@ -409,6 +415,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         keyPath: options.secretsKeyPath ?? env.SECRETS_KEY_PATH ?? resolve(dirname(options.dbPath), 'secrets.key'),
       })
     : undefined;
+  const releaseClient = new ReleaseServiceClient({
+    baseUrl: env.RELEASE_SERVICE_URL,
+    token: env.RELEASE_SERVICE_TOKEN,
+  });
+  const releases = backlog.release ? new ReleaseService(backlog.release, releaseClient) : undefined;
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();
@@ -541,6 +552,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function requireCalendar() {
     if (!backlog.calendar) throw new HttpError(503, 'The calendar requires the Neo4j store.');
     return backlog.calendar;
+  }
+  function requireReleases() {
+    if (!releases) throw new HttpError(503, 'Release requests require the Neo4j store.');
+    return releases;
+  }
+  function userReleaseActor(user: ForgeUserRecord | null) {
+    return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
+  }
+  function tokenReleaseActor(record: { id: string; name: string }) {
+    return { type: 'token' as const, id: record.id, label: record.name };
   }
   async function agentAudit(record: { id: string; name: string }, request: IncomingMessage, action: string, environmentId: string | null = null, keyCount = 0) {
     await requireSecrets().audit({
@@ -1114,6 +1135,69 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'graph.monitor', null, 0);
         json(response, 200, { available: true, connected: !result.error, ...result });
         return;
+      }
+      if (url.pathname === '/api/agent/releases' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireReleases().list(tokenReleaseActor(record), limit, meta);
+        await agentAudit(record, request, 'release.list', null, requests.length);
+        return json(response, 200, { requests });
+      }
+      const agentReleaseMatch = /^\/api\/agent\/releases\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentReleaseMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
+        const release = await requireReleases().get(tokenReleaseActor(record), agentReleaseMatch[1]!, meta);
+        await agentAudit(record, request, 'release.get', null, 1);
+        return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/agent/releases/build' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const release = await requireReleases().build(tokenReleaseActor(record), await body(request), meta);
+        await agentAudit(record, request, 'release.build', null, 1);
+        return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/agent/releases/deploy-dev' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const release = await requireReleases().deployDev(tokenReleaseActor(record), await body(request), meta);
+        await agentAudit(record, request, 'release.deploy-dev', null, 1);
+        return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/agent/releases/promote' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const release = await requireReleases().promote(tokenReleaseActor(record), await body(request), meta);
+        await agentAudit(record, request, 'release.promote', null, 1);
+        return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/agent/releases/rollback' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const release = await requireReleases().rollback(tokenReleaseActor(record), await body(request), meta);
+        await agentAudit(record, request, 'release.rollback', null, 1);
+        return json(response, 200, { request: release });
+      }
+      if (url.pathname === '/api/releases' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireReleases().list(userReleaseActor(user), limit, meta);
+        return json(response, 200, { requests });
+      }
+      const releaseMatch = /^\/api\/releases\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (releaseMatch && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const release = await requireReleases().get(userReleaseActor(user), releaseMatch[1]!, meta);
+        return json(response, 200, { request: release });
+      }
+      const releaseDecisionMatch = /^\/api\/releases\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (releaseDecisionMatch && method === 'POST') {
+        if (!authEnabled || !auth) throw new HttpError(403, 'Release approval requires an authenticated owner.');
+        const user = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        requireAuth().requireCapability(user, 'owner');
+        const requestId = releaseDecisionMatch[1]!;
+        if (releaseDecisionMatch[2] === 'approve') {
+          const release = await requireReleases().approve(userReleaseActor(user), requestId, meta);
+          return json(response, 200, { request: release });
+        }
+        const release = await requireReleases().reject(userReleaseActor(user), requestId, await optionalBody(request), meta);
+        return json(response, 200, { request: release });
       }
       if (url.pathname === '/api/vault/status' && method === 'GET') {
         if (!vault) return json(response, 200, { available: false, configured: false, unlocked: false, idleTimeoutMs: 0 });

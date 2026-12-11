@@ -3,6 +3,7 @@ import type { GitHubAuthPersistence } from './github-auth-store.ts';
 import type { GraphMonitorResult } from './graph-monitor.ts';
 import type { AuthPersistence } from './auth-store.ts';
 import type { SecretsPersistence } from './secrets-store.ts';
+import type { ReleasePersistence } from './release-store.ts';
 import type { VaultPersistence } from './vault-store.ts';
 import type { CalendarStore } from './calendar-store.ts';
 import type { TagInput, TaskInput } from './validation.ts';
@@ -153,6 +154,7 @@ export interface BacklogStore {
   agentSessions?: AgentSessionStore;
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
+  release?: ReleasePersistence;
   vault?: VaultPersistence;
   auth?: AuthPersistence;
   calendar?: CalendarStore;

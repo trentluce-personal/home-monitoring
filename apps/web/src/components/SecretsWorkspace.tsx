@@ -24,6 +24,10 @@ import './SecretsWorkspace.css';
 type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
 
 const allScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'];
+const optionalScopes = [
+  { value: 'read:release', label: 'Read releases', description: 'View release requests and status' },
+  { value: 'release:operate', label: 'Request releases', description: 'Build, deploy dev, and request promote or rollback' },
+];
 
 function message(cause: unknown, fallback: string) {
   return cause instanceof Error ? cause.message : fallback;
@@ -72,6 +76,7 @@ export function SecretsWorkspace() {
   const [tokens, setTokens] = useState<AgentToken[]>([]);
   const [tokenName, setTokenName] = useState('');
   const [tokenEnvironmentIds, setTokenEnvironmentIds] = useState<string[]>([]);
+  const [tokenScopes, setTokenScopes] = useState<string[]>([]);
   const [createdToken, setCreatedToken] = useState<AgentTokenCreated | null>(null);
   const valueRef = useRef<HTMLTextAreaElement>(null);
   const live = useLive('secrets');
@@ -379,6 +384,7 @@ export function SecretsWorkspace() {
     setCreatedToken(null);
     setTokenName('');
     setTokenEnvironmentIds([]);
+    setTokenScopes([]);
     setDialog('tokens');
     try {
       const result = await secretsApi.tokens();
@@ -393,10 +399,11 @@ export function SecretsWorkspace() {
     setBusy(true);
     setActionError('');
     try {
-      const result = await secretsApi.createToken({ name: tokenName, scopes: allScopes, environmentIds: tokenEnvironmentIds });
+      const result = await secretsApi.createToken({ name: tokenName, scopes: [...allScopes, ...tokenScopes], environmentIds: tokenEnvironmentIds });
       setCreatedToken(result.token);
       setTokens(current => [result.token, ...current]);
       setTokenName('');
+      setTokenScopes([]);
       setNotice('Agent token created.');
     } catch (cause) {
       setActionError(message(cause, 'Could not create the agent token.'));
@@ -668,6 +675,19 @@ export function SecretsWorkspace() {
                       onChange={event => setTokenEnvironmentIds(current => event.target.checked ? [...current, environment.id] : current.filter(id => id !== environment.id))}
                     />
                     {environment.name}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset className="secrets-token-environments">
+                <legend>Release scopes</legend>
+                {optionalScopes.map(scope => (
+                  <label key={scope.value} title={scope.description}>
+                    <input
+                      type="checkbox"
+                      checked={tokenScopes.includes(scope.value)}
+                      onChange={event => setTokenScopes(current => event.target.checked ? [...current, scope.value] : current.filter(value => value !== scope.value))}
+                    />
+                    {scope.label} <code>{scope.value}</code>
                   </label>
                 ))}
               </fieldset>

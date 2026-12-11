@@ -46,4 +46,10 @@ export const backlogSchemaStatements = [
   'CREATE CONSTRAINT `calendar_event_id_unique` IF NOT EXISTS FOR (e:`CalendarEvent`) REQUIRE (e.`id`) IS UNIQUE',
   'CREATE CONSTRAINT `calendar_todo_id_unique` IF NOT EXISTS FOR (t:`CalendarTodo`) REQUIRE (t.`id`) IS UNIQUE',
   'CREATE RANGE INDEX `calendar_event_date_idx` IF NOT EXISTS FOR (e:`CalendarEvent`) ON (e.`date`)',
+  'CREATE CONSTRAINT `release_request_id_unique` IF NOT EXISTS FOR (r:`ReleaseRequest`) REQUIRE (r.`id`) IS UNIQUE',
+  'CREATE CONSTRAINT `release_audit_id_unique` IF NOT EXISTS FOR (a:`ReleaseAudit`) REQUIRE (a.`id`) IS UNIQUE',
+  'CREATE RANGE INDEX `release_request_status_idx` IF NOT EXISTS FOR (r:`ReleaseRequest`) ON (r.`status`)',
+  'CREATE RANGE INDEX `release_request_created_at_idx` IF NOT EXISTS FOR (r:`ReleaseRequest`) ON (r.`createdAt`)',
+  'CREATE RANGE INDEX `release_audit_created_at_idx` IF NOT EXISTS FOR (a:`ReleaseAudit`) ON (a.`createdAt`)',
+  'CREATE RANGE INDEX `release_audit_request_idx` IF NOT EXISTS FOR (a:`ReleaseAudit`) ON (a.`requestId`)',
 ] as const;

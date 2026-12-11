@@ -1,6 +1,6 @@
 export type Status = 'backlog' | 'in_progress' | 'done';
 export type Priority = 'low' | 'medium' | 'high';
-export type Workspace = 'backlog' | 'data-modeling' | 'monitor' | 'agents' | 'codespaces' | 'vault' | 'admin';
+export type Workspace = 'backlog' | 'data-modeling' | 'monitor' | 'agents' | 'codespaces' | 'vault' | 'releases' | 'admin';
 export const tagColors = ['slate', 'blue', 'teal', 'gold', 'purple', 'red'] as const;
 export type TagColor = (typeof tagColors)[number];
 export interface Project { id: string; name: string; createdAt: string }
