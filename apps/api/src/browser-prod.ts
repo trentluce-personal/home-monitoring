@@ -30,7 +30,7 @@ export interface BrowserProdOptions {
   approvalTtlMs?: number;
 }
 
-const defaultApprovalTtlMs = 15 * 60 * 1000;
+const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
 const maxReason = 1000;
 const maxError = 1000;
 const maxJson = 16000;

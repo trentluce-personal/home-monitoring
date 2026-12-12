@@ -394,7 +394,7 @@ test('expired dev requests cannot be approved', async (t) => {
   const requestId = submitted.data.request.id;
   const stored = f.releasePersistence.requestsById.get(requestId);
   assert.ok(stored);
-  stored.createdAt = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
 
   const expired = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(expired.status, 409);

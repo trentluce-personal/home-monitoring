@@ -273,7 +273,7 @@ test('expired prod browser requests cannot be approved', async (t) => {
   const requestId = requested.data.request.id;
   const stored = f.browserProdPersistence.requestsById.get(requestId);
   assert.ok(stored);
-  stored.createdAt = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
 
   const expired = await f.request(`/api/browser-prod/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(expired.status, 409);

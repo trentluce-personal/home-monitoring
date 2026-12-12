@@ -40,7 +40,7 @@ function isDevAction(action: ReleaseAction): action is DevAction {
 }
 
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
-const defaultDevApprovalTtlMs = 15 * 60 * 1000;
+const defaultDevApprovalTtlMs = 24 * 60 * 60 * 1000;
 const defaultReconcileIntervalMs = 2_000;
 const defaultReconcileTimeoutMs = 60_000;
 const defaultStaleRunningMs = 60 * 60 * 1000;
