@@ -129,7 +129,8 @@ def bundle_files(checkout):
     require(service.is_file(), 'missing bundle path: apps/release/forge-release.service')
     paths.append(service)
     for rel in ('apps/hostops/forge-hostops.service', 'apps/hostops/forge-hostops.sudoers',
-                'apps/hostops/helper/forge_hostops_helper.py', 'apps/browser/forge-browser.service'):
+                'apps/hostops/helper/forge_hostops_helper.py', 'apps/hostops/helper/forge_hostops_ssh.py',
+                'apps/browser/forge-browser.service'):
         path = checkout / rel
         require(path.is_file(), 'missing bundle path: ' + rel)
         paths.append(path)

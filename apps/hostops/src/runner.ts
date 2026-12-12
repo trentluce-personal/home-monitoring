@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { HostopsConfig } from './config.ts';
 import { HttpError } from './http.ts';
-import { validateHost, validateUnit } from './allowlist.ts';
+import { validateHost, validateUnit, type HostName } from './allowlist.ts';
 
 const OUTPUT_LIMIT = 2 * 1024 * 1024;
 const DEFAULT_HELPER_TIMEOUT_MS = 60_000;
@@ -30,8 +30,14 @@ export interface InventoryHost {
   units: InventoryUnit[];
 }
 
+export interface InventoryError {
+  host: string;
+  error: string;
+}
+
 export interface InventoryResult {
   hosts: InventoryHost[];
+  errors?: InventoryError[];
 }
 
 export interface StatusResult {
@@ -166,6 +172,10 @@ function helperEnv(): NodeJS.ProcessEnv {
   };
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export interface HostopsRunnerOptions {
   helperTimeoutMs?: number;
   spawn?: typeof spawn;
@@ -183,17 +193,40 @@ export class HostopsRunner implements HostopsService {
   }
 
   async inventory(): Promise<InventoryResult> {
-    const result = await this.runHelper(['inventory']);
-    if (!Array.isArray(result.hosts)) {
-      throw new HttpError(500, 'invalid-result', 'Host helper did not return hosts.');
-    }
-    return { hosts: result.hosts as InventoryHost[] };
+    const targets: Array<{ host: HostName; run: () => Promise<Record<string, unknown>> }> = [
+      { host: 'app-host', run: () => this.runLocal(['inventory']) },
+      { host: 'agent-host', run: () => this.runRemote(['inventory']) },
+    ];
+    const settled = await Promise.allSettled(targets.map(target => target.run()));
+    const hosts: InventoryHost[] = [];
+    const errors: InventoryError[] = [];
+    let firstError: unknown;
+    settled.forEach((result, index) => {
+      const host = targets[index]!.host;
+      if (result.status === 'fulfilled') {
+        const value = result.value;
+        if (!Array.isArray(value.hosts)) {
+          errors.push({ host, error: 'Host helper did not return hosts.' });
+          return;
+        }
+        for (const item of value.hosts as InventoryHost[]) {
+          if (item && typeof item === 'object' && typeof item.host === 'string') {
+            hosts.push(item);
+          }
+        }
+        return;
+      }
+      firstError ??= result.reason;
+      errors.push({ host, error: errorMessage(result.reason) });
+    });
+    if (hosts.length === 0 && firstError !== undefined) throw firstError;
+    return errors.length > 0 ? { hosts, errors } : { hosts };
   }
 
   async status(hostValue: string, unitValue: string): Promise<StatusResult> {
     const host = validateHost(hostValue);
-    const unit = validateUnit(unitValue, 'status');
-    const result = await this.runHelper(['status', host, unit]);
+    const unit = validateUnit(host, unitValue, 'status');
+    const result = await this.runForHost(host, ['status', host, unit]);
     return {
       host: stringField(result, 'host'),
       unit: stringField(result, 'unit'),
@@ -203,10 +236,10 @@ export class HostopsRunner implements HostopsService {
 
   async logs(hostValue: string, unitValue: string, linesValue: number, sinceValue: string): Promise<LogsResult> {
     const host = validateHost(hostValue);
-    const unit = validateUnit(unitValue, 'status');
+    const unit = validateUnit(host, unitValue, 'status');
     const lines = validateLines(linesValue, this.config.logLinesMax);
     const since = validateSince(sinceValue);
-    const result = await this.runHelper(['logs', host, unit, String(lines), since]);
+    const result = await this.runForHost(host, ['logs', host, unit, String(lines), since]);
     const text = stringField(result, 'text');
     const capped = capText(text, this.config.logBytesMax);
     return {
@@ -222,8 +255,8 @@ export class HostopsRunner implements HostopsService {
 
   async restart(hostValue: string, unitValue: string): Promise<RestartResult> {
     const host = validateHost(hostValue);
-    const unit = validateUnit(unitValue, 'restart');
-    const result = await this.runHelper(['restart', host, unit]);
+    const unit = validateUnit(host, unitValue, 'restart');
+    const result = await this.runForHost(host, ['restart', host, unit]);
     return {
       host: stringField(result, 'host'),
       unit: stringField(result, 'unit'),
@@ -232,11 +265,36 @@ export class HostopsRunner implements HostopsService {
     };
   }
 
-  private async runHelper(args: string[]): Promise<Record<string, unknown>> {
+  private runForHost(host: HostName, args: string[]): Promise<Record<string, unknown>> {
+    return host === 'app-host' ? this.runLocal(args) : this.runRemote(args);
+  }
+
+  private runLocal(args: string[]): Promise<Record<string, unknown>> {
+    return this.runProcess('sudo', ['-n', this.config.helper, ...args]);
+  }
+
+  private runRemote(args: string[]): Promise<Record<string, unknown>> {
+    const agentHost = this.config.agentHost;
+    return this.runProcess('ssh', [
+      '-T',
+      '-i', agentHost.key,
+      '-o', 'BatchMode=yes',
+      '-o', 'IdentitiesOnly=yes',
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', `UserKnownHostsFile=${agentHost.knownHosts}`,
+      '-o', `ConnectTimeout=${agentHost.connectTimeoutSec}`,
+      '-o', 'ClearAllForwardings=yes',
+      `${agentHost.user}@${agentHost.address}`,
+      ...args,
+    ]);
+  }
+
+  private async runProcess(command: string, args: string[]): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
-      const child = this.spawnImpl('sudo', ['-n', this.config.helper, ...args], {
+      const child = this.spawnImpl(command, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: helperEnv(),
+        shell: false,
       });
       let stdout = '';
       let stderr = '';

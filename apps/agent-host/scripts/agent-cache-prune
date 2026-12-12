@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cache="${AGENT_REPO_CACHE:-/srv/agents/_cache}"
+workspaces="${AGENT_WORKSPACE_ROOT:-/srv/agents}"
+
+die() {
+  printf 'agent-cache-prune: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ "$cache" = /* ]] || die 'AGENT_REPO_CACHE must be an absolute path.'
+[[ "$workspaces" = /* ]] || die 'AGENT_WORKSPACE_ROOT must be an absolute path.'
+cache="${cache%/}"
+workspaces="${workspaces%/}"
+[[ -n "$cache" && "$cache" != '/' ]] || die "refusing to prune ${cache:-/}"
+[[ "$cache" != "$workspaces" ]] || die 'cache must not equal the workspace root'
+case "${workspaces}/" in
+  "$cache"/*) die 'cache must not contain the workspace root' ;;
+esac
+[[ -d "$cache" ]] || {
+  printf 'agent-cache-prune: %s does not exist\n' "$cache"
+  exit 0
+}
+if command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$cache"; then
+  die "refusing to prune a mountpoint: $cache"
+fi
+
+count=0
+if [[ -d "$workspaces" ]]; then
+  while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    [[ "$entry" == "$cache" ]] && continue
+    [[ "$name" == 'lost+found' ]] && continue
+    count=$((count + 1))
+  done < <(find "$workspaces" -mindepth 1 -maxdepth 1 -type d -print0)
+fi
+
+if [[ "$count" -gt 0 ]]; then
+  die "refusing to prune $cache: ${count} workspace directories exist under $workspaces"
+fi
+
+[[ "$(id -u)" -eq 0 ]] || die 'run as root (sudo) so mirrors owned by the container agent user can be removed'
+
+printf 'agent-cache-prune: removing %s\n' "$cache"
+rm -rf -- "$cache"

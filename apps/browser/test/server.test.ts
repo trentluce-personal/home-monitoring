@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { loadConfig } from '../src/config.ts';
 import { createBrowserServer } from '../src/server.ts';
-import { BrowserError, MAX_TEXT_CHARS, type BrowserManager, type SessionSummary } from '../src/browser.ts';
+import { BrowserError, MAX_TEXT_CHARS, shouldBlockRequest, type BrowserManager, type SessionSummary } from '../src/browser.ts';
 
 const auth = { authorization: 'Bearer test-token' };
 const page = { url: 'http://127.0.0.1:3101/', title: 'The Forge' };
@@ -23,12 +23,20 @@ function close(server: Server): void {
   server.close();
 }
 
-function manager(overrides: Partial<BrowserManager> = {}): BrowserManager {
-  const summary: SessionSummary = {
+type FakeTarget = 'forge-dev' | 'luce-dev' | 'prod';
+
+function targetBase(target: FakeTarget): string {
+  if (target === 'forge-dev') return 'http://127.0.0.1:3101';
+  if (target === 'luce-dev') return 'http://dev.thelucelab.com:3101';
+  return 'http://127.0.0.1:3001';
+}
+
+function summary(target: FakeTarget = 'forge-dev'): SessionSummary {
+  return {
     id: 'session-1',
-    target: 'forge-dev',
+    target,
     path: '/',
-    url: page.url,
+    url: `${targetBase(target)}/`,
     title: page.title,
     viewport: 'desktop',
     colorScheme: 'light',
@@ -37,13 +45,16 @@ function manager(overrides: Partial<BrowserManager> = {}): BrowserManager {
     lastUsedAt: '2026-12-11T00:00:00.000Z',
     expiresAt: '2026-12-11T00:01:30.000Z',
   };
+}
+
+function manager(overrides: Partial<BrowserManager> = {}): BrowserManager {
   return {
     health: async () => ({ chrome: 'Chrome/123' }),
     open: async input => ({
       id: 'session-1',
       target: input.target,
       path: input.path,
-      url: `${input.target === 'forge-dev' ? 'http://127.0.0.1:3101' : 'http://dev.thelucelab.com:3101'}${input.path}`,
+      url: `${targetBase(input.target)}${input.path}`,
       title: page.title,
       viewport: input.viewport,
       colorScheme: input.colorScheme,
@@ -79,7 +90,8 @@ function manager(overrides: Partial<BrowserManager> = {}): BrowserManager {
       page,
     }),
     close: async () => {},
-    sessions: () => [summary],
+    sessions: () => [summary()],
+    isReadOnly: () => false,
     shutdown: async () => {},
     ...overrides,
   };
@@ -181,6 +193,122 @@ test('opens sessions with defaults and explicit options', async t => {
   assert.equal(session.colorScheme, 'dark');
 });
 
+test('opens prod sessions with the loopback target', async t => {
+  const { root, server, port } = await setup();
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const response = await post(port, '/open', { target: 'prod', path: '/api/status' });
+  assert.equal(response.status, 200);
+  const session = (await response.json() as { session: Record<string, unknown> }).session;
+  assert.equal(session.target, 'prod');
+  assert.equal(session.url, 'http://127.0.0.1:3001/api/status');
+});
+
+test('reports each session target in /sessions', async t => {
+  const { root, server, port } = await setup({
+    sessions: () => [
+      summary('forge-dev'),
+      { ...summary('prod'), id: 'session-2' },
+    ],
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/sessions`, { headers: auth });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { sessions: Array<{ id: string; target: string }> };
+  assert.deepEqual(
+    body.sessions.map(session => [session.id, session.target]),
+    [['session-1', 'forge-dev'], ['session-2', 'prod']],
+  );
+});
+
+test('rejects click and fill on prod sessions as read-only', async t => {
+  const { root, config, server, port } = await setup({
+    isReadOnly: () => true,
+    sessions: () => [summary('prod')],
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const click = await post(port, '/click', {
+    sessionId: 'session-1',
+    selector: '#auth-title',
+  });
+  assert.equal(click.status, 403);
+  assert.equal(
+    (await click.json() as { error: { code: string } }).error.code,
+    'target-read-only',
+  );
+
+  const fill = await post(port, '/fill', {
+    sessionId: 'session-1',
+    selector: '#login-username',
+    value: 'draft',
+  });
+  assert.equal(fill.status, 403);
+  assert.equal(
+    (await fill.json() as { error: { code: string } }).error.code,
+    'target-read-only',
+  );
+
+  const audit = await readFile(config.auditFile, 'utf8');
+  const entries = audit.trim().split('\n').map(line => JSON.parse(line) as {
+    action: string;
+    target?: string;
+    status: string;
+    error?: string;
+  });
+  for (const action of ['click', 'fill']) {
+    const entry = entries.find(candidate => candidate.action === action);
+    assert.equal(entry?.target, 'prod', action);
+    assert.equal(entry?.status, 'error', action);
+    assert.match(entry?.error ?? '', /read-only/, action);
+  }
+});
+
+test('allows screenshot, text, and close on prod sessions', async t => {
+  const { root, config, server, port } = await setup({
+    isReadOnly: () => true,
+    sessions: () => [summary('prod')],
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const screenshot = await post(port, '/screenshot', {
+    sessionId: 'session-1',
+    format: 'png',
+  });
+  assert.equal(screenshot.status, 200);
+
+  const text = await post(port, '/text', { sessionId: 'session-1' });
+  assert.equal(text.status, 200);
+
+  const closed = await post(port, '/close', { sessionId: 'session-1' });
+  assert.equal(closed.status, 200);
+
+  const audit = await readFile(config.auditFile, 'utf8');
+  const entries = audit.trim().split('\n').map(line => JSON.parse(line) as {
+    action: string;
+    target?: string;
+    status: string;
+  });
+  for (const action of ['screenshot', 'text', 'close']) {
+    const entry = entries.find(candidate => candidate.action === action);
+    assert.equal(entry?.target, 'prod', action);
+    assert.equal(entry?.status, 'ok', action);
+  }
+});
+
 test('rejects invalid open fields before calling the browser', async t => {
   const { root, server, port } = await setup();
   t.after(async () => {
@@ -189,7 +317,7 @@ test('rejects invalid open fields before calling the browser', async t => {
   });
 
   const cases: Array<[Record<string, unknown>, string]> = [
-    [{ target: 'prod' }, 'invalid-target'],
+    [{ target: 'forge' }, 'invalid-target'],
     [{ target: 'forge-dev', path: '//evil.example' }, 'invalid-path'],
     [{ target: 'forge-dev', path: '/%2e%2e/secret' }, 'invalid-path'],
     [{ target: 'forge-dev', viewport: 'tablet' }, 'invalid-viewport'],
@@ -412,22 +540,27 @@ test('writes a 0600 audit log with page, value-length, and screenshot metadata',
   assert.equal(typeof open?.durationMs, 'number');
 
   const screenshot = entries.find(entry => entry.action === 'screenshot');
+  assert.equal(screenshot?.target, 'forge-dev');
   assert.equal(screenshot?.screenshotBytes, 5);
   assert.equal(screenshot?.screenshotSha256, 'abc123');
   assert.equal(screenshot?.pageUrl, page.url);
 
   const fill = entries.find(entry => entry.action === 'fill');
+  assert.equal(fill?.target, 'forge-dev');
   assert.equal(fill?.selector, '#login-username');
   assert.equal(fill?.valueLength, secret.length);
   assert.equal('value' in (fill ?? {}), false);
 
   const click = entries.find(entry => entry.action === 'click');
+  assert.equal(click?.target, 'forge-dev');
   assert.equal(click?.selector, '#auth-title');
 
   const text = entries.find(entry => entry.action === 'text');
+  assert.equal(text?.target, 'forge-dev');
   assert.equal(text?.selector, '.auth-card');
 
   const closed = entries.find(entry => entry.action === 'close');
+  assert.equal(closed?.target, 'forge-dev');
   assert.equal(closed?.status, 'ok');
 
   assert.equal((await stat(config.auditFile)).mode & 0o777, 0o600);
@@ -469,6 +602,18 @@ test('maps manager errors and audits failures', async t => {
   });
   assert.ok(entries.some(entry => entry.action === 'click' && entry.status === 'error'));
   assert.ok(entries.some(entry => entry.action === 'screenshot' && entry.error === 'boom'));
+});
+
+test('scopes request origins to the session target', () => {
+  const origins = {
+    forgeDevUrl: 'http://127.0.0.1:3101',
+    luceDevUrl: 'http://dev.thelucelab.com:3101',
+    prodUrl: 'http://127.0.0.1:3001',
+  };
+  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3101/', origins), false);
+  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
+  assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/', origins), false);
+  assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3101/', origins), true);
 });
 
 test('rejects unknown routes and wrong methods', async t => {

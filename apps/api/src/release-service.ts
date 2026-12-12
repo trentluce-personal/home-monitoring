@@ -7,6 +7,7 @@ export const defaultReleaseServiceUrl = 'http://127.0.0.1:3005';
 // still allowed to run for ten minutes.
 const buildTimeoutMs = 30 * 60 * 1000;
 const operationTimeoutMs = 10 * 60 * 1000;
+const statusTimeoutMs = 30 * 1000;
 
 export interface ReleaseServiceClientOptions {
   baseUrl?: string;
@@ -102,5 +103,21 @@ export class ReleaseServiceClient {
 
   rollback(backup: string, approvalId: string, requestId?: string): Promise<unknown> {
     return this.call('/rollback', 'POST', { backup, approvalId, ...(requestId ? { requestId } : {}) });
+  }
+
+  devStatus(): Promise<unknown> {
+    return this.call('/dev-status', 'GET', undefined, this.timeoutMs ?? statusTimeoutMs);
+  }
+
+  devUp(approvalId: string, requestId?: string): Promise<unknown> {
+    return this.call('/dev-up', 'POST', { approvalId, ...(requestId ? { requestId } : {}) });
+  }
+
+  devDown(approvalId: string, requestId?: string): Promise<unknown> {
+    return this.call('/dev-down', 'POST', { approvalId, ...(requestId ? { requestId } : {}) });
+  }
+
+  devRefresh(approvalId: string, requestId?: string): Promise<unknown> {
+    return this.call('/dev-refresh', 'POST', { approvalId, ...(requestId ? { requestId } : {}) });
   }
 }

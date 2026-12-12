@@ -11,7 +11,21 @@ import type { ReleaseService } from '../src/runner.ts';
 
 const AID = 'a'.repeat(64);
 const UI = 'b'.repeat(64);
+const FINGERPRINT = 'f'.repeat(64);
 const auth = { authorization: 'Bearer test-token' };
+const DEV_STATUS = {
+  artifactId: AID,
+  evidenceAt: '2026-12-11T00:00:00.000Z',
+  units: {
+    'forge-dev.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+    'forge-agent-host-dev.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+    'forge-mcp-dev.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+    'graph-db-dev-tunnel.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+    'forge-browser.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+  },
+  app: { ok: true, store: 'neo4j', graph: 'connected', environment: 'dev' },
+  checkedAt: '2026-12-11T00:00:01.000Z',
+};
 
 function listen(server: Server): Promise<number> {
   return new Promise(resolve => {
@@ -53,6 +67,10 @@ function service(overrides: Partial<ReleaseService> = {}): ReleaseService {
       verified: true,
     }),
     rollback: async backup => ({ backup, restored: backup, status: { ok: true } }),
+    devStatus: async () => ({ dev: DEV_STATUS, fingerprint: FINGERPRINT }),
+    devUp: async () => ({ action: 'dev-up', dev: DEV_STATUS, fingerprint: FINGERPRINT }),
+    devDown: async () => ({ action: 'dev-down', dev: DEV_STATUS, fingerprint: FINGERPRINT }),
+    devRefresh: async () => ({ action: 'dev-refresh', dev: DEV_STATUS, fingerprint: FINGERPRINT }),
     ...overrides,
   };
 }
@@ -314,4 +332,135 @@ test('returns structured errors and audits failures', async t => {
   const audit = await readFile(join(root, 'release', 'audit.jsonl'), 'utf8');
   const entries = audit.trim().split('\n').map(line => JSON.parse(line) as { status: string; error?: string });
   assert.ok(entries.some(entry => entry.status === 'error' && entry.error === 'boom'));
+});
+
+test('protects and serves dev status with a stable fingerprint', async t => {
+  const { root, server, port } = await setup();
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const unauthorized = await fetch(`http://127.0.0.1:${port}/dev-status`);
+  assert.equal(unauthorized.status, 401);
+  assert.equal((await unauthorized.json() as { operation: string }).operation, 'dev-status');
+
+  const first = await fetch(`http://127.0.0.1:${port}/dev-status`, { headers: auth });
+  assert.equal(first.status, 200);
+  const firstBody = await first.json() as { ok: boolean; dev: unknown; fingerprint: string };
+  assert.equal(firstBody.ok, true);
+  assert.deepEqual(firstBody.dev, DEV_STATUS);
+  assert.equal(firstBody.fingerprint, FINGERPRINT);
+
+  const second = await fetch(`http://127.0.0.1:${port}/dev-status`, { headers: auth });
+  assert.equal(second.status, 200);
+  assert.equal((await second.json() as { fingerprint: string }).fingerprint, firstBody.fingerprint);
+});
+
+test('requires approvalId for every mutating dev operation', async t => {
+  const { root, server, port } = await setup();
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  const headers = { ...auth, 'content-type': 'application/json' };
+
+  for (const [path, operation] of [
+    ['/dev-up', 'dev-up'],
+    ['/dev-down', 'dev-down'],
+    ['/dev-refresh', 'dev-refresh'],
+  ]) {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: 'POST', headers, body: JSON.stringify({}),
+    });
+    assert.equal(response.status, 400);
+    const body = await response.json() as { ok: boolean; operation: string; error: { code: string } };
+    assert.equal(body.ok, false);
+    assert.equal(body.operation, operation);
+    assert.equal(body.error.code, 'invalid-approval');
+  }
+});
+
+test('maps dev operations, writes results, and audits approvalId', async t => {
+  const { root, server, port } = await setup();
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  const headers = { ...auth, 'content-type': 'application/json' };
+
+  for (const operation of ['dev-up', 'dev-down', 'dev-refresh']) {
+    const response = await fetch(`http://127.0.0.1:${port}/${operation}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ approvalId: 'approval-1', requestId: `request-${operation}` }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as Record<string, unknown>;
+    assert.equal(body.ok, true);
+    assert.equal(body.operation, operation);
+    assert.equal(body.fingerprint, FINGERPRINT);
+
+    const stored = JSON.parse(await readFile(
+      join(root, 'release', 'results', `request-${operation}.json`), 'utf8')) as {
+        operation: string;
+        status: string;
+        result: Record<string, unknown>;
+      };
+    assert.equal(stored.operation, operation);
+    assert.equal(stored.status, 'succeeded');
+    assert.equal(stored.result.action, operation);
+  }
+
+  const audit = await readFile(join(root, 'release', 'audit.jsonl'), 'utf8');
+  const entries = audit.trim().split('\n').map(line => JSON.parse(line) as {
+    operation: string; status: string; approvalId?: string;
+  });
+  for (const operation of ['dev-up', 'dev-down', 'dev-refresh']) {
+    assert.ok(entries.some(entry => entry.operation === operation
+      && entry.status === 'started' && entry.approvalId === 'approval-1'));
+    assert.ok(entries.some(entry => entry.operation === operation
+      && entry.status === 'ok' && entry.approvalId === 'approval-1'));
+  }
+});
+
+test('dev operations share the busy lock while dev-status stays read-only', async t => {
+  const started = deferred();
+  const gate = deferred();
+  const { root, server, port } = await setup({
+    devUp: async () => {
+      started.resolve();
+      await gate.promise;
+      return { action: 'dev-up', dev: DEV_STATUS, fingerprint: FINGERPRINT };
+    },
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+  const headers = { ...auth, 'content-type': 'application/json' };
+
+  const first = fetch(`http://127.0.0.1:${port}/dev-up`, {
+    method: 'POST', headers, body: JSON.stringify({ approvalId: 'approval-1' }),
+  });
+  await started.promise;
+
+  const status = await fetch(`http://127.0.0.1:${port}/dev-status`, { headers: auth });
+  assert.equal(status.status, 200);
+
+  const concurrent = await fetch(`http://127.0.0.1:${port}/dev-down`, {
+    method: 'POST', headers, body: JSON.stringify({ approvalId: 'approval-1' }),
+  });
+  assert.equal(concurrent.status, 409);
+  assert.equal((await concurrent.json() as { error: { code: string } }).error.code, 'busy');
+
+  gate.resolve();
+  assert.equal((await first).status, 200);
+
+  const audit = await readFile(join(root, 'release', 'audit.jsonl'), 'utf8');
+  const entries = audit.trim().split('\n').map(line => JSON.parse(line) as {
+    operation: string; status: string; approvalId?: string;
+  });
+  assert.ok(entries.some(entry => entry.operation === 'dev-down'
+    && entry.status === 'rejected' && entry.approvalId === 'approval-1'));
 });

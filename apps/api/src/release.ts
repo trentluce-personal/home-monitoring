@@ -25,12 +25,22 @@ export interface ReleaseServiceOptions {
   now?: () => number;
   newId?: () => string;
   approvalTtlMs?: number;
+  devApprovalTtlMs?: number;
   reconcileIntervalMs?: number;
   reconcileTimeoutMs?: number;
   staleRunningMs?: number;
 }
 
+type DevAction = 'dev-up' | 'dev-down' | 'dev-refresh';
+
+const devActions: readonly DevAction[] = ['dev-up', 'dev-down', 'dev-refresh'];
+
+function isDevAction(action: ReleaseAction): action is DevAction {
+  return (devActions as readonly ReleaseAction[]).includes(action);
+}
+
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
+const defaultDevApprovalTtlMs = 15 * 60 * 1000;
 const defaultReconcileIntervalMs = 2_000;
 const defaultReconcileTimeoutMs = 60_000;
 const defaultStaleRunningMs = 60 * 60 * 1000;
@@ -108,6 +118,15 @@ function statusHealthy(value: unknown): { healthy: boolean; revision: string | n
   return { healthy, revision: prodRevisionOf(record) ?? revisionOf(record) };
 }
 
+function devStatusFingerprint(value: unknown): string {
+  const record = recordValue(value);
+  const fingerprint = record?.fingerprint;
+  if (typeof fingerprint !== 'string' || !fingerprint.trim()) {
+    throw new HttpError(502, 'The release service returned an invalid dev status.');
+  }
+  return fingerprint.trim();
+}
+
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 6) return '[truncated]';
   if (Array.isArray(value)) return value.slice(0, 50).map(item => redact(item, depth + 1));
@@ -167,6 +186,7 @@ export class ReleaseService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly approvalTtlMs: number;
+  private readonly devApprovalTtlMs: number;
   private readonly reconcileIntervalMs: number;
   private readonly reconcileTimeoutMs: number;
   private readonly staleRunningMs: number;
@@ -177,6 +197,7 @@ export class ReleaseService {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
     this.approvalTtlMs = options.approvalTtlMs ?? defaultApprovalTtlMs;
+    this.devApprovalTtlMs = options.devApprovalTtlMs ?? defaultDevApprovalTtlMs;
     this.reconcileIntervalMs = options.reconcileIntervalMs ?? defaultReconcileIntervalMs;
     this.reconcileTimeoutMs = options.reconcileTimeoutMs ?? defaultReconcileTimeoutMs;
     this.staleRunningMs = options.staleRunningMs ?? defaultStaleRunningMs;
@@ -353,12 +374,45 @@ export class ReleaseService {
     return request;
   }
 
+  async devStatus(actor: ReleaseActor, context: ReleaseContext = {}): Promise<unknown> {
+    const status = await this.client.devStatus();
+    await this.audit(actor, 'release.dev-status', null, 'ok', context, {}, status);
+    return status;
+  }
+
+  async requestDevAction(
+    actor: ReleaseActor,
+    action: DevAction,
+    value: unknown,
+    context: ReleaseContext = {},
+  ): Promise<ReleaseRequestRecord> {
+    if (!isDevAction(action)) throw new HttpError(400, 'Unknown dev action.');
+    const input = value === undefined || value === null ? {} : object(value, ['reason']);
+    const reason = reasonInput(input.reason);
+    const status = await this.client.devStatus();
+    const fingerprint = devStatusFingerprint(status);
+    await this.audit(actor, 'release.dev-status', null, 'ok', context, {}, status);
+    const request = await this.createRequest({
+      action,
+      artifactId: null,
+      revision: null,
+      status: 'pending',
+      reason,
+      actor,
+      approval: true,
+      fingerprint,
+    });
+    await this.audit(actor, `release.${action}.request`, request, request.status, context,
+      { reason }, { approvalId: request.approvalId, fingerprint });
+    return request;
+  }
+
   async approve(actor: ReleaseActor, requestId: string, context: ReleaseContext = {}): Promise<ReleaseRequestRecord> {
     const request = await this.requireRequest(requestId);
     if (request.status !== 'pending') throw new HttpError(409, 'Release request is not pending.');
     if (request.consumedAt !== null) throw new HttpError(409, 'Release request was already consumed.');
-    if (request.action !== 'promote' && request.action !== 'rollback') {
-      throw new HttpError(409, 'Only promote and rollback requests require approval.');
+    if (request.action !== 'promote' && request.action !== 'rollback' && !isDevAction(request.action)) {
+      throw new HttpError(409, 'Only promote, rollback, and dev lifecycle requests require approval.');
     }
     if (this.isExpired(request)) {
       const now = this.timestamp();
@@ -372,7 +426,8 @@ export class ReleaseService {
       throw new HttpError(409, 'Release request expired.');
     }
     if (request.action === 'promote') await this.verifyPromotion(request);
-    else await this.verifyRollback(request);
+    else if (request.action === 'rollback') await this.verifyRollback(request);
+    else await this.verifyDev(request);
     const now = this.timestamp();
     const claimed = await this.persistence.updateRequest(request.id, {
       status: 'approved',
@@ -412,7 +467,8 @@ export class ReleaseService {
 
   private isExpired(request: ReleaseRequestRecord): boolean {
     const created = Date.parse(request.createdAt);
-    return Number.isFinite(created) && this.now() - created > this.approvalTtlMs;
+    const ttl = isDevAction(request.action) ? this.devApprovalTtlMs : this.approvalTtlMs;
+    return Number.isFinite(created) && this.now() - created > ttl;
   }
 
   private async createRequest(input: {
@@ -423,6 +479,7 @@ export class ReleaseService {
     reason: string;
     actor: ReleaseActor;
     approval?: boolean;
+    fingerprint?: string | null;
   }): Promise<ReleaseRequestRecord> {
     const now = this.timestamp();
     const record: ReleaseRequestRecord = {
@@ -436,6 +493,7 @@ export class ReleaseService {
       requestedById: input.actor.id,
       requestedByLabel: input.actor.label,
       approvalId: input.approval ? this.newId() : null,
+      fingerprint: input.fingerprint ?? null,
       resultJson: null,
       error: null,
       createdAt: now,
@@ -488,8 +546,16 @@ export class ReleaseService {
     try {
       if (request.action === 'promote') {
         result = await this.client.promote(request.artifactId!, request.approvalId!, request.id);
-      } else {
+      } else if (request.action === 'rollback') {
         result = await this.client.rollback(request.artifactId!, request.approvalId!, request.id);
+      } else if (request.action === 'dev-up') {
+        result = await this.client.devUp(request.approvalId!, request.id);
+      } else if (request.action === 'dev-down') {
+        result = await this.client.devDown(request.approvalId!, request.id);
+      } else if (request.action === 'dev-refresh') {
+        result = await this.client.devRefresh(request.approvalId!, request.id);
+      } else {
+        throw new HttpError(409, 'Release request does not require execution.');
       }
     } catch (cause) {
       status = 'failed';
@@ -549,6 +615,13 @@ export class ReleaseService {
     if (!status.healthy) throw new HttpError(409, 'The release service is not healthy.');
     if (request.revision && status.revision && status.revision !== request.revision) {
       throw new HttpError(409, 'Release service revision changed since approval was requested.');
+    }
+  }
+
+  private async verifyDev(request: ReleaseRequestRecord): Promise<void> {
+    const fingerprint = devStatusFingerprint(await this.client.devStatus());
+    if (!request.fingerprint || request.fingerprint !== fingerprint) {
+      throw new HttpError(409, 'Dev status changed since approval was requested.');
     }
   }
 }

@@ -1,2 +1,3 @@
-# Allow the forge host-ops service to run only the validated helper.
-forge ALL=(root) NOPASSWD: /usr/local/sbin/forge-hostops-helper
+# Allow the dedicated forge-hostops service user to run only the validated
+# helper. Do not add a broader rule or grant the user other sudo rights.
+forge-hostops ALL=(root) NOPASSWD: /usr/local/sbin/forge-hostops-helper

@@ -9,12 +9,15 @@ const maxValue = 32 * 1024;
 const sessionPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export const browserTargets = ['forge-dev', 'luce-dev'] as const;
+export const browserProdTargets = ['prod'] as const;
 export const browserViewports = ['desktop', 'mobile'] as const;
 export const browserColorSchemes = ['light', 'dark'] as const;
 export const browserButtons = ['left', 'right', 'middle'] as const;
 export const browserFormats = ['png', 'jpeg'] as const;
 
 export type BrowserTarget = typeof browserTargets[number];
+export type BrowserProdTarget = typeof browserProdTargets[number];
+export type BrowserAnyTarget = BrowserTarget | BrowserProdTarget;
 export type BrowserViewport = typeof browserViewports[number];
 export type BrowserColorScheme = typeof browserColorSchemes[number];
 export type BrowserButton = typeof browserButtons[number];
@@ -28,7 +31,7 @@ export interface BrowserServiceClientOptions {
 }
 
 export interface BrowserOpenInput {
-  target: BrowserTarget;
+  target: BrowserAnyTarget;
   path?: string;
   viewport?: BrowserViewport;
   colorScheme?: BrowserColorScheme;
@@ -119,6 +122,22 @@ function optionalBooleanInput(value: unknown, field: string): boolean | undefine
 export function browserOpenInput(value: unknown): BrowserOpenInput {
   const body = inputObject(value, ['target', 'path', 'viewport', 'colorScheme']);
   const target = choice(body.target, browserTargets, 'target');
+  const path = optionalPathInput(body.path);
+  const viewport = optionalChoice(body.viewport, browserViewports, 'viewport');
+  const colorScheme = optionalChoice(body.colorScheme, browserColorSchemes, 'colorScheme');
+  return {
+    target,
+    ...(path !== undefined ? { path } : {}),
+    ...(viewport !== undefined ? { viewport } : {}),
+    ...(colorScheme !== undefined ? { colorScheme } : {}),
+  };
+}
+
+export function browserProdOpenInput(value: unknown): BrowserOpenInput {
+  const body = inputObject(value, ['target', 'path', 'viewport', 'colorScheme']);
+  const target = body.target === undefined || body.target === null
+    ? 'prod'
+    : choice(body.target, browserProdTargets, 'target');
   const path = optionalPathInput(body.path);
   const viewport = optionalChoice(body.viewport, browserViewports, 'viewport');
   const colorScheme = optionalChoice(body.colorScheme, browserColorSchemes, 'colorScheme');

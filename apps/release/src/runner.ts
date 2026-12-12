@@ -11,6 +11,8 @@ const ARTIFACT_ID = /^[a-f0-9]{64}$/;
 const REVISION = /^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$/;
 const BACKUP_NAME = /^[0-9A-Za-z]+\.tar\.gz$/;
 const OUTPUT_LIMIT = 256 * 1024;
+const DEV_STATUS_TIMEOUT = 30_000;
+const DEV_MUTATION_TIMEOUT = 10 * 60 * 1000;
 
 interface ArtifactManifest {
   id?: string;
@@ -85,6 +87,41 @@ export interface RollbackResult {
   status: unknown;
 }
 
+export interface DevUnitState {
+  loadState: string;
+  activeState: string;
+  subState: string;
+}
+
+export interface DevAppStatus {
+  ok: boolean | null;
+  store: string | null;
+  graph: string | null;
+  environment: string | null;
+}
+
+export interface DevStatus {
+  artifactId: string | null;
+  evidenceAt: string | null;
+  units: Record<string, DevUnitState>;
+  app: DevAppStatus;
+  checkedAt: string;
+}
+
+export interface DevStatusResult {
+  dev: DevStatus;
+  fingerprint: string;
+}
+
+export interface DevActionResult extends DevStatusResult {
+  action: 'dev-up' | 'dev-down' | 'dev-refresh';
+  [key: string]: unknown;
+}
+
+export interface ReleaseRunnerOptions {
+  spawn?: typeof spawn;
+}
+
 export interface ReleaseService {
   status(): Promise<StatusResult>;
   artifact(id: string): Promise<ArtifactResult>;
@@ -92,6 +129,10 @@ export interface ReleaseService {
   deployDev(artifactId: string): Promise<DeployResult>;
   promote(artifactId: string, approvalId: string): Promise<PromoteResult>;
   rollback(backup: string, approvalId: string): Promise<RollbackResult>;
+  devStatus(): Promise<DevStatusResult>;
+  devUp(approvalId: string, requestId?: string): Promise<DevActionResult>;
+  devDown(approvalId: string, requestId?: string): Promise<DevActionResult>;
+  devRefresh(approvalId: string, requestId?: string): Promise<DevActionResult>;
 }
 
 function invalid(code: string, message: string): HttpError {
@@ -179,6 +220,14 @@ export function releaseScriptEnv(
     RELEASE_REPO_URL: config.repoUrl,
     RELEASE_ARTIFACT_ROOT: config.artifactRoot,
     DEV_ROOT: config.devRoot,
+    DEV_PORT: String(config.devPort),
+    DEV_HOST: config.devHost,
+    DEV_AGENT_HOST_PORT: String(config.devAgentHostPort),
+    DEV_GRAPH_HOST: config.devGraph.host,
+    DEV_GRAPH_USER: config.devGraph.user,
+    DEV_GRAPH_SSH_KEY: config.devGraph.sshKey,
+    DEV_GRAPH_KNOWN_HOSTS: config.devGraph.knownHosts,
+    DEV_GRAPH_REFRESH_SCRIPT: config.devGraph.refreshScript,
     PROD_ROOT: config.prodRoot,
     RELEASE_RESULT_FILE: resultFile,
     ...extraEnv,
@@ -188,9 +237,11 @@ export function releaseScriptEnv(
 
 export class ReleaseRunner implements ReleaseService {
   private readonly config: ReleaseConfig;
+  private readonly spawnImpl: typeof spawn;
 
-  constructor(config: ReleaseConfig) {
+  constructor(config: ReleaseConfig, options: ReleaseRunnerOptions = {}) {
     this.config = config;
+    this.spawnImpl = options.spawn ?? spawn;
   }
 
   async status(): Promise<StatusResult> {
@@ -262,6 +313,50 @@ export class ReleaseRunner implements ReleaseService {
       restored: String(field(result, 'restored', 'string')),
       status: result.status,
     };
+  }
+
+  async devStatus(): Promise<DevStatusResult> {
+    const result = record(await this.runScript(
+      'dev_status.py', [], {}, DEV_STATUS_TIMEOUT));
+    return this.devStatusResult(result);
+  }
+
+  async devUp(approvalId: string, requestId?: string): Promise<DevActionResult> {
+    return this.devAction('dev-up', 'dev_up.py', 'RELEASE_APPROVE_DEV_UP', approvalId, requestId);
+  }
+
+  async devDown(approvalId: string, requestId?: string): Promise<DevActionResult> {
+    return this.devAction('dev-down', 'dev_down.py', 'RELEASE_APPROVE_DEV_DOWN', approvalId, requestId);
+  }
+
+  async devRefresh(approvalId: string, requestId?: string): Promise<DevActionResult> {
+    return this.devAction('dev-refresh', 'dev_refresh.py', 'RELEASE_APPROVE_DEV_REFRESH', approvalId, requestId);
+  }
+
+  private async devAction(
+    action: DevActionResult['action'],
+    script: string,
+    approvalEnv: string,
+    approvalId: string,
+    requestId: string | undefined,
+  ): Promise<DevActionResult> {
+    const approval = validateApprovalId(approvalId);
+    const result = record(await this.runScript(script, [], {
+      [approvalEnv]: '1',
+      RELEASE_APPROVAL_ID: approval,
+      RELEASE_REQUEST_ID: requestId ?? '',
+    }, DEV_MUTATION_TIMEOUT));
+    const status = this.devStatusResult(result);
+    return { ...status, ...result, action, dev: status.dev, fingerprint: status.fingerprint };
+  }
+
+  private devStatusResult(result: Record<string, unknown>): DevStatusResult {
+    const dev = record(result.dev) as unknown as DevStatus;
+    const fingerprint = field(result, 'fingerprint', 'string');
+    if (typeof fingerprint !== 'string' || !ARTIFACT_ID.test(fingerprint)) {
+      throw new HttpError(500, 'invalid-result', 'Release script returned an invalid dev fingerprint.');
+    }
+    return { dev, fingerprint };
   }
 
   private async devState(): Promise<DevState> {
@@ -342,13 +437,14 @@ export class ReleaseRunner implements ReleaseService {
     script: string,
     args: string[],
     extraEnv: Record<string, string> = {},
+    timeoutMs?: number,
   ): Promise<unknown> {
     const temp = join(this.config.workRoot, 'tmp');
     await mkdir(temp, { recursive: true });
     const resultFile = join(temp, `result-${randomUUID()}.json`);
     const env = releaseScriptEnv(script, this.config, this.baseEnv(), temp, resultFile, extraEnv);
     try {
-      await this.spawnPython(join(SCRIPTS, script), args, env);
+      await this.spawnPython(join(SCRIPTS, script), args, env, timeoutMs);
       let raw: string;
       try {
         raw = await readFile(resultFile, 'utf8');
@@ -377,28 +473,51 @@ export class ReleaseRunner implements ReleaseService {
     return env;
   }
 
-  private async spawnPython(script: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  private async spawnPython(
+    script: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    timeoutMs?: number,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn('python3', ['-B', script, ...args], {
+      const child = this.spawnImpl('python3', ['-B', script, ...args], {
         cwd: SCRIPTS,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (work: () => void): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        work();
+      };
       const append = (chunk: Buffer): void => {
         if (output.length < OUTPUT_LIMIT) output += chunk.toString();
       };
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          finish(() => reject(new HttpError(
+            504, 'operation-timeout', `Release script timed out after ${Math.round(timeoutMs / 1000)}s.`)));
+        }, timeoutMs);
+        timer.unref();
+      }
       child.stdout.on('data', append);
       child.stderr.on('data', append);
       child.on('error', error => {
-        reject(new HttpError(500, 'spawn-failed', `Could not start python3: ${error.message}`));
+        finish(() => reject(new HttpError(500, 'spawn-failed', `Could not start python3: ${error.message}`)));
       });
       child.on('close', code => {
-        if (code === 0) {
-          resolve(output);
-          return;
-        }
-        reject(new HttpError(500, 'operation-failed', output.trim().slice(-2000) || 'Release script failed.'));
+        finish(() => {
+          if (code === 0) {
+            resolve(output);
+            return;
+          }
+          reject(new HttpError(500, 'operation-failed', output.trim().slice(-2000) || 'Release script failed.'));
+        });
       });
     });
   }

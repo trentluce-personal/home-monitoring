@@ -481,6 +481,43 @@ test('public origin allows the Cloudflare host, reports public access and does n
   assert.equal(local.data.publicAccess, false);
 });
 
+test('dev port origin allows the public site host for API reads and mutations', async (t) => {
+  const f = await fixture(t, {
+    PUBLIC_ORIGINS: 'https://dev.thelucelab.com,http://dev.thelucelab.com:3101',
+    PUBLIC_SITE_HOSTS: 'dev.thelucelab.com',
+  });
+  const headers = { Host: 'dev.thelucelab.com:3101' };
+
+  const status = await f.request('/api/auth/status', 'GET', undefined, headers);
+  assert.equal(status.status, 200);
+
+  const login = await f.request('/api/auth/login', 'POST', { username: 'owner', password: 'owner-password-1' }, {
+    ...headers,
+    Origin: 'http://dev.thelucelab.com:3101',
+  });
+  assert.notEqual(login.status, 403);
+
+  const wrongOrigin = await f.request('/api/auth/login', 'POST', { username: 'owner', password: 'owner-password-1' }, {
+    ...headers,
+    Origin: 'https://evil.example.com',
+  });
+  assert.equal(wrongOrigin.status, 403);
+});
+
+test('dev port host without the port origin is rejected with 403', async (t) => {
+  const f = await fixture(t, {
+    PUBLIC_ORIGINS: 'https://dev.thelucelab.com',
+    PUBLIC_SITE_HOSTS: 'dev.thelucelab.com',
+  });
+  const headers = { Host: 'dev.thelucelab.com:3101' };
+
+  assert.equal((await f.request('/api/auth/status', 'GET', undefined, headers)).status, 403);
+  assert.equal((await f.request('/api/auth/login', 'POST', { username: 'owner', password: 'owner-password-1' }, {
+    ...headers,
+    Origin: 'http://dev.thelucelab.com:3101',
+  })).status, 403);
+});
+
 test('live event stream sends ready and broadcasts backlog changes', async (t) => {
   const f = await fixture(t);
   async function within<T>(promise: Promise<T>, message: string): Promise<T> {

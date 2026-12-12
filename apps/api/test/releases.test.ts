@@ -295,6 +295,129 @@ test('rollback binds the release status revision and executes after approval', a
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
 });
 
+test('dev status needs read:release and dev mutations need release:operate', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.request('/api/agent/dev/status', 'GET', undefined, { token: f.other })).status, 403);
+  const status = await f.request('/api/agent/dev/status', 'GET', undefined, { token: f.reader });
+  assert.equal(status.status, 200);
+  assert.equal(status.data.fingerprint, 'fingerprint-dev');
+  assert.equal(status.data.dev.artifactId, 'artifact-dev');
+  assert.equal((await f.request('/api/agent/dev/up', 'POST', {}, { token: f.reader })).status, 403);
+  assert.equal((await f.request('/api/agent/dev/up', 'POST', {}, { token: f.other })).status, 403);
+  assert.equal(f.fake.state.calls.filter(call => call.method === 'POST' && call.path.startsWith('/dev-')).length, 0);
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.dev-status' && record.actorType === 'token'));
+});
+
+test('dev up stays pending until owner approval, then executes exactly once', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+
+  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'start dev' }, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const request = submitted.data.request;
+  assert.equal(request.status, 'pending');
+  assert.equal(request.action, 'dev-up');
+  assert.equal(request.fingerprint, 'fingerprint-dev');
+  assert.equal(request.reason, 'start dev');
+  assert.ok(request.approvalId);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
+
+  const agentList = await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader });
+  assert.ok(agentList.data.requests.some((candidate: { id: string }) => candidate.id === request.id));
+  const uiList = await f.request('/api/releases', 'GET', undefined, { cookie: owner.cookie });
+  assert.ok(uiList.data.requests.some((candidate: { id: string }) => candidate.id === request.id));
+
+  const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.ok(approved.data.request.consumedAt);
+  assert.equal(approved.data.request.decidedByLabel, 'owner');
+
+  const calls = f.fake.state.calls.filter(call => call.path === '/dev-up');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body, { approvalId: request.approvalId, requestId: request.id });
+
+  const duplicate = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(duplicate.status, 409);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 1);
+
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.dev-up.request' && record.status === 'pending'));
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.approve' && record.status === 'succeeded' && record.actorType === 'user'));
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.dev-up.request'));
+});
+
+test('an agent token cannot approve a dev request', async (t) => {
+  const f = await fixture(t);
+  await f.owner();
+  const submitted = await f.request('/api/agent/dev/down', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const denied = await f.request(`/api/releases/${submitted.data.request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(denied.status, 401);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 0);
+});
+
+test('owner rejection of a dev request executes nothing', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const submitted = await f.request('/api/agent/dev/down', 'POST', { reason: 'stop' }, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const requestId = submitted.data.request.id;
+
+  const rejected = await f.request(`/api/releases/${requestId}/reject`, 'POST', { reason: 'keep running' }, { cookie: owner.cookie });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 0);
+  assert.equal((await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie })).status, 409);
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.reject' && record.status === 'rejected'));
+});
+
+test('dev approval rejects a changed fingerprint without executing', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const submitted = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const requestId = submitted.data.request.id;
+
+  f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
+  const mismatch = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(mismatch.status, 409);
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'pending');
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-refresh').length, 0);
+});
+
+test('expired dev requests cannot be approved', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const requestId = submitted.data.request.id;
+  const stored = f.releasePersistence.requestsById.get(requestId);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+
+  const expired = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(expired.status, 409);
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'expired');
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
+  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.expire' && record.status === 'expired'));
+});
+
+test('ui dev routes read status and create pending requests for admins', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const status = await f.request('/api/dev/status', 'GET', undefined, { cookie: owner.cookie });
+  assert.equal(status.status, 200);
+  assert.equal(status.data.fingerprint, 'fingerprint-dev');
+
+  const submitted = await f.request('/api/dev/refresh', 'POST', { reason: 'ui refresh' }, { cookie: owner.cookie });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.data.request.action, 'dev-refresh');
+  assert.equal(submitted.data.request.status, 'pending');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-refresh').length, 0);
+});
+
 function runningRequest(
   id: string,
   action: ReleaseRequestRecord['action'],
@@ -311,6 +434,7 @@ function runningRequest(
     requestedById: 'token-1',
     requestedByLabel: 'operator',
     approvalId: null,
+    fingerprint: null,
     resultJson: null,
     error: null,
     createdAt,

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildTargetUrl,
   isAllowedRequestUrl,
+  isReadOnlyMethod,
+  isReadOnlyTarget,
   validateBoolean,
   validateButton,
   validateColorScheme,
@@ -13,18 +15,36 @@ import {
   validateSessionId,
   validateTarget,
   validateViewport,
+  type Target,
 } from '../src/allowlist.ts';
 
 const targets = {
   forgeDevUrl: 'http://127.0.0.1:3101',
   luceDevUrl: 'http://dev.thelucelab.com:3101',
+  prodUrl: 'http://127.0.0.1:3001',
 };
 
-test('accepts only the two dev targets', () => {
+test('accepts the dev targets and prod', () => {
   assert.equal(validateTarget('forge-dev'), 'forge-dev');
   assert.equal(validateTarget('luce-dev'), 'luce-dev');
-  for (const value of ['prod', 'forge', 'forge-dev ', '', null, undefined, 1]) {
-    assert.throws(() => validateTarget(value), /forge-dev or luce-dev/);
+  assert.equal(validateTarget('prod'), 'prod');
+  for (const value of ['forge', 'forge-dev ', '', null, undefined, 1]) {
+    assert.throws(() => validateTarget(value), /forge-dev, luce-dev, or prod/);
+  }
+});
+
+test('marks only prod as read-only', () => {
+  assert.equal(isReadOnlyTarget('prod'), true);
+  assert.equal(isReadOnlyTarget('forge-dev'), false);
+  assert.equal(isReadOnlyTarget('luce-dev'), false);
+});
+
+test('allows only idempotent methods for read-only targets', () => {
+  for (const method of ['GET', 'HEAD', 'OPTIONS', 'get', 'head', 'options']) {
+    assert.equal(isReadOnlyMethod(method), true, method);
+  }
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT', 'TRACE', 'post']) {
+    assert.equal(isReadOnlyMethod(method), false, method);
   }
 });
 
@@ -70,20 +90,43 @@ test('resolves target URLs without leaving the target origin', () => {
     buildTargetUrl('luce-dev', '/', targets),
     'http://dev.thelucelab.com:3101/',
   );
+  assert.equal(
+    buildTargetUrl('prod', '/api/status', targets),
+    'http://127.0.0.1:3001/api/status',
+  );
 });
 
-test('allows only requests on configured target origins', () => {
-  for (const url of [
-    'http://127.0.0.1:3101/',
-    'http://127.0.0.1:3101/assets/app.js',
-    'http://dev.thelucelab.com:3101/login',
-  ]) {
-    assert.equal(isAllowedRequestUrl(url, targets), true, url);
+test('allows only requests on the session target origin', () => {
+  const allowed: Array<[Target, string]> = [
+    ['forge-dev', 'http://127.0.0.1:3101/'],
+    ['forge-dev', 'http://127.0.0.1:3101/assets/app.js'],
+    ['luce-dev', 'http://dev.thelucelab.com:3101/login'],
+    ['prod', 'http://127.0.0.1:3001/'],
+    ['prod', 'http://127.0.0.1:3001/api/status'],
+  ];
+  for (const [target, url] of allowed) {
+    assert.equal(isAllowedRequestUrl(url, target, targets), true, `${target} ${url}`);
   }
+
+  const crossTarget: Array<[Target, string]> = [
+    ['forge-dev', 'http://127.0.0.1:3001/'],
+    ['forge-dev', 'http://dev.thelucelab.com:3101/'],
+    ['luce-dev', 'http://127.0.0.1:3001/'],
+    ['luce-dev', 'http://127.0.0.1:3101/'],
+    ['prod', 'http://127.0.0.1:3101/'],
+    ['prod', 'http://dev.thelucelab.com:3101/'],
+  ];
+  for (const [target, url] of crossTarget) {
+    assert.equal(isAllowedRequestUrl(url, target, targets), false, `${target} ${url}`);
+  }
+
   for (const url of [
     'http://127.0.0.1:3102/',
+    'http://127.0.0.1:3002/',
     'http://127.0.0.1:3101.evil.example/',
     'https://dev.thelucelab.com:3101/',
+    'https://127.0.0.1:3001/',
+    'http://127.0.0.1:3001.evil.example/',
     'http://evil.example/',
     'file:///etc/passwd',
     'data:text/html,hello',
@@ -92,7 +135,7 @@ test('allows only requests on configured target origins', () => {
     'blob:http://127.0.0.1:3101/id',
     'not a url',
   ]) {
-    assert.equal(isAllowedRequestUrl(url, targets), false, url);
+    assert.equal(isAllowedRequestUrl(url, 'forge-dev', targets), false, url);
   }
 });
 

@@ -30,6 +30,12 @@ import type {
   HostRequest,
   HostRequestPatch,
 } from '../src/hostops-store.ts';
+import type {
+  BrowserProdAuditRecord,
+  BrowserProdPersistence,
+  BrowserProdRequestPatch,
+  BrowserProdRequestRecord,
+} from '../src/browser-prod-store.ts';
 import { HttpError } from '../src/validation.ts';
 
 export async function listen(server: Server): Promise<number> {
@@ -280,6 +286,49 @@ export class MemoryHostops implements HostPersistence {
   }
 }
 
+export class MemoryBrowserProd implements BrowserProdPersistence {
+  requestsById = new Map<string, BrowserProdRequestRecord>();
+  auditList: BrowserProdAuditRecord[] = [];
+
+  async requests(limit: number) {
+    return [...this.requestsById.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map(record => ({ ...record }));
+  }
+
+  async request(id: string) {
+    const record = this.requestsById.get(id);
+    return record ? { ...record } : null;
+  }
+
+  async createRequest(record: BrowserProdRequestRecord) {
+    this.requestsById.set(record.id, { ...record });
+    return { ...record };
+  }
+
+  async updateRequest(id: string, patch: BrowserProdRequestPatch, expect?: { status?: BrowserProdRequestRecord['status']; consumedAt?: null }) {
+    const current = this.requestsById.get(id);
+    if (!current) return null;
+    if (expect?.status !== undefined && current.status !== expect.status) return null;
+    if (expect?.consumedAt === null && current.consumedAt !== null) return null;
+    const next: BrowserProdRequestRecord = { ...current };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value;
+    }
+    this.requestsById.set(id, next);
+    return { ...next };
+  }
+
+  async createAudit(record: BrowserProdAuditRecord) {
+    this.auditList.push({ ...record });
+  }
+
+  async audits(limit: number) {
+    return this.auditList.slice(-limit).reverse().map(record => ({ ...record }));
+  }
+}
+
 export class MemoryAuth implements AuthPersistence {
   userRecords = new Map<string, ForgeUserRecord>();
   sessionRecords = new Map<string, ForgeSessionRecord>();
@@ -353,6 +402,7 @@ export interface FakeReleaseState {
   artifacts: Map<string, FakeReleaseArtifact>;
   results: Map<string, unknown>;
   status: Record<string, unknown>;
+  devStatus: Record<string, unknown>;
   calls: FakeReleaseCall[];
 }
 
@@ -361,6 +411,19 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     artifacts: new Map(),
     results: new Map(),
     status: { ok: true, status: 'ok', revision: 'dev-revision' },
+    devStatus: {
+      ok: true,
+      dev: {
+        artifactId: 'artifact-dev',
+        evidenceAt: '2026-12-10T00:00:00.000Z',
+        units: {
+          'forge-dev.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
+        },
+        app: { ok: true, store: 'neo4j', graph: 'connected', environment: 'dev' },
+        checkedAt: '2026-12-10T00:00:00.000Z',
+      },
+      fingerprint: 'fingerprint-dev',
+    },
     calls: [],
   };
   const server = createServer(async (request, response) => {
@@ -382,6 +445,10 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     response.setHeader('Content-Type', 'application/json');
     if (url.pathname === '/status' && request.method === 'GET') {
       response.end(JSON.stringify(state.status));
+      return;
+    }
+    if (url.pathname === '/dev-status' && request.method === 'GET') {
+      response.end(JSON.stringify(state.devStatus));
       return;
     }
     const artifactMatch = /^\/artifacts\/([^/]+)$/.exec(url.pathname);
@@ -430,6 +497,18 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     }
     if (url.pathname === '/rollback' && request.method === 'POST') {
       response.end(JSON.stringify({ ok: true, ...payload }));
+      return;
+    }
+    const devMatch = /^\/dev-(up|down|refresh)$/.exec(url.pathname);
+    if (devMatch && request.method === 'POST') {
+      response.end(JSON.stringify({
+        ok: true,
+        operation: `dev-${devMatch[1]}`,
+        action: `dev-${devMatch[1]}`,
+        dev: state.devStatus.dev,
+        fingerprint: state.devStatus.fingerprint,
+        ...payload,
+      }));
       return;
     }
     response.writeHead(404);
@@ -532,6 +611,107 @@ export function fakeHostopsService(token: string): { server: Server; state: Fake
     }
     response.writeHead(404);
     response.end(JSON.stringify({ error: 'not found' }));
+  });
+  return { server, state };
+}
+
+export interface FakeBrowserCall {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+export interface FakeBrowserError {
+  status: number;
+  body: unknown;
+}
+
+export interface FakeBrowserState {
+  calls: FakeBrowserCall[];
+  sessions: unknown[];
+  responses: Record<string, unknown>;
+  error: FakeBrowserError | null;
+}
+
+export function fakeBrowserService(token: string): { server: Server; state: FakeBrowserState } {
+  const state: FakeBrowserState = {
+    calls: [],
+    sessions: [{
+      id: 'session-1',
+      target: 'forge-dev',
+      path: '/',
+      url: 'http://127.0.0.1:3101/',
+      title: 'Forge',
+      viewport: 'desktop',
+      colorScheme: 'light',
+      actions: 0,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      expiresAt: new Date().toISOString(),
+    }],
+    responses: {
+      open: {
+        session: {
+          id: 'session-1',
+          target: 'forge-dev',
+          path: '/',
+          url: 'http://127.0.0.1:3101/',
+          title: 'Forge',
+          viewport: 'desktop',
+          colorScheme: 'light',
+        },
+      },
+      screenshot: {
+        screenshot: {
+          mimeType: 'image/png',
+          data: 'c2NyZWVuc2hvdA==',
+          width: 1440,
+          height: 900,
+          bytes: 12,
+          sha256: 'abc123',
+        },
+        page: { url: 'http://127.0.0.1:3101/', title: 'Forge' },
+      },
+      click: { sessionId: 'session-1', selector: '#go', action: 'click' },
+      fill: { sessionId: 'session-1', selector: '#name', action: 'fill', valueLength: 4 },
+      text: { sessionId: 'session-1', selector: null, text: 'Example Domain' },
+      close: { ok: true, sessionId: 'session-1' },
+    },
+    error: null,
+  };
+  const server = createServer(async (request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401);
+      response.end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let body: unknown = null;
+    if (raw) {
+      try { body = JSON.parse(raw); }
+      catch { body = raw; }
+    }
+    state.calls.push({ method: request.method ?? '', path: url.pathname, body });
+    response.setHeader('Content-Type', 'application/json');
+    if (state.error) {
+      response.writeHead(state.error.status);
+      response.end(JSON.stringify(state.error.body));
+      return;
+    }
+    if (url.pathname === '/sessions' && request.method === 'GET') {
+      response.end(JSON.stringify({ sessions: state.sessions }));
+      return;
+    }
+    const key = url.pathname.slice(1);
+    if (request.method === 'POST' && state.responses[key] !== undefined) {
+      response.end(JSON.stringify(state.responses[key]));
+      return;
+    }
+    response.writeHead(404);
+    response.end(JSON.stringify({ ok: false, error: { code: 'not-found', message: 'Not found.' } }));
   });
   return { server, state };
 }

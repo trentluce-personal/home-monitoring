@@ -21,6 +21,7 @@ import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
 import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
 import { HostopsServiceClient } from './hostops-service.ts';
+import { BrowserProdService } from './browser-prod.ts';
 import {
   BrowserServiceClient,
   browserClickInput,
@@ -53,7 +54,9 @@ function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
   if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
+  if (/^\/api\/(agent\/)?dev(\/|$)/.test(path)) return ['release'];
   if (/^\/api\/(agent\/)?hostops(\/|$)/.test(path)) return ['hostops'];
+  if (/^\/api\/(agent\/)?browser-prod(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/agent\/browser(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
   if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
@@ -306,8 +309,12 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
     return /^\/api\/releases\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
+  if (pathname === '/api/dev' || pathname.startsWith('/api/dev/')) return 'admin';
   if (pathname === '/api/hostops' || pathname.startsWith('/api/hostops/')) {
     return /^\/api\/hostops\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
+  }
+  if (pathname === '/api/browser-prod' || pathname.startsWith('/api/browser-prod/')) {
+    return /^\/api\/browser-prod\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
   return 'write';
@@ -451,6 +458,9 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     baseUrl: env.BROWSER_SERVICE_URL,
     token: env.BROWSER_SERVICE_TOKEN,
   });
+  const browserProd = backlog.browserProd
+    ? new BrowserProdService(backlog.browserProd, browserClient, releaseClient)
+    : undefined;
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();
@@ -458,6 +468,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     if (!forge) return {};
     const wanted: Record<string, string> = {
       GITHUB_TOKEN: 'github-token',
+      GITHUB_PUSH_TOKEN: 'github-push-token',
       FORGE_ACCESS_CLIENT_ID: 'forge-access-client-id',
       FORGE_ACCESS_CLIENT_SECRET: 'forge-access-client-secret',
       FORGE_AGENT_TOKEN: 'forge-agent-token',
@@ -602,6 +613,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
   }
   function tokenHostActor(record: { id: string; name: string }) {
+    return { type: 'token' as const, id: record.id, label: record.name };
+  }
+  function requireBrowserProd() {
+    if (!browserProd) throw new HttpError(503, 'Prod browser requests require the Neo4j store.');
+    return browserProd;
+  }
+  function userBrowserProdActor(user: ForgeUserRecord | null) {
+    return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
+  }
+  function tokenBrowserProdActor(record: { id: string; name: string }) {
     return { type: 'token' as const, id: record.id, label: record.name };
   }
   async function agentAudit(record: { id: string; name: string }, request: IncomingMessage, action: string, environmentId: string | null = null, keyCount = 0) {
@@ -1215,6 +1236,20 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, { available: true, connected: !result.error, ...result });
         return;
       }
+      if (url.pathname === '/api/agent/dev/status' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
+        const status = await requireReleases().devStatus(tokenReleaseActor(record), meta);
+        await agentAudit(record, request, 'release.dev-status', null, 0);
+        return json(response, 200, status);
+      }
+      const agentDevMatch = /^\/api\/agent\/dev\/(up|down|refresh)$/.exec(url.pathname);
+      if (agentDevMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const action = `dev-${agentDevMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
+        const release = await requireReleases().requestDevAction(tokenReleaseActor(record), action, await optionalBody(request), meta);
+        await agentAudit(record, request, `release.${action}.request`, null, 1);
+        return json(response, 200, { request: release });
+      }
       if (url.pathname === '/api/agent/releases' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1346,6 +1381,42 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'browser.sessions');
         return json(response, 200, result);
       }
+      if (url.pathname === '/api/agent/browser/prod/open' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const browserRequest = await requireBrowserProd().requestOpen(
+          tokenBrowserProdActor(record),
+          await optionalBody(request),
+          meta,
+        );
+        await agentAudit(record, request, 'browser.prod.request', null, 1);
+        return json(response, 200, { request: browserRequest });
+      }
+      if (url.pathname === '/api/agent/browser/prod' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireBrowserProd().list(tokenBrowserProdActor(record), limit, meta);
+        await agentAudit(record, request, 'browser.prod.list', null, requests.length);
+        return json(response, 200, { requests });
+      }
+      const agentBrowserProdMatch = /^\/api\/agent\/browser\/prod\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentBrowserProdMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const browserRequest = await requireBrowserProd().get(tokenBrowserProdActor(record), agentBrowserProdMatch[1]!, meta);
+        await agentAudit(record, request, 'browser.prod.get', null, 1);
+        return json(response, 200, { request: browserRequest });
+      }
+      if (url.pathname === '/api/dev/status' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const status = await requireReleases().devStatus(userReleaseActor(user), meta);
+        return json(response, 200, status);
+      }
+      const devMatch = /^\/api\/dev\/(up|down|refresh)$/.exec(url.pathname);
+      if (devMatch && method === 'POST') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const action = `dev-${devMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
+        const release = await requireReleases().requestDevAction(userReleaseActor(user), action, await optionalBody(request), meta);
+        return json(response, 200, { request: release });
+      }
       if (url.pathname === '/api/releases' && method === 'GET') {
         const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1422,6 +1493,31 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         const hostRequest = await requireHostops().reject(userHostActor(user), requestId, await optionalBody(request), meta);
         return json(response, 200, { request: hostRequest });
+      }
+      if (url.pathname === '/api/browser-prod' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireBrowserProd().list(userBrowserProdActor(user), limit, meta);
+        return json(response, 200, { requests });
+      }
+      const browserProdMatch = /^\/api\/browser-prod\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (browserProdMatch && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const browserRequest = await requireBrowserProd().get(userBrowserProdActor(user), browserProdMatch[1]!, meta);
+        return json(response, 200, { request: browserRequest });
+      }
+      const browserProdDecisionMatch = /^\/api\/browser-prod\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (browserProdDecisionMatch && method === 'POST') {
+        if (!authEnabled || !auth) throw new HttpError(403, 'Prod browser approval requires an authenticated owner.');
+        const user = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        requireAuth().requireCapability(user, 'owner');
+        const requestId = browserProdDecisionMatch[1]!;
+        if (browserProdDecisionMatch[2] === 'approve') {
+          const browserRequest = await requireBrowserProd().approve(userBrowserProdActor(user), requestId, meta);
+          return json(response, 200, { request: browserRequest });
+        }
+        const browserRequest = await requireBrowserProd().reject(userBrowserProdActor(user), requestId, await optionalBody(request), meta);
+        return json(response, 200, { request: browserRequest });
       }
       if (url.pathname === '/api/vault/status' && method === 'GET') {
         if (!vault) return json(response, 200, { available: false, configured: false, unlocked: false, idleTimeoutMs: 0 });

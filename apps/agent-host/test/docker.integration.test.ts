@@ -19,6 +19,7 @@ test('creates, proxies, stops, starts, and deletes a workspace', { skip: !enable
     port: 0,
     image: process.env.AGENT_IMAGE?.trim() || 'forge-agent-runtime:latest',
     workspaceRoot: root,
+    repoCacheRoot: join(root, '_cache'),
     memoryLimit: '1g',
     cpuLimit: '1',
     pidsLimit: 256,

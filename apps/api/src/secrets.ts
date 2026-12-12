@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import type { AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { HttpError, id, text } from './validation.ts';
 
-export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph', 'read:release', 'release:operate', 'read:host', 'host:operate', 'read:browser', 'browser:use'] as const;
+export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph', 'read:release', 'release:operate', 'read:host', 'host:operate', 'read:browser', 'browser:use', 'browser:prod'] as const;
 export type SecretScope = typeof secretScopes[number];
 
 const defaultTokenScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'] as const;
@@ -14,7 +14,7 @@ function scopeSatisfies(granted: string[], required: SecretScope): boolean {
     || (required === 'read:backlog' && granted.includes('write:backlog'))
     || (required === 'read:release' && granted.includes('release:operate'))
     || (required === 'read:host' && granted.includes('host:operate'))
-    || (required === 'read:browser' && granted.includes('browser:use'));
+    || (required === 'read:browser' && (granted.includes('browser:use') || granted.includes('browser:prod')));
 }
 export type SecretEnvFormat = 'dotenv' | 'shell';
 

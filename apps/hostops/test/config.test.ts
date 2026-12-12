@@ -20,6 +20,13 @@ test('applies the shared contract defaults', () => {
   assert.equal(config.helper, '/usr/local/sbin/forge-hostops-helper');
   assert.equal(config.logLinesMax, 500);
   assert.equal(config.logBytesMax, 262144);
+  assert.deepEqual(config.agentHost, {
+    address: '192.168.1.12',
+    user: 'forge-hostops',
+    key: '/etc/forge-hostops/agent-host_ed25519',
+    knownHosts: '/etc/forge-hostops/known_hosts',
+    connectTimeoutSec: 5,
+  });
 });
 
 test('reads overrides and derives result paths from the work root', () => {
@@ -31,6 +38,11 @@ test('reads overrides and derives result paths from the work root', () => {
     HOSTOPS_HELPER: '/tmp/helper',
     HOSTOPS_LOG_LINES_MAX: '250',
     HOSTOPS_LOG_BYTES_MAX: '1024',
+    HOSTOPS_AGENT_HOST_ADDR: 'agent-host.lan',
+    HOSTOPS_AGENT_HOST_USER: 'hostops',
+    HOSTOPS_AGENT_HOST_KEY: '/tmp/key',
+    HOSTOPS_AGENT_HOST_KNOWN_HOSTS: '/tmp/known_hosts',
+    HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT: '9',
   });
   assert.equal(config.host, '::1');
   assert.equal(config.port, 4000);
@@ -40,6 +52,13 @@ test('reads overrides and derives result paths from the work root', () => {
   assert.equal(config.helper, '/tmp/helper');
   assert.equal(config.logLinesMax, 250);
   assert.equal(config.logBytesMax, 1024);
+  assert.deepEqual(config.agentHost, {
+    address: 'agent-host.lan',
+    user: 'hostops',
+    key: '/tmp/key',
+    knownHosts: '/tmp/known_hosts',
+    connectTimeoutSec: 9,
+  });
 });
 
 test('rejects non-loopback hosts and invalid ports', () => {
@@ -52,13 +71,27 @@ test('rejects non-loopback hosts and invalid ports', () => {
 test('rejects relative paths', () => {
   assert.throws(() => loadConfig({ ...base, HOSTOPS_WORK_ROOT: 'relative' }), /absolute/);
   assert.throws(() => loadConfig({ ...base, HOSTOPS_HELPER: 'relative' }), /absolute/);
+  assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_KEY: 'relative' }), /absolute/);
+  assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_KNOWN_HOSTS: 'relative' }), /absolute/);
 });
 
-test('rejects out-of-range log limits', () => {
+test('rejects unsafe agent-host addresses and users', () => {
+  for (const value of ['-oProxyCommand=evil', 'host name', 'host\nname', '..', '.hidden']) {
+    assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_ADDR: value }), /HOSTOPS_AGENT_HOST_ADDR/);
+  }
+  for (const value of ['-root', 'Root', 'bad user', 'user;id', 'a'.repeat(33)]) {
+    assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_USER: value }), /HOSTOPS_AGENT_HOST_USER/);
+  }
+});
+
+test('rejects out-of-range log limits and connect timeout', () => {
   assert.throws(() => loadConfig({ ...base, HOSTOPS_LOG_LINES_MAX: '0' }), /HOSTOPS_LOG_LINES_MAX/);
   assert.throws(() => loadConfig({ ...base, HOSTOPS_LOG_LINES_MAX: '501' }), /HOSTOPS_LOG_LINES_MAX/);
   assert.throws(() => loadConfig({ ...base, HOSTOPS_LOG_BYTES_MAX: '0' }), /HOSTOPS_LOG_BYTES_MAX/);
   assert.throws(() => loadConfig({ ...base, HOSTOPS_LOG_BYTES_MAX: '262145' }), /HOSTOPS_LOG_BYTES_MAX/);
+  assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT: '0' }), /CONNECT_TIMEOUT/);
+  assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT: '61' }), /CONNECT_TIMEOUT/);
+  assert.throws(() => loadConfig({ ...base, HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT: '1.5' }), /CONNECT_TIMEOUT/);
 });
 
 test('rejects control characters in the token', () => {

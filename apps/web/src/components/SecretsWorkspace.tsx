@@ -31,6 +31,7 @@ const additionalScopes = [
   { value: 'host:operate', label: 'Operate hosts', description: 'Request restarts for owner approval' },
   { value: 'read:browser', label: 'Read browser', description: 'Open dev targets, capture screenshots, read text, and list sessions' },
   { value: 'browser:use', label: 'Use browser', description: 'Click and fill on allowlisted dev targets (includes read:browser)' },
+  { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
 ];
 
 function message(cause: unknown, fallback: string) {

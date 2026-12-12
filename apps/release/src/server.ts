@@ -28,6 +28,7 @@ interface AuditEntry {
   requestId?: string;
   artifactId?: string;
   revision?: string;
+  approvalId?: string;
   status: string;
   error?: string;
 }
@@ -36,6 +37,7 @@ interface OperationMeta {
   requestId?: string;
   artifactId?: string;
   revision?: string;
+  approvalId?: string;
 }
 
 interface StoredResult {
@@ -66,6 +68,10 @@ function operationFor(path: string, method: string): string {
   if (path === '/deploy-dev' && method === 'POST') return 'deploy-dev';
   if (path === '/promote' && method === 'POST') return 'promote';
   if (path === '/rollback' && method === 'POST') return 'rollback';
+  if (path === '/dev-status' && method === 'GET') return 'dev-status';
+  if (path === '/dev-up' && method === 'POST') return 'dev-up';
+  if (path === '/dev-down' && method === 'POST') return 'dev-down';
+  if (path === '/dev-refresh' && method === 'POST') return 'dev-refresh';
   return 'request';
 }
 
@@ -213,6 +219,13 @@ export function createReleaseServer(
         return;
       }
 
+      if (path === '/dev-status') {
+        if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
+        const result = await service.devStatus();
+        json(response, 200, { ok: true, dev: result.dev, fingerprint: result.fingerprint });
+        return;
+      }
+
       const artifactMatch = /^\/artifacts\/([^/]+)$/.exec(path);
       if (artifactMatch) {
         if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
@@ -275,6 +288,23 @@ export function createReleaseServer(
         const result = await runOperation('rollback', requestId, { requestId },
           () => service.rollback(backup, approvalId));
         json(response, 200, { ok: true, operation: 'rollback', ...result });
+        return;
+      }
+
+      const devOperation = /^\/dev-(up|down|refresh)$/.exec(path);
+      if (devOperation) {
+        if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
+        const operation = `dev-${devOperation[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
+        const body = objectBody(await readJson(request));
+        const requestId = bodyRequestId(body, request);
+        const approvalId = validateApprovalId(body.approvalId);
+        const work = operation === 'dev-up'
+          ? () => service.devUp(approvalId, requestId)
+          : operation === 'dev-down'
+            ? () => service.devDown(approvalId, requestId)
+            : () => service.devRefresh(approvalId, requestId);
+        const result = await runOperation(operation, requestId, { requestId, approvalId }, work);
+        json(response, 200, { ok: true, operation, ...result });
         return;
       }
 

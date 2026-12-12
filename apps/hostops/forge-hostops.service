@@ -5,21 +5,23 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# First slice runs as forge. Dedicated-user hardening is a follow-up.
-User=forge
-Group=forge
-Environment=HOME=/home/forge
-Environment=PATH=/home/forge/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Dedicated unprivileged user. The service calls the root-owned helper through
+# passwordless `sudo -n`, so it must not be granted other sudo rights.
+User=forge-hostops
+Group=forge-hostops
+Environment=HOME=/srv/forge-hostops/home
+Environment=PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 EnvironmentFile=/etc/forge-hostops/forge-hostops.env
-# Install apps/hostops/dist at /srv/forge-hostops/app/dist. The service calls
-# the root-owned helper through passwordless `sudo -n`; do not add
-# NoNewPrivileges=yes, which blocks setuid sudo.
+# Install apps/hostops/dist at /srv/forge-hostops/app/dist. The runtime is a
+# system Node 24 at /usr/local/bin/node so the service does not need per-user
+# mise trust or a writable tool cache.
 WorkingDirectory=/srv/forge-hostops/app
-ExecStart=/home/forge/.local/bin/mise exec -- node dist/index.js
+ExecStart=/usr/local/bin/node dist/index.js
 UMask=0077
 PrivateTmp=yes
-ProtectSystem=full
+ProtectSystem=strict
 ReadWritePaths=/srv/forge-hostops
+# Do not add NoNewPrivileges=yes: the helper is reached through setuid sudo.
 Restart=always
 RestartSec=2
 

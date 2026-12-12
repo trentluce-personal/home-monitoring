@@ -376,6 +376,49 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('dev_status', {
+    description: 'Read dev lifecycle status (dev only, never prod).',
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/dev/status'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('dev_up', {
+    description: 'Request starting the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
+    inputSchema: { reason: z.string().optional().describe('Reason for starting dev') },
+  }, async ({ reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/up', { reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('dev_down', {
+    description: 'Request stopping the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
+    inputSchema: { reason: z.string().optional().describe('Reason for stopping dev') },
+  }, async ({ reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/down', { reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('dev_refresh', {
+    description: 'Request refreshing the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
+    inputSchema: { reason: z.string().optional().describe('Reason for refreshing dev') },
+  }, async ({ reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/refresh', { reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   server.registerTool('host_inventory', {
     description: 'List managed hosts and their units.',
   }, async () => {
@@ -584,6 +627,44 @@ function createMcpServer(token: string): McpServer {
   }, async () => {
     try {
       return text(JSON.stringify(await readJson(token, '/api/agent/browser/sessions'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_prod_open_request', {
+    description: 'Request a read-only prod browser session. Nothing opens until the owner approves. After approval, use browser_screenshot, browser_text, or browser_close on the returned session id; never click or fill on prod.',
+    inputSchema: {
+      path: z.string().optional().describe('Path to open'),
+      viewport: z.enum(['desktop', 'mobile']).optional().describe('Viewport preset'),
+      colorScheme: z.enum(['light', 'dark']).optional().describe('Preferred color scheme'),
+      reason: z.string().optional().describe('Reason for the prod read-only session'),
+    },
+  }, async ({ path, viewport, colorScheme, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/browser/prod/open', { path, viewport, colorScheme, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_prod_requests', {
+    description: 'List prod browser open requests. The prod target is read-only and requires owner approval.',
+    inputSchema: {},
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/browser/prod'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_prod_request', {
+    description: 'Read one prod browser open request. Nothing opens until the owner approves.',
+    inputSchema: { id: z.string().describe('Prod browser request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await readJson(token, `/api/agent/browser/prod/${encodeURIComponent(id)}`), null, 2));
     } catch (error) {
       return failure(error);
     }

@@ -19,6 +19,7 @@ import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, Ca
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import type { ReleaseAction, ReleaseActorType, ReleaseAuditRecord, ReleasePersistence, ReleaseRequestPatch, ReleaseRequestRecord, ReleaseStatus } from './release-store.ts';
 import type { HostAction, HostActorType, HostAudit, HostPersistence, HostRequest, HostRequestPatch, HostStatus } from './hostops-store.ts';
+import type { BrowserProdAction, BrowserProdActorType, BrowserProdAuditRecord, BrowserProdColorScheme, BrowserProdPersistence, BrowserProdRequestPatch, BrowserProdRequestRecord, BrowserProdStatus, BrowserProdTarget, BrowserProdViewport } from './browser-prod-store.ts';
 import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
 import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import type { Project, Tag, Task } from './store.ts';
@@ -463,6 +464,7 @@ function releaseRequestFrom(value: unknown): ReleaseRequestRecord {
     requestedById: String(p.requestedById),
     requestedByLabel: String(p.requestedByLabel),
     approvalId: p.approvalId == null ? null : String(p.approvalId),
+    fingerprint: p.fingerprint == null ? null : String(p.fingerprint),
     resultJson: p.resultJson == null ? null : String(p.resultJson),
     error: p.error == null ? null : String(p.error),
     createdAt: String(p.createdAt),
@@ -527,6 +529,52 @@ function hostAuditFrom(value: unknown): HostAudit {
     requestId: p.requestId == null ? null : String(p.requestId),
     host: p.host == null ? null : String(p.host),
     unit: p.unit == null ? null : String(p.unit),
+    status: p.status == null ? null : String(p.status),
+    requestJson: p.requestJson == null ? '' : String(p.requestJson),
+    resultJson: p.resultJson == null ? '' : String(p.resultJson),
+    ip: p.ip == null ? '' : String(p.ip),
+    userAgent: p.userAgent == null ? '' : String(p.userAgent),
+    createdAt: String(p.createdAt),
+  };
+}
+
+function browserProdRequestFrom(value: unknown): BrowserProdRequestRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    action: String(p.action) as BrowserProdAction,
+    target: String(p.target) as BrowserProdTarget,
+    path: p.path == null ? '/' : String(p.path),
+    viewport: String(p.viewport) as BrowserProdViewport,
+    colorScheme: String(p.colorScheme) as BrowserProdColorScheme,
+    reason: p.reason == null ? '' : String(p.reason),
+    status: String(p.status) as BrowserProdStatus,
+    requestedByType: String(p.requestedByType) as BrowserProdActorType,
+    requestedById: String(p.requestedById),
+    requestedByLabel: String(p.requestedByLabel),
+    approvalId: p.approvalId == null ? null : String(p.approvalId),
+    prodRevision: p.prodRevision == null ? '' : String(p.prodRevision),
+    sessionId: p.sessionId == null ? null : String(p.sessionId),
+    resultJson: p.resultJson == null ? null : String(p.resultJson),
+    error: p.error == null ? null : String(p.error),
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    decidedAt: p.decidedAt == null ? null : String(p.decidedAt),
+    decidedByLabel: p.decidedByLabel == null ? null : String(p.decidedByLabel),
+    consumedAt: p.consumedAt == null ? null : String(p.consumedAt),
+  };
+}
+
+function browserProdAuditFrom(value: unknown): BrowserProdAuditRecord {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    actorType: String(p.actorType),
+    actorId: String(p.actorId),
+    actorLabel: String(p.actorLabel),
+    action: String(p.action),
+    requestId: p.requestId == null ? null : String(p.requestId),
+    target: p.target == null ? null : String(p.target),
     status: p.status == null ? null : String(p.status),
     requestJson: p.requestJson == null ? '' : String(p.requestJson),
     resultJson: p.resultJson == null ? '' : String(p.resultJson),
@@ -1880,7 +1928,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 id:$id, action:$action, artifactId:$artifactId, revision:$revision,
                 status:$status, reason:$reason, requestedByType:$requestedByType,
                 requestedById:$requestedById, requestedByLabel:$requestedByLabel,
-                approvalId:$approvalId, resultJson:$resultJson, error:$error,
+                approvalId:$approvalId, fingerprint:$fingerprint, resultJson:$resultJson, error:$error,
                 createdAt:$createdAt, updatedAt:$updatedAt, decidedAt:$decidedAt,
                 decidedByLabel:$decidedByLabel, consumedAt:$consumedAt
               })
@@ -2043,6 +2091,109 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               { limit },
             ));
             return result.records.map(record => hostAuditFrom(record.get('a')));
+          } finally { await current.close(); }
+        });
+      },
+    },
+
+    browserProd: {
+      requests(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (r:BrowserProdRequest) RETURN r ORDER BY r.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => browserProdRequestFrom(record.get('r')));
+          } finally { await current.close(); }
+        });
+      },
+
+      request(requestId) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (r:BrowserProdRequest {id:$id}) RETURN r LIMIT 1',
+              { id: requestId },
+            ));
+            return result.records.length ? browserProdRequestFrom(result.records[0]!.get('r')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createRequest(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              CREATE (r:BrowserProdRequest {
+                id:$id, action:$action, target:$target, path:$path, viewport:$viewport,
+                colorScheme:$colorScheme, reason:$reason, status:$status,
+                requestedByType:$requestedByType, requestedById:$requestedById,
+                requestedByLabel:$requestedByLabel, approvalId:$approvalId,
+                prodRevision:$prodRevision, sessionId:$sessionId, resultJson:$resultJson,
+                error:$error, createdAt:$createdAt, updatedAt:$updatedAt, decidedAt:$decidedAt,
+                decidedByLabel:$decidedByLabel, consumedAt:$consumedAt
+              })
+              RETURN r
+            `, record));
+            return browserProdRequestFrom(result.records[0]!.get('r'));
+          } finally { await current.close(); }
+        });
+      },
+
+      updateRequest(requestId, patch, expect) {
+        return run(async () => {
+          const current = session();
+          try {
+            const values: Record<string, unknown> = {};
+            for (const [key, value] of Object.entries(patch)) {
+              if (value !== undefined) values[key] = value;
+            }
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (r:BrowserProdRequest {id:$id})
+              WHERE ($expectStatus IS NULL OR r.status = $expectStatus)
+                AND (NOT $expectUnconsumed OR r.consumedAt IS NULL)
+              SET r += $values
+              RETURN r
+            `, {
+              id: requestId,
+              values,
+              expectStatus: expect?.status ?? null,
+              expectUnconsumed: expect?.consumedAt === null,
+            }));
+            return result.records.length ? browserProdRequestFrom(result.records[0]!.get('r')) : null;
+          } finally { await current.close(); }
+        });
+      },
+
+      createAudit(record) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              CREATE (a:BrowserProdAudit {
+                id:$id, actorType:$actorType, actorId:$actorId, actorLabel:$actorLabel,
+                action:$action, requestId:$requestId, target:$target, status:$status,
+                requestJson:$requestJson, resultJson:$resultJson, ip:$ip,
+                userAgent:$userAgent, createdAt:$createdAt
+              })
+            `, record));
+          } finally { await current.close(); }
+        });
+      },
+
+      audits(limit) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(
+              'MATCH (a:BrowserProdAudit) RETURN a ORDER BY a.createdAt DESC LIMIT toInteger($limit)',
+              { limit },
+            ));
+            return result.records.map(record => browserProdAuditFrom(record.get('a')));
           } finally { await current.close(); }
         });
       },

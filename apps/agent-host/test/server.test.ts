@@ -14,6 +14,7 @@ const config: AgentHostConfig = {
   port: 0,
   image: 'image',
   workspaceRoot: '/tmp/agent-host-test',
+  repoCacheRoot: '/tmp/agent-host-test/_cache',
   memoryLimit: '1g',
   cpuLimit: '1',
   pidsLimit: 128,

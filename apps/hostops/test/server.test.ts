@@ -147,6 +147,118 @@ test('routes inventory, status, and logs with validated query parameters', async
   assert.equal(defaultsBody.since, '1h');
 });
 
+test('routes agent-host status, logs, and approved restart and audits host/unit', async t => {
+  const { root, config, server, port } = await setup({
+    inventory: async () => ({
+      hosts: [
+        {
+          host: 'app-host',
+          units: [{
+            unit: 'forge.service',
+            description: 'Forge',
+            activeState: 'active',
+            subState: 'running',
+            restartAllowed: false,
+          }],
+        },
+        {
+          host: 'agent-host',
+          units: [
+            {
+              unit: 'agent-host.service',
+              description: 'Agent host',
+              activeState: 'active',
+              subState: 'running',
+              restartAllowed: true,
+            },
+            {
+              unit: 'docker.service',
+              description: 'Docker',
+              activeState: 'active',
+              subState: 'running',
+              restartAllowed: false,
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  t.after(async () => {
+    close(server);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const inventory = await fetch(`http://127.0.0.1:${port}/inventory`, { headers: auth });
+  assert.equal(inventory.status, 200);
+  const inventoryBody = await inventory.json() as { hosts: Array<{ host: string }> };
+  assert.deepEqual(inventoryBody.hosts.map(host => host.host), ['app-host', 'agent-host']);
+
+  const status = await fetch(
+    `http://127.0.0.1:${port}/status?host=agent-host&unit=agent-host.service`,
+    { headers: auth },
+  );
+  assert.equal(status.status, 200);
+  const statusBody = await status.json() as { host: string; unit: string };
+  assert.equal(statusBody.host, 'agent-host');
+  assert.equal(statusBody.unit, 'agent-host.service');
+
+  const logs = await fetch(
+    `http://127.0.0.1:${port}/logs?host=agent-host&unit=agent-host.service&lines=50&since=6h`,
+    { headers: auth },
+  );
+  assert.equal(logs.status, 200);
+  const logsBody = await logs.json() as { host: string; unit: string; lines: number; since: string };
+  assert.equal(logsBody.host, 'agent-host');
+  assert.equal(logsBody.unit, 'agent-host.service');
+  assert.equal(logsBody.lines, 50);
+  assert.equal(logsBody.since, '6h');
+
+  const headers = { ...auth, 'content-type': 'application/json' };
+  const restart = await fetch(`http://127.0.0.1:${port}/restart`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      host: 'agent-host',
+      unit: 'agent-host.service',
+      requestId: 'agent-request-1',
+      approvalId: 'approval-1',
+    }),
+  });
+  assert.equal(restart.status, 200);
+  const restartBody = await restart.json() as { host: string; unit: string; restarted: boolean };
+  assert.equal(restartBody.host, 'agent-host');
+  assert.equal(restartBody.unit, 'agent-host.service');
+  assert.equal(restartBody.restarted, true);
+
+  const audit = await readFile(config.auditFile, 'utf8');
+  const entries = audit.trim().split('\n').map(line => JSON.parse(line) as {
+    operation: string;
+    host?: string;
+    unit?: string;
+    status: string;
+  });
+  assert.ok(entries.some(entry =>
+    entry.operation === 'restart'
+    && entry.status === 'ok'
+    && entry.host === 'agent-host'
+    && entry.unit === 'agent-host.service'));
+
+  for (const unit of ['docker.service', 'ssh.service', 'sshd.service', 'forge-hostops.service']) {
+    const denied = await fetch(`http://127.0.0.1:${port}/restart`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        host: 'agent-host',
+        unit,
+        requestId: `denied-${unit}`,
+        approvalId: 'approval-1',
+      }),
+    });
+    assert.equal(denied.status, 400, unit);
+    assert.equal((await denied.json() as { error: { code: string } }).error.code, 'unit-not-allowed');
+  }
+});
+
 test('rejects invalid queries and unknown routes', async t => {
   const { root, server, port } = await setup();
   t.after(async () => {

@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "test": "node --test test/*.test.ts",
-    "verify:dev": "node scripts/verify-dev.mjs"
+    "verify:dev": "node scripts/verify-dev.mjs",
+    "verify:prod": "node scripts/verify-prod.mjs"
   },
   "dependencies": {
     "playwright-core": "1.64.0-alpha-1790635538000"
