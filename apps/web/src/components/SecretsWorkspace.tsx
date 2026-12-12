@@ -48,6 +48,11 @@ function normalizeSecretKey(value: string) {
   return value.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/_+/g, '_');
 }
 
+function tokenSecretKeyFor(name: string) {
+  const normalized = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `${normalized || 'AGENT'}_TOKEN`;
+}
+
 export function SecretsWorkspace() {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [environments, setEnvironments] = useState<SecretEnvironment[]>([]);
@@ -83,6 +88,11 @@ export function SecretsWorkspace() {
   const [tokenEnvironmentIds, setTokenEnvironmentIds] = useState<string[]>([]);
   const [tokenScopes, setTokenScopes] = useState<string[]>([]);
   const [createdToken, setCreatedToken] = useState<AgentTokenCreated | null>(null);
+  const [createdTokenSecret, setCreatedTokenSecret] = useState<{ key: string; environmentName: string } | null>(null);
+  const [saveTokenAsSecret, setSaveTokenAsSecret] = useState(false);
+  const [tokenSecretKey, setTokenSecretKey] = useState('');
+  const [tokenSecretEnvironmentId, setTokenSecretEnvironmentId] = useState('');
+  const [tokenSecretKeyEdited, setTokenSecretKeyEdited] = useState(false);
   const valueRef = useRef<HTMLTextAreaElement>(null);
   const live = useLive('secrets');
 
@@ -387,9 +397,15 @@ export function SecretsWorkspace() {
   async function openTokens() {
     setActionError('');
     setCreatedToken(null);
+    setCreatedTokenSecret(null);
     setTokenName('');
     setTokenEnvironmentIds([]);
     setTokenScopes([]);
+    setSaveTokenAsSecret(false);
+    setTokenSecretKeyEdited(false);
+    setTokenSecretKey(tokenSecretKeyFor(''));
+    const defaultEnvironment = environments.find(environment => environment.name.toLowerCase() === 'forge') ?? environments[0];
+    setTokenSecretEnvironmentId(defaultEnvironment?.id ?? '');
     setDialog('tokens');
     try {
       const result = await secretsApi.tokens();
@@ -401,15 +417,27 @@ export function SecretsWorkspace() {
 
   async function createToken() {
     if (busy || !tokenName.trim()) return;
+    const secretKey = tokenSecretKey.trim();
+    if (saveTokenAsSecret && (!secretKey || !tokenSecretEnvironmentId)) {
+      setActionError('Enter a secret key and choose an environment to save the token.');
+      return;
+    }
     setBusy(true);
     setActionError('');
     try {
-      const result = await secretsApi.createToken({ name: tokenName, scopes: [...allScopes, ...tokenScopes], environmentIds: tokenEnvironmentIds });
+      const secretEnvironment = environments.find(environment => environment.id === tokenSecretEnvironmentId);
+      const result = await secretsApi.createToken({
+        name: tokenName,
+        scopes: [...allScopes, ...tokenScopes],
+        environmentIds: tokenEnvironmentIds,
+        ...(saveTokenAsSecret ? { saveAsSecret: { environmentId: tokenSecretEnvironmentId, key: secretKey } } : {}),
+      });
       setCreatedToken(result.token);
+      setCreatedTokenSecret(saveTokenAsSecret ? { key: secretKey, environmentName: secretEnvironment?.name ?? tokenSecretEnvironmentId } : null);
       setTokens(current => [result.token, ...current]);
       setTokenName('');
       setTokenScopes([]);
-      setNotice('Agent token created.');
+      setNotice(saveTokenAsSecret ? 'Agent token created and saved as a secret.' : 'Agent token created.');
     } catch (cause) {
       setActionError(message(cause, 'Could not create the agent token.'));
     } finally {
@@ -660,11 +688,23 @@ export function SecretsWorkspace() {
                 <p className="vault-meta">Copy this token now. It is shown once.</p>
                 <code className="secrets-token-value">{createdToken.token}</code>
                 <button type="button" className="button secondary" onClick={() => void copy('Agent token', createdToken.token)}><Icon icon={Copy} /> Copy token</button>
+                {createdTokenSecret && <p className="vault-meta">Saved as <code>{createdTokenSecret.key}</code> in {createdTokenSecret.environmentName}.</p>}
               </div>
             )}
             <form className="secrets-token-create" onSubmit={event => { event.preventDefault(); void createToken(); }}>
               <label htmlFor="secrets-token-name">New token name</label>
-              <input id="secrets-token-name" data-dialog-initial-focus value={tokenName} onChange={event => setTokenName(event.target.value)} maxLength={80} autoComplete="off" />
+              <input
+                id="secrets-token-name"
+                data-dialog-initial-focus
+                value={tokenName}
+                onChange={event => {
+                  const name = event.target.value;
+                  setTokenName(name);
+                  if (!tokenSecretKeyEdited) setTokenSecretKey(tokenSecretKeyFor(name));
+                }}
+                maxLength={80}
+                autoComplete="off"
+              />
               <p className="vault-meta">Read-only: secrets, backlog, models, and graph.</p>
               <fieldset className="secrets-token-environments">
                 <legend>Environments</legend>
@@ -696,6 +736,29 @@ export function SecretsWorkspace() {
                   </label>
                 ))}
               </fieldset>
+              <div className="secrets-token-save">
+                <label className="secrets-token-checkbox">
+                  <input type="checkbox" checked={saveTokenAsSecret} onChange={event => setSaveTokenAsSecret(event.target.checked)} />
+                  Save as a Forge secret
+                </label>
+                {saveTokenAsSecret && <>
+                  <p className="vault-meta">Stores the token encrypted so agents with read:secrets can fetch it via forge_secrets_get.</p>
+                  <label htmlFor="secrets-token-secret-key">Secret key</label>
+                  <input
+                    id="secrets-token-secret-key"
+                    value={tokenSecretKey}
+                    onChange={event => { setTokenSecretKeyEdited(true); setTokenSecretKey(event.target.value); }}
+                    maxLength={128}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                  />
+                  <label htmlFor="secrets-token-secret-environment">Environment</label>
+                  <select id="secrets-token-secret-environment" value={tokenSecretEnvironmentId} onChange={event => setTokenSecretEnvironmentId(event.target.value)}>
+                    {environments.map(environment => <option key={environment.id} value={environment.id}>{environment.name}</option>)}
+                  </select>
+                </>}
+              </div>
               <button type="submit" className="button primary" disabled={busy || !tokenName.trim()}>{busy ? <><Icon icon={LoaderCircle} className="spin" /> Creating…</> : <><Icon icon={Plus} /> Create token</>}</button>
             </form>
             {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}

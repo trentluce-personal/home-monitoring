@@ -105,7 +105,7 @@ export const secretsApi = {
   importEnvironment: (environmentId: string, textValue: string) =>
     request<{ secrets: SecretMetadata[] }>(`/secrets/environments/${encodeURIComponent(environmentId)}/import`, 'POST', { text: textValue }),
   tokens: () => request<{ tokens: AgentToken[] }>('/secrets/tokens'),
-  createToken: (input: { name: string; scopes: string[]; environmentIds?: string[]; expiresAt?: string }) =>
+  createToken: (input: { name: string; scopes: string[]; environmentIds?: string[]; expiresAt?: string; saveAsSecret?: { environmentId: string; key: string } }) =>
     request<{ token: AgentTokenCreated }>('/secrets/tokens', 'POST', input),
   revokeToken: (id: string) => request<{ token: AgentToken }>(`/secrets/tokens/${encodeURIComponent(id)}/revoke`, 'POST'),
   deleteToken: (id: string) => request<void>(`/secrets/tokens/${encodeURIComponent(id)}`, 'DELETE'),

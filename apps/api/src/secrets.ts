@@ -127,6 +127,19 @@ function tokenName(value: unknown): string {
   return text(value, 'Token name', 80);
 }
 
+function tokenSaveSecret(value: unknown): { environmentId: string; key: string } | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'saveAsSecret must be an object.');
+  }
+  const input = value as { environmentId?: unknown; key?: unknown };
+  const environmentId = id(input.environmentId);
+  if (typeof input.key !== 'string' || !/^[A-Z][A-Z0-9_]{0,127}$/.test(input.key)) {
+    throw new HttpError(400, 'Secret key must start with an uppercase letter and contain only uppercase letters, numbers, and underscores.');
+  }
+  return { environmentId, key: input.key };
+}
+
 function tokenScopes(value: unknown): string[] {
   if (value === undefined) return [...defaultTokenScopes];
   if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'Provide at least one token scope.');
@@ -435,17 +448,27 @@ export class SecretsService {
     return (await this.persistence.tokens()).map(tokenView);
   }
 
-  async createToken(input: { name?: unknown; scopes?: unknown; environmentIds?: unknown; expiresAt?: unknown }): Promise<AgentTokenCreated> {
+  async createToken(input: { name?: unknown; scopes?: unknown; environmentIds?: unknown; expiresAt?: unknown; saveAsSecret?: { environmentId?: unknown; key?: unknown } }): Promise<AgentTokenCreated> {
     const timestamp = this.timestamp();
     const environments = await this.persistence.environments();
+    const saveAsSecret = tokenSaveSecret(input.saveAsSecret);
     const environmentIds = tokenEnvironments(input.environmentIds);
     for (const environmentId of environmentIds) {
       if (!environments.some(environment => environment.id === environmentId)) throw new HttpError(400, 'Environment does not exist.');
     }
+    if (saveAsSecret) {
+      if (!environments.some(environment => environment.id === saveAsSecret.environmentId)) {
+        throw new HttpError(400, 'Secret environment does not exist.');
+      }
+      if (environmentIds.length && !environmentIds.includes(saveAsSecret.environmentId)) {
+        environmentIds.push(saveAsSecret.environmentId);
+      }
+    }
+    const name = tokenName(input.name);
     const token = `fsk_${randomBytes(32).toString('base64url')}`;
     const record: AgentTokenRecord = {
       id: this.newId(),
-      name: tokenName(input.name),
+      name,
       tokenHash: createHash('sha256').update(token).digest('hex'),
       tokenPrefix: token.slice(0, 12),
       scopes: tokenScopes(input.scopes),
@@ -456,6 +479,19 @@ export class SecretsService {
       revokedAt: null,
     };
     const created = await this.persistence.createToken(record);
+    if (saveAsSecret) {
+      try {
+        await this.createSecret(saveAsSecret.environmentId, {
+          key: saveAsSecret.key,
+          value: token,
+          description: `Agent token ${name}`,
+        });
+      } catch (error) {
+        await this.persistence.deleteToken(created.id).catch(() => undefined);
+        throw error instanceof HttpError ? error : new HttpError(500, 'Could not save the token as a secret.');
+      }
+      await this.audit({ actor: 'ui', environmentId: saveAsSecret.environmentId, action: 'secret.create', keyCount: 1 });
+    }
     return { ...tokenView(created), token };
   }
 
