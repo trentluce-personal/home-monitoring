@@ -14,6 +14,9 @@ export interface SecretRecord {
   keyKey: string;
   valueCiphertext: string;
   description: string;
+  shared: boolean;
+  source: string | null;
+  syncedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

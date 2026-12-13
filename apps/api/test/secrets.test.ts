@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseEnv, SecretsService } from '../src/secrets.ts';
+import { assertSecretsKeyAllowed, devSecretsKeyPath, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { HttpError } from '../src/validation.ts';
 import { assert } from './expected-v3.ts';
@@ -311,7 +311,19 @@ test('a different key cannot decrypt stored secrets', async (t) => {
   const persistence = new MemorySecrets();
   const first = new SecretsService(persistence, { keyPath: await keyPath(t) });
   const environment = await first.createEnvironment({ name: 'Keys' });
-  const secret = await first.createSecret(environment.id, { key: 'TOKEN', value: 'abc' });
+  const firstSecret = await first.createSecret(environment.id, { key: 'TOKEN', value: 'abc' });
+
   const second = new SecretsService(persistence, { keyPath: await keyPath(t) });
-  await assert.rejects(second.revealSecret(secret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+  const secondSecret = await second.createSecret(environment.id, { key: 'OTHER', value: 'xyz' });
+  await assert.rejects(second.revealSecret(firstSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+  await assert.rejects(first.revealSecret(secondSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+});
+
+test('non-prod refuses the prod secrets key', () => {
+  assert.throws(
+    () => assertSecretsKeyAllowed('dev', prodSecretsKeyPath),
+    /Refusing to use the prod secrets key/,
+  );
+  assert.doesNotThrow(() => assertSecretsKeyAllowed('dev', devSecretsKeyPath));
+  assert.doesNotThrow(() => assertSecretsKeyAllowed('prod', prodSecretsKeyPath));
 });

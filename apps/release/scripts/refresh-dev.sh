@@ -36,6 +36,13 @@ container="$(docker compose ps -q neo4j)"
   printf 'error: dev Neo4j container not found after refresh\n' >&2
   exit 1
 }
-log "Clearing dev sessions and agent runtime state"
-docker exec "$container" sh -lc '/var/lib/neo4j/bin/cypher-shell -u neo4j -p "${NEO4J_AUTH#neo4j/}" "MATCH (s:ForgeSession) DETACH DELETE s; MATCH (w:AgentWorkspace) DETACH DELETE w; MATCH (s:AgentSession) DETACH DELETE s; MATCH (t:AgentToken) DETACH DELETE t"'
+log "Clearing dev sessions, agent runtime state, and prod-copied secrets"
+CLEAR_CYPHER='MATCH (s:ForgeSession) DETACH DELETE s; MATCH (w:AgentWorkspace) DETACH DELETE w; MATCH (s:AgentSession) DETACH DELETE s; MATCH (t:AgentToken) DETACH DELETE t; MATCH (s:Secret) DETACH DELETE s; MATCH (a:SecretAudit) DETACH DELETE a'
+docker exec "$container" sh -lc '/var/lib/neo4j/bin/cypher-shell -u neo4j -p "${NEO4J_AUTH#neo4j/}" "$1"' sh "$CLEAR_CYPHER"
+counts="$(docker exec "$container" sh -lc '/var/lib/neo4j/bin/cypher-shell -u neo4j -p "${NEO4J_AUTH#neo4j/}" --format plain "MATCH (s:Secret) WITH count(s) AS secrets OPTIONAL MATCH (a:SecretAudit) WITH secrets, count(a) AS audits RETURN \"SECRETS=\" + toString(secrets) + \" AUDITS=\" + toString(audits) AS counts"')"
+if ! printf '%s\n' "$counts" | grep -q 'SECRETS=0 AUDITS=0'; then
+  printf 'error: dev still has Secret/SecretAudit nodes after refresh (expected SECRETS=0 AUDITS=0)\n' >&2
+  printf '%s\n' "$counts" >&2
+  exit 1
+fi
 log "Dev refreshed"

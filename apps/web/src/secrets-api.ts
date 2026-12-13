@@ -11,12 +11,24 @@ export interface SecretMetadata {
   environmentId: string;
   key: string;
   description: string;
+  shared: boolean;
+  source: string | null;
+  syncedAt: string | null;
+  canShare: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SecretValue extends SecretMetadata {
   value: string;
+}
+
+export interface SecretsSyncResult {
+  ok: boolean;
+  synced: number;
+  deleted: number;
+  skipped: number;
+  conflicts: string[];
 }
 
 export interface AgentToken {
@@ -85,7 +97,7 @@ async function text(path: string): Promise<string> {
 }
 
 export const secretsApi = {
-  status: () => request<{ available: boolean }>('/secrets/status'),
+  status: () => request<{ available: boolean; canShare: boolean; lastSyncedAt: string | null }>('/secrets/status'),
   environments: () => request<{ environments: SecretEnvironment[] }>('/secrets/environments'),
   createEnvironment: (input: { name: string; description?: string }) =>
     request<{ environment: SecretEnvironment }>('/secrets/environments', 'POST', input),
@@ -93,13 +105,14 @@ export const secretsApi = {
     request<{ environment: SecretEnvironment }>(`/secrets/environments/${encodeURIComponent(id)}`, 'PATCH', input),
   deleteEnvironment: (id: string) => request<void>(`/secrets/environments/${encodeURIComponent(id)}`, 'DELETE'),
   secrets: (environmentId: string) =>
-    request<{ secrets: SecretMetadata[] }>(`/secrets/environments/${encodeURIComponent(environmentId)}/secrets`),
-  createSecret: (environmentId: string, input: { key: string; value: string; description?: string }) =>
+    request<{ secrets: SecretMetadata[]; canShare: boolean }>(`/secrets/environments/${encodeURIComponent(environmentId)}/secrets`),
+  createSecret: (environmentId: string, input: { key: string; value: string; description?: string; shared?: boolean }) =>
     request<{ secret: SecretMetadata }>(`/secrets/environments/${encodeURIComponent(environmentId)}/secrets`, 'POST', input),
   revealSecret: (id: string) => request<{ secret: SecretValue }>(`/secrets/${encodeURIComponent(id)}/reveal`),
-  updateSecret: (id: string, input: { key?: string; value?: string; description?: string }) =>
+  updateSecret: (id: string, input: { key?: string; value?: string; description?: string; shared?: boolean }) =>
     request<{ secret: SecretMetadata }>(`/secrets/${encodeURIComponent(id)}`, 'PATCH', input),
   deleteSecret: (id: string) => request<void>(`/secrets/${encodeURIComponent(id)}`, 'DELETE'),
+  sync: () => request<SecretsSyncResult>('/secrets/sync', 'POST'),
   exportEnvironment: (environmentId: string, format: 'dotenv' | 'shell') =>
     text(`/secrets/environments/${encodeURIComponent(environmentId)}/export?format=${format}`),
   importEnvironment: (environmentId: string, textValue: string) =>

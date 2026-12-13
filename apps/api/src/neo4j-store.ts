@@ -339,6 +339,9 @@ function secretRecordFrom(value: unknown): SecretRecord {
     keyKey: String(p.keyKey),
     valueCiphertext: String(p.valueCiphertext),
     description: p.description == null ? '' : String(p.description),
+    shared: p.shared === true,
+    source: p.source == null ? null : String(p.source),
+    syncedAt: p.syncedAt == null ? null : String(p.syncedAt),
     createdAt: String(p.createdAt),
     updatedAt: String(p.updatedAt),
   };
@@ -1716,6 +1719,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               CREATE (s:Secret {
                 id:$id, environmentId:$environmentId, key:$key, keyKey:$keyKey,
                 valueCiphertext:$valueCiphertext, description:$description,
+                shared:$shared, source:$source, syncedAt:$syncedAt,
                 createdAt:$createdAt, updatedAt:$updatedAt
               })
               RETURN s
@@ -1732,7 +1736,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             const result = await current.executeWrite(tx => tx.run(`
               MATCH (s:Secret {id:$id})
               SET s.key=$key, s.keyKey=$keyKey, s.valueCiphertext=$valueCiphertext,
-                  s.description=$description, s.updatedAt=$updatedAt
+                  s.description=$description, s.shared=$shared, s.source=$source,
+                  s.syncedAt=$syncedAt, s.updatedAt=$updatedAt
               RETURN s
             `, record));
             return result.records.length ? secretRecordFrom(result.records[0]!.get('s')) : null;
@@ -1766,7 +1771,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               CREATE (s:Secret {
                 id: row.id, environmentId: row.environmentId, key: row.key,
                 keyKey: row.keyKey, valueCiphertext: row.valueCiphertext,
-                description: row.description, createdAt: row.createdAt,
+                description: row.description, shared: row.shared, source: row.source,
+                syncedAt: row.syncedAt, createdAt: row.createdAt,
                 updatedAt: row.updatedAt
               })
               RETURN s ORDER BY s.keyKey

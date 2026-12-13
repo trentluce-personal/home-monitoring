@@ -85,11 +85,11 @@ export class FakeAgentStore implements AgentWorkspaceStore {
 
 export interface FakeAgentHost {
   server: Server;
-  state: { workspace: AgentHostWorkspace; removed: boolean };
+  state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown };
 }
 
 export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
-  const state: { workspace: AgentHostWorkspace; removed: boolean } = {
+  const state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown } = {
     workspace: {
       id,
       name: 'demo',
@@ -102,8 +102,9 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
       previewPort: 41001,
     },
     removed: false,
+    lastCreate: null,
   };
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401);
       response.end();
@@ -116,6 +117,10 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
       return;
     }
     if (url === '/workspaces' && request.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const raw = Buffer.concat(chunks).toString('utf8');
+      try { state.lastCreate = raw ? JSON.parse(raw) : null; } catch { state.lastCreate = null; }
       response.writeHead(201);
       response.end(JSON.stringify({ workspace: state.workspace }));
       return;
@@ -161,20 +166,65 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
 }
 
 export class MemorySecrets implements SecretsPersistence {
+  environmentsById = new Map<string, SecretEnvironment>();
+  secretsById = new Map<string, SecretRecord>();
   tokensById = new Map<string, AgentTokenRecord>();
   auditList: SecretAuditRecord[] = [];
 
-  async environments() { return [] as SecretEnvironment[]; }
-  async environment() { return null; }
-  async createEnvironment(record: SecretEnvironment) { return record; }
-  async updateEnvironment() { return null; }
-  async deleteEnvironment() { return false; }
-  async secrets() { return [] as SecretRecord[]; }
-  async secret() { return null; }
-  async createSecret(record: SecretRecord) { return record; }
-  async updateSecret() { return null; }
-  async deleteSecret() { return false; }
-  async replaceSecrets() { return [] as SecretRecord[]; }
+  async environments() {
+    return [...this.environmentsById.values()]
+      .sort((a, b) => a.nameKey.localeCompare(b.nameKey))
+      .map(environment => ({ ...environment }));
+  }
+  async environment(environmentId: string) {
+    const environment = this.environmentsById.get(environmentId);
+    return environment ? { ...environment } : null;
+  }
+  async createEnvironment(record: SecretEnvironment) {
+    this.environmentsById.set(record.id, { ...record });
+    return { ...record };
+  }
+  async updateEnvironment(record: SecretEnvironment) {
+    if (!this.environmentsById.has(record.id)) return null;
+    this.environmentsById.set(record.id, { ...record });
+    return { ...record };
+  }
+  async deleteEnvironment(environmentId: string) {
+    if (!this.environmentsById.delete(environmentId)) return false;
+    for (const [secretId, secret] of this.secretsById) {
+      if (secret.environmentId === environmentId) this.secretsById.delete(secretId);
+    }
+    return true;
+  }
+  async secrets(environmentId: string) {
+    return [...this.secretsById.values()]
+      .filter(secret => secret.environmentId === environmentId)
+      .sort((a, b) => a.keyKey.localeCompare(b.keyKey))
+      .map(secret => ({ ...secret }));
+  }
+  async secret(secretId: string) {
+    const secret = this.secretsById.get(secretId);
+    return secret ? { ...secret } : null;
+  }
+  async createSecret(record: SecretRecord) {
+    this.secretsById.set(record.id, { ...record });
+    return { ...record };
+  }
+  async updateSecret(record: SecretRecord) {
+    if (!this.secretsById.has(record.id)) return null;
+    this.secretsById.set(record.id, { ...record });
+    return { ...record };
+  }
+  async deleteSecret(secretId: string) {
+    return this.secretsById.delete(secretId);
+  }
+  async replaceSecrets(environmentId: string, records: SecretRecord[]) {
+    for (const [secretId, secret] of this.secretsById) {
+      if (secret.environmentId === environmentId) this.secretsById.delete(secretId);
+    }
+    for (const record of records) this.secretsById.set(record.id, { ...record });
+    return records.map(record => ({ ...record }));
+  }
   async tokens() { return [...this.tokensById.values()].map(token => ({ ...token, scopes: [...token.scopes], environmentIds: [...token.environmentIds] })); }
   async token(id: string) {
     const token = this.tokensById.get(id);
