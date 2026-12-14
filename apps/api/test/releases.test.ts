@@ -1,5 +1,5 @@
 import { test, type TestContext } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -36,6 +36,7 @@ async function fixture(
   const env: NodeJS.ProcessEnv = {
     RELEASE_SERVICE_URL: releaseBase,
     RELEASE_SERVICE_TOKEN: 'release-token',
+    AUTONOMY_AUDIT_LOG: join(directory, 'autonomy-audit.jsonl'),
     ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
     ...options.env,
   };
@@ -85,7 +86,17 @@ async function fixture(
     assert.equal(result.status, 201);
     return { cookie: result.cookie, user: result.data.user };
   }
-  return { request, owner, fake, releasePersistence, secretsPersistence, reader, operator, other };
+  return {
+    request,
+    owner,
+    fake,
+    releasePersistence,
+    secretsPersistence,
+    reader,
+    operator,
+    other,
+    autonomyAuditLogPath: env.AUTONOMY_AUDIT_LOG!,
+  };
 }
 
 function artifact(id: string, revision: string, verified = true) {
@@ -668,4 +679,31 @@ test('an auto-approved dev request executes once and cannot be approved again', 
   const duplicate = await f.request(`/api/releases/${submitted.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(duplicate.status, 409);
   assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 1);
+});
+
+test('autonomy decision log survives a Neo4j wipe and records decision before result', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
+  });
+  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'durable decision' }, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const requestId = submitted.data.request.id;
+
+  f.releasePersistence.requestsById.clear();
+  f.releasePersistence.auditList.length = 0;
+
+  const lines = (await readFile(f.autonomyAuditLogPath, 'utf8'))
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+  const decisionIndex = lines.findIndex(line => line.phase === 'decision' && line.requestId === requestId);
+  const resultIndex = lines.findIndex(line => line.phase === 'result' && line.requestId === requestId);
+  assert.ok(decisionIndex >= 0, 'decision entry is missing after the simulated wipe');
+  assert.ok(resultIndex > decisionIndex, 'result entry must follow the decision entry');
+  const decision = lines[decisionIndex]!;
+  assert.equal(decision.action, 'dev.up');
+  assert.equal(decision.riskClass, 'R1');
+  assert.equal(decision.decision, 'auto');
+  assert.equal(decision.fingerprint, 'fingerprint-dev');
+  assert.equal(lines[resultIndex]!.status, 'succeeded');
 });

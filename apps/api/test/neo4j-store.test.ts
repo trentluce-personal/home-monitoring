@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import neo4j from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
-import { agentWorkspaceFrom, openNeo4jBacklogStore } from '../src/neo4j-store.ts';
+import { agentWorkspaceFrom, hostAuditFrom, openNeo4jBacklogStore, releaseAuditFrom } from '../src/neo4j-store.ts';
 import { assert } from './expected-v3.ts';
 
 const uri = process.env.NEO4J_TEST_URI;
@@ -462,4 +462,165 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
   await secrets.deleteToken(token.id);
   await secrets.deleteEnvironment(environment.id);
   assert.equal(await secrets.environment(environment.id), null);
+});
+
+test('maps policy fields from top-level release and host audit properties', () => {
+  const release = releaseAuditFrom({ properties: {
+    id: 'release-audit',
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'release.dev-up.request',
+    requestId: 'request-1',
+    artifactId: null,
+    status: 'pending',
+    requestJson: '{"policy":{}}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt: 'now',
+    riskClass: 'R1',
+    decision: 'auto',
+    policyReason: 'R1 dev.up auto-approved by policy.',
+    fingerprint: 'fp-1',
+    revision: 'rev-1',
+  } });
+  assert.equal(release.riskClass, 'R1');
+  assert.equal(release.decision, 'auto');
+  assert.equal(release.policyReason, 'R1 dev.up auto-approved by policy.');
+  assert.equal(release.fingerprint, 'fp-1');
+  assert.equal(release.revision, 'rev-1');
+
+  const host = hostAuditFrom({ properties: {
+    id: 'host-audit',
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'hostops.restart.request',
+    requestId: 'request-2',
+    host: 'app-host',
+    unit: 'forge-mcp-dev.service',
+    status: 'pending',
+    requestJson: '{"policy":{}}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt: 'now',
+    riskClass: 'R1',
+    decision: 'owner',
+    policyReason: 'Autonomy is disabled for host.restart.',
+    fingerprint: 'fp-2',
+    revision: null,
+  } });
+  assert.equal(host.riskClass, 'R1');
+  assert.equal(host.decision, 'owner');
+  assert.equal(host.policyReason, 'Autonomy is disabled for host.restart.');
+  assert.equal(host.fingerprint, 'fp-2');
+  assert.equal(host.revision, null);
+});
+
+test('Neo4j release and host audit policy columns persist and read', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {
+  const store = openNeo4jBacklogStore({
+    uri: uri!,
+    user: process.env.NEO4J_TEST_USER ?? 'neo4j',
+    password: password!,
+    database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j',
+  });
+  await store.ready();
+  const database = process.env.NEO4J_TEST_DATABASE ?? 'neo4j';
+  const driver = neo4j.driver(
+    uri!,
+    neo4j.auth.basic(process.env.NEO4J_TEST_USER ?? 'neo4j', password!),
+    { disableLosslessIntegers: true },
+  );
+  const releaseId = randomUUID();
+  const hostId = randomUUID();
+  const createdAt = new Date().toISOString();
+
+  t.after(async () => {
+    const session = driver.session({ database });
+    try {
+      await session.run('MATCH (a:ReleaseAudit {id:$id}) DELETE a', { id: releaseId });
+      await session.run('MATCH (a:HostAudit {id:$id}) DELETE a', { id: hostId });
+    } finally {
+      await session.close();
+    }
+    await driver.close();
+    await store.close();
+  });
+
+  await store.release.createAudit({
+    id: releaseId,
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'release.dev-up.request',
+    requestId: 'request-1',
+    artifactId: null,
+    status: 'pending',
+    requestJson: '{"policy":{}}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt,
+    riskClass: 'R1',
+    decision: 'auto',
+    policyReason: 'R1 dev.up auto-approved by policy.',
+    fingerprint: 'fp-1',
+    revision: 'rev-1',
+  });
+  await store.hostops.createAudit({
+    id: hostId,
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'hostops.restart.request',
+    requestId: 'request-2',
+    host: 'app-host',
+    unit: 'forge-mcp-dev.service',
+    status: 'pending',
+    requestJson: '{"policy":{}}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt,
+    riskClass: 'R1',
+    decision: 'owner',
+    policyReason: 'Autonomy is disabled for host.restart.',
+    fingerprint: 'fp-2',
+    revision: null,
+  });
+
+  const release = (await store.release.audits(10)).find(record => record.id === releaseId);
+  assert.equal(release?.riskClass, 'R1');
+  assert.equal(release?.decision, 'auto');
+  assert.equal(release?.policyReason, 'R1 dev.up auto-approved by policy.');
+  assert.equal(release?.fingerprint, 'fp-1');
+  assert.equal(release?.revision, 'rev-1');
+
+  const host = (await store.hostops.audits(10)).find(record => record.id === hostId);
+  assert.equal(host?.riskClass, 'R1');
+  assert.equal(host?.decision, 'owner');
+  assert.equal(host?.fingerprint, 'fp-2');
+  assert.equal(host?.revision, null);
+
+  const session = driver.session({ database });
+  try {
+    const rawRelease = await session.run('MATCH (a:ReleaseAudit {id:$id}) RETURN a', { id: releaseId });
+    const releaseProperties = rawRelease.records[0]!.get('a').properties as Record<string, unknown>;
+    assert.equal(releaseProperties.riskClass, 'R1');
+    assert.equal(releaseProperties.decision, 'auto');
+    assert.equal(releaseProperties.policyReason, 'R1 dev.up auto-approved by policy.');
+    assert.equal(releaseProperties.fingerprint, 'fp-1');
+    assert.equal(releaseProperties.revision, 'rev-1');
+
+    const rawHost = await session.run('MATCH (a:HostAudit {id:$id}) RETURN a', { id: hostId });
+    const hostProperties = rawHost.records[0]!.get('a').properties as Record<string, unknown>;
+    assert.equal(hostProperties.riskClass, 'R1');
+    assert.equal(hostProperties.decision, 'owner');
+    assert.equal(hostProperties.policyReason, 'Autonomy is disabled for host.restart.');
+    assert.equal(hostProperties.fingerprint, 'fp-2');
+  } finally {
+    await session.close();
+  }
 });

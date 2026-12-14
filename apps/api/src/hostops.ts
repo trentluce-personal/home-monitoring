@@ -10,9 +10,11 @@ import type {
 import type { HostopsServiceClient } from './hostops-service.ts';
 import {
   createAutonomyPolicy,
+  riskClassFor,
   type AutonomyPolicy,
   type AutonomyResult,
 } from './autonomy-policy.ts';
+import type { AutonomyAuditLog } from './autonomy-audit-log.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface HostActor {
@@ -31,6 +33,7 @@ export interface HostopsServiceOptions {
   newId?: () => string;
   approvalTtlMs?: number;
   autonomy?: AutonomyPolicy;
+  autonomyAuditLog?: AutonomyAuditLog;
 }
 
 const policyActor: HostActor = { type: 'token', id: 'autonomy-policy', label: 'autonomy-policy' };
@@ -184,6 +187,7 @@ export class HostopsService {
   private readonly newId: () => string;
   private readonly approvalTtlMs: number;
   private readonly autonomy: AutonomyPolicy;
+  private readonly autonomyAuditLog?: AutonomyAuditLog;
 
   constructor(persistence: HostPersistence, client: HostopsServiceClient, options: HostopsServiceOptions = {}) {
     this.persistence = persistence;
@@ -192,6 +196,7 @@ export class HostopsService {
     this.newId = options.newId ?? randomUUID;
     this.approvalTtlMs = options.approvalTtlMs ?? defaultApprovalTtlMs;
     this.autonomy = options.autonomy ?? createAutonomyPolicy();
+    this.autonomyAuditLog = options.autonomyAuditLog;
   }
 
   private timestamp(): string {
@@ -249,6 +254,48 @@ export class HostopsService {
       ...policyFields,
     };
     await this.persistence.createAudit(record);
+  }
+
+  private async recordAutonomyDecision(
+    actor: HostActor,
+    request: HostRequest,
+    decision: AutonomyResult,
+  ): Promise<void> {
+    await this.autonomyAuditLog?.decision({
+      timestamp: this.timestamp(),
+      action: 'host.restart',
+      requestId: request.id,
+      riskClass: decision.riskClass,
+      decision: decision.decision,
+      reason: decision.reason,
+      fingerprint: decision.fingerprint,
+      revision: decision.revision,
+      actorType: actor.type,
+      actorId: actor.id,
+      actorLabel: actor.label,
+    });
+  }
+
+  private async recordAutonomyResult(
+    actor: HostActor,
+    request: HostRequest,
+    status: HostStatus,
+    policy?: AutonomyResult | null,
+  ): Promise<void> {
+    await this.autonomyAuditLog?.result({
+      timestamp: this.timestamp(),
+      action: 'host.restart',
+      requestId: request.id,
+      riskClass: policy?.riskClass ?? riskClassFor('host.restart'),
+      decision: policy?.decision ?? 'owner',
+      reason: policy?.reason ?? 'owner-approved execution',
+      fingerprint: request.unitFingerprint,
+      revision: null,
+      actorType: actor.type,
+      actorId: actor.id,
+      actorLabel: actor.label,
+      status,
+    });
   }
 
   async list(actor: HostActor, limit: number, context: HostContext = {}): Promise<HostRequest[]> {
@@ -327,6 +374,7 @@ export class HostopsService {
     });
     await this.audit(actor, 'hostops.restart.request', request, request.status, context,
       { host, unit, reason }, { approvalId: request.approvalId, unitFingerprint: fingerprint }, decision);
+    await this.recordAutonomyDecision(actor, request, decision);
     if (decision.decision === 'auto') {
       return this.autoApproveRestart(actor, request, context, decision);
     }
@@ -509,6 +557,7 @@ export class HostopsService {
     await this.audit(actor, 'hostops.approve', final, status, context,
       { id: request.id, approvalId: request.approvalId },
       { status, host: request.host, unit: request.unit }, policy);
+    await this.recordAutonomyResult(actor, request, status, policy);
     return final;
   }
 }

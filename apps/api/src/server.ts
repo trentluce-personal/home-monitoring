@@ -24,6 +24,7 @@ import { ReleaseServiceClient } from './release-service.ts';
 import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
 import { HostopsServiceClient } from './hostops-service.ts';
 import { createAutonomyPolicy, type AutonomyPolicy } from './autonomy-policy.ts';
+import { autonomyAuditLogPath, createAutonomyAuditLog, type AutonomyAuditLog } from './autonomy-audit-log.ts';
 import { BrowserProdService } from './browser-prod.ts';
 import {
   BrowserServiceClient,
@@ -364,7 +365,7 @@ export function createAgentProviderAuth(secrets: SecretReader | undefined): () =
   };
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions; autonomy?: AutonomyPolicy }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions; autonomy?: AutonomyPolicy; autonomyAuditLog?: AutonomyAuditLog }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const backlogEnvironment = resolveBacklogEnvironment(env.ENVIRONMENT);
@@ -455,6 +456,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       })
     : undefined;
   const autonomy = options.autonomy ?? createAutonomyPolicy(env);
+  const autonomyAuditLog = options.autonomyAuditLog ?? createAutonomyAuditLog(autonomyAuditLogPath(env));
   const releaseClient = new ReleaseServiceClient({
     baseUrl: env.RELEASE_SERVICE_URL,
     token: env.RELEASE_SERVICE_TOKEN,
@@ -463,6 +465,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     ? new ReleaseService(backlog.release, releaseClient, {
         ...options.releaseOptions,
         autonomy: options.releaseOptions?.autonomy ?? autonomy,
+        autonomyAuditLog: options.releaseOptions?.autonomyAuditLog ?? autonomyAuditLog,
       })
     : undefined;
   if (releases) {
@@ -478,6 +481,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     ? new HostopsService(backlog.hostops, hostopsClient, {
         ...options.hostopsOptions,
         autonomy: options.hostopsOptions?.autonomy ?? autonomy,
+        autonomyAuditLog: options.hostopsOptions?.autonomyAuditLog ?? autonomyAuditLog,
       })
     : undefined;
   const browserClient = new BrowserServiceClient({
