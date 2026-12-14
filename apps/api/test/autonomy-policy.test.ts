@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import {
   autoApprovalTtlMs,
+  autoRestartUnits,
   createAutonomyPolicy,
   isHostRestartAutoEligible,
   neverAutoRestartUnits,
@@ -106,15 +107,31 @@ test('guards reject missing fingerprints and unsafe host units', () => {
     assert.equal(result.decision, 'owner');
     assert.equal(isHostRestartAutoEligible(unit), false);
   }
+  for (const unit of autoRestartUnits) {
+    const result = policy.decide('host.restart', agent, { host: 'app-host', unit, fingerprint: 'fp-1' });
+    assert.equal(result.decision, 'auto');
+    assert.equal(isHostRestartAutoEligible(unit), true);
+  }
   assert.equal(policy.decide('host.restart', agent, {
     host: 'app-host', unit: 'nginx.service', fingerprint: 'fp-1',
   }).decision, 'owner');
   assert.equal(policy.decide('host.restart', agent, {
     host: 'app-host', unit: 'forge-other.service', fingerprint: 'fp-1',
   }).decision, 'owner');
-  assert.equal(policy.decide('host.restart', agent, {
+  for (const unit of ['forge-mcp.service', 'forge-dev.service']) {
+    const result = policy.decide('host.restart', agent, { host: 'app-host', unit, fingerprint: 'fp-1' });
+    assert.equal(result.decision, 'owner');
+    assert.match(result.reason, /never auto-restartable/);
+  }
+});
+
+test('host restart auto-approval requires its per-action flag', () => {
+  const policy = createAutonomyPolicy({}, config({ actions: { 'host.restart': false } as Partial<AutonomyConfig['actions']> }));
+  const result = policy.decide('host.restart', agent, {
     host: 'app-host', unit: 'forge-mcp-dev.service', fingerprint: 'fp-1',
-  }).decision, 'auto');
+  });
+  assert.equal(result.decision, 'owner');
+  assert.match(result.reason, /disabled for host.restart/);
 });
 
 test('agents cannot self-approve or declare a lower risk class', () => {
