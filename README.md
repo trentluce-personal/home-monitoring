@@ -687,6 +687,11 @@ model directory and a matching older runtime. Keep that coordinated backup separ
 | `npm run build --workspace apps/api` | Backend typecheck and compile |
 | `npm run browser -- --help` | Pinned Playwright CLI for browser verification (uses installed Chrome; no bundled browser) |
 
+In a Forge agent workspace, use `forge_browser_*` against the dev targets for UI
+evidence. `npm run test:ui` is the server-side release gate on `app-host` (via
+`forge_release_build`) and the Workbench fallback; it needs installed Chrome and
+is unavailable in the Forge workspace unless Chrome is present.
+
 Startup tests force `BACKLOG_STORE=sqlite` and override inherited
 `BACKLOG_DB_PATH` and `BACKLOG_MODEL_PATH` with isolated temporary paths; they
 never use repository data or a configured Neo4j instance. They verify project/task

@@ -314,7 +314,7 @@ test('expired pending restarts cannot be approved', async (t) => {
   const requestId = requested.data.request.id;
   const stored = f.hostopsPersistence.requestsById.get(requestId);
   assert.ok(stored);
-  stored.createdAt = new Date(Date.now() - 16 * 60 * 1000).toISOString();
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
 
   const expired = await f.request(`/api/hostops/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(expired.status, 409);
@@ -322,6 +322,22 @@ test('expired pending restarts cannot be approved', async (t) => {
   assert.equal(f.hostopsPersistence.requestsById.get(requestId)?.consumedAt, null);
   assert.equal(restartRequests(f.fake.state).length, 0);
   assert.ok(f.hostopsPersistence.auditList.some(record => record.action === 'hostops.expire' && record.status === 'expired'));
+});
+
+test('pending restarts within 24 hours can still be approved', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  const requestId = requested.data.request.id;
+  const stored = f.hostopsPersistence.requestsById.get(requestId);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString();
+
+  const approved = await f.request(`/api/hostops/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(f.hostopsPersistence.requestsById.get(requestId)?.status, 'succeeded');
+  assert.equal(restartRequests(f.fake.state).length, 1);
 });
 
 test('host reads and approvals audit without recording log or secret content', async (t) => {
@@ -440,6 +456,59 @@ test('host persistence records list and get audit entries for seeded requests', 
   assert.equal((await f.request(`/api/hostops/${id}`, 'GET', undefined, { cookie: owner.cookie })).status, 200);
   assert.ok(f.hostopsPersistence.auditList.some(record => record.action === 'hostops.list'));
   assert.ok(f.hostopsPersistence.auditList.some(record => record.action === 'hostops.get' && record.requestId === id));
+});
+
+test('agent-host inventory and approval restart use the host-generic flow', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const agentHost = 'agent-host';
+  const agentUnit = 'agent-host.service';
+  f.fake.state.inventory = {
+    hosts: [
+      { host, units: [{ unit, restartAllowed: true }] },
+      {
+        host: agentHost,
+        units: [
+          { unit: agentUnit, restartAllowed: true },
+          { unit: 'docker.service', restartAllowed: false },
+        ],
+      },
+    ],
+  };
+  f.fake.state.units.set(`${agentHost}/${agentUnit}`, { fingerprint: 'fp-agent' });
+
+  const inventory = await f.request('/api/agent/hostops/inventory', 'GET', undefined, { token: f.reader });
+  assert.equal(inventory.status, 200);
+  assert.ok((inventory.data.inventory.hosts as Array<{ host: string }>).some(entry => entry.host === agentHost));
+
+  const denied = await f.request('/api/agent/hostops/restart', 'POST', {
+    host: agentHost, unit: 'docker.service', reason: 'not allowed',
+  }, { token: f.operator });
+  assert.equal(denied.status, 403);
+  assert.match(denied.data.error, /not allowed to restart/);
+
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+    host: agentHost, unit: agentUnit, reason: 'agent update',
+  }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  const request = requested.data.request;
+  assert.equal(request.status, 'pending');
+  assert.equal(request.host, agentHost);
+  assert.equal(request.unit, agentUnit);
+  assert.equal(request.unitFingerprint, 'fp-agent');
+
+  const approved = await f.request(`/api/hostops/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+
+  const calls = f.fake.state.calls.filter(call => call.method === 'POST' && call.path === '/restart');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body, {
+    host: agentHost,
+    unit: agentUnit,
+    requestId: request.id,
+    approvalId: request.approvalId,
+  });
 });
 
 test('owner human routes expose inventory, status, and logs', async (t) => {

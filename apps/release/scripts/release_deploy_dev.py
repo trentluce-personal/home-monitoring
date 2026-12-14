@@ -65,6 +65,17 @@ def require_root_file(path, message):
     require(result.returncode == 0, message)
 
 
+def require_hostops_runtime():
+    user = subprocess.run(['getent', 'passwd', 'forge-hostops'], capture_output=True, text=True)
+    require(user.returncode == 0 and user.stdout.strip() != '',
+            'forge-hostops user is missing; run '
+            'projects/home-monitoring/host-ops/scripts/bootstrap-hostops.sh first')
+    node = subprocess.run(['sudo', '-n', 'test', '-x', '/usr/local/bin/node'], capture_output=True, text=True)
+    require(node.returncode == 0,
+            '/usr/local/bin/node is missing; install the system Node 24 runtime with '
+            'projects/home-monitoring/host-ops/scripts/bootstrap-hostops.sh first')
+
+
 def wait_hostops_health(attempts=30):
     last = None
     for _ in range(attempts):
@@ -334,18 +345,23 @@ def main(argv):
         HOSTOPS_ENV,
         HOSTOPS_ENV + ' is missing; it is provisioned separately and is required by '
         'forge-hostops.service (do not create it during deploy)')
+    require_hostops_runtime()
     hostops_app = HOSTOPS_ROOT / 'app'
-    sudo_run(['mkdir', '-p', str(hostops_app)])
-    sudo_run(['chown', '-R', 'forge:forge', str(HOSTOPS_ROOT)])
-    if (hostops_app / 'dist').exists():
-        shutil.rmtree(hostops_app / 'dist')
-    shutil.copytree(release / 'apps/hostops/dist', hostops_app / 'dist')
-    shutil.copy2(release / 'apps/hostops/package.json', hostops_app / 'package.json')
-    shutil.copy2(release / 'mise.toml', hostops_app / 'mise.toml')
+    sudo_run(['install', '-d', '-o', 'forge-hostops', '-g', 'forge-hostops', '-m', '0700',
+              str(HOSTOPS_ROOT), str(hostops_app), str(HOSTOPS_ROOT / 'home')])
+    sudo_run(['rm', '-rf', str(hostops_app / 'dist')])
+    sudo_run(['cp', '-a', str(release / 'apps/hostops/dist'), str(hostops_app / 'dist')])
+    sudo_run(['cp', '-a', str(release / 'apps/hostops/package.json'), str(hostops_app / 'package.json')])
+    sudo_run(['cp', '-a', str(release / 'mise.toml'), str(hostops_app / 'mise.toml')])
+    sudo_run(['chown', '-R', 'forge-hostops:forge-hostops', str(HOSTOPS_ROOT)])
+    sudo_run(['chmod', '0700', str(HOSTOPS_ROOT), str(hostops_app)])
     print('installed hostops app ' + aid, flush=True)
     sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0755',
               str(release / 'apps/hostops/helper/forge_hostops_helper.py'),
               '/usr/local/sbin/forge-hostops-helper'])
+    sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0755',
+              str(release / 'apps/hostops/helper/forge_hostops_ssh.py'),
+              '/usr/local/sbin/forge-hostops-ssh'])
     sudo_run(['install', '-o', 'root', '-g', 'root', '-m', '0440',
               str(release / 'apps/hostops/forge-hostops.sudoers'),
               '/etc/sudoers.d/forge-hostops'])

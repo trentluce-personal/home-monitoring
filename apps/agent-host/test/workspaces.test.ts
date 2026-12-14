@@ -53,6 +53,10 @@ class FakeDocker {
   }
 }
 
+async function workspaceEntries(root: string): Promise<string[]> {
+  return (await readdir(root)).filter(name => name !== '_cache');
+}
+
 function config(root: string): AgentHostConfig {
   return {
     token: 'test',
@@ -60,6 +64,7 @@ function config(root: string): AgentHostConfig {
     port: 0,
     image: 'forge-agent-runtime:latest',
     workspaceRoot: root,
+    repoCacheRoot: join(root, '_cache'),
     memoryLimit: '1g',
     cpuLimit: '1',
     pidsLimit: 128,
@@ -353,7 +358,7 @@ test('creates a multi-repo workspace with clones, labels, symlinks, secrets, and
     async (container, repo, token) => {
       clones.push({ container, repo, token });
       if (!workspaceDir) {
-        const [id] = await readdir(root);
+        const [id] = await workspaceEntries(root);
         workspaceDir = join(root, id!, 'workspace');
       }
       await mkdir(join(workspaceDir, repo.name), { recursive: true });
@@ -442,7 +447,7 @@ test('creates a multi-repo workspace with clones, labels, symlinks, secrets, and
   }
 });
 
-test('clones every repository with the token env-file', async () => {
+test('updates the shared mirror and clones every repository with the token env-file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const health = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -456,6 +461,7 @@ test('clones every repository with the token env-file', async () => {
     const index = args.indexOf('--env-file');
     envFiles.push(await readFile(args[index + 1]!, 'utf8'));
   };
+  const cacheRoot = join(root, '_cache');
   const service = new DockerWorkspaceService(docker as unknown as Docker, { ...config(root), githubToken: 'token' });
   try {
     const view = await service.create({
@@ -464,20 +470,178 @@ test('clones every repository with the token env-file', async () => {
         { fullName: 'owner/two', branch: 'dev' },
       ],
     });
-    assert.equal(envFiles.length, 2);
-    assert.match(envFiles[0]!, /REPO=owner\/one/);
-    assert.match(envFiles[0]!, /NAME=one/);
-    assert.match(envFiles[0]!, /BRANCH=main/);
-    assert.match(envFiles[1]!, /REPO=owner\/two/);
-    assert.match(envFiles[1]!, /BRANCH=dev/);
-    assert.ok(envFiles.every(content => content.includes('GITHUB_TOKEN=token')));
-    const clones = docker.runs.filter(args => args[0] === 'exec' && args.includes('--env-file'));
+    assert.equal(envFiles.length, 4);
+    for (const name of ['one', 'two']) {
+      const matches = envFiles.filter(content => content.includes(`REPO=owner/${name}`));
+      assert.equal(matches.length, 2);
+      assert.ok(matches.every(content => content.includes('GITHUB_TOKEN=token')));
+    }
+    assert.ok(envFiles.some(content => content.includes('BRANCH=main')));
+    assert.ok(envFiles.some(content => content.includes('BRANCH=dev')));
+
+    const execs = docker.runs.filter(args => args[0] === 'exec' && args.includes('--env-file'));
+    assert.equal(execs.length, 4);
+    assert.ok(execs.every(args => args.includes('agent')));
+
+    const mirrors = execs.filter(args => args.some(arg => arg.includes('git clone --mirror')));
+    assert.equal(mirrors.length, 2);
+    for (const args of mirrors) {
+      const script = args.at(-1)!;
+      assert.match(script, /flock 9/);
+      assert.match(script, /fetch --prune/);
+      assert.match(script, /remote set-url origin "https:\/\/github\.com\/\$REPO\.git"/);
+      assert.match(script, /gc\.pruneExpire never/);
+      assert.match(script, /\/repo-cache\/\$REPO\.lock/);
+    }
+
+    const clones = execs.filter(args => args.some(arg => arg.includes('git clone --reference')));
     assert.equal(clones.length, 2);
-    assert.ok(clones.every(args => args.includes('agent')));
-    assert.ok(clones.every(args => args.some(arg => arg.includes('git clone'))));
+    for (const args of clones) {
+      const script = args.at(-1)!;
+      assert.match(script, /git clone --reference "\/repo-cache\/\$REPO\.git"/);
+      assert.match(script, /--branch "\$BRANCH"/);
+      assert.match(script, /remote set-url origin "https:\/\/github\.com\/\$REPO\.git"/);
+      assert.ok(!script.includes('flock'), 'the per-repo lock must not be held across the workspace clone');
+    }
+
+    const tempCreate = docker.runs.find(args => args[0] === 'create');
+    assert.ok(tempCreate?.includes(`${cacheRoot}:/repo-cache`));
+    const finalRun = docker.runs.find(args => args[0] === 'run');
+    assert.ok(finalRun, 'docker run was not called');
+    const cacheMounts = finalRun.filter(arg => arg.includes(':/repo-cache/')).sort();
+    assert.deepEqual(cacheMounts, [
+      `${join(cacheRoot, 'owner/one.git')}:/repo-cache/owner/one.git:ro`,
+      `${join(cacheRoot, 'owner/two.git')}:/repo-cache/owner/two.git:ro`,
+    ].sort());
+    assert.ok(
+      !finalRun.some(arg => arg === `${cacheRoot}:/repo-cache:ro` || arg === `${cacheRoot}:/repo-cache`),
+      'the final container must not mount the whole cache',
+    );
+    for (const name of ['one', 'two']) {
+      assert.ok(finalRun.some(arg => arg.includes(`:/repo-cache/owner/${name}.git:ro`)));
+      assert.ok(
+        envFiles.some(content => content.includes(`REPO=owner/${name}`)),
+        `--reference for ${name} has no REPO env`,
+      );
+      assert.ok(
+        clones.every(args => args.at(-1)!.includes('git clone --reference "/repo-cache/$REPO.git"')),
+        '--reference template changed',
+      );
+    }
+    assert.ok(!docker.runs.some(args => args.some(arg => arg.includes('GITHUB_TOKEN=token'))));
     assert.equal(view.folder, '/workspace/one');
   } finally {
     close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('installs an executable advisory pre-push hook in every workspace clone', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async (_container, repo) => {
+      const [id] = await workspaceEntries(root);
+      await mkdir(join(root, id!, 'workspace', repo.name), { recursive: true });
+    },
+  );
+  try {
+    const view = await service.create({
+      repos: [{ fullName: 'owner/one' }, { fullName: 'owner/two', branch: 'dev' }],
+    });
+    for (const name of ['one', 'two']) {
+      const hook = join(root, view.id, 'workspace', name, '.git', 'hooks', 'pre-push');
+      const content = await readFile(hook, 'utf8');
+      assert.match(content, /refusing to push to protected branch/);
+      assert.match(content, /merge-base --is-ancestor/);
+      assert.equal((await stat(hook)).mode & 0o111, 0o111);
+    }
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('configures the Git credential helper and push env without leaking the token', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'clone-secret-value' },
+    async () => {},
+  );
+  try {
+    const view = await service.create({
+      repos: [
+        { fullName: 'owner/application-workbench', branch: 'dev' },
+        { fullName: 'owner/other', branch: 'dev' },
+      ],
+      harnessRepo: 'owner/application-workbench',
+      secrets: { 'github-push-token': 'push-secret-value' },
+    });
+    const helper = '/workspace/application-workbench/scripts/git-credential-forge';
+    const configs = docker.runs.filter(args => args[0] === 'exec' && args.includes('credential.helper'));
+    assert.equal(configs.length, 2);
+    assert.ok(configs.every(args => args.includes(`!${helper}`)));
+    assert.deepEqual(
+      configs.map(args => args[args.indexOf('-C') + 1]).sort(),
+      ['/workspace/application-workbench', '/workspace/other'],
+    );
+    assert.ok(
+      docker.runs.some(args => args[0] === 'exec' && args.includes('-x') && args.includes(helper)),
+      'helper existence was not verified',
+    );
+
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes('FORGE_GIT_TOKEN_FILE=/workspace/application-workbench/.secrets/github-push-token'));
+    assert.ok(run.includes('GIT_TERMINAL_PROMPT=0'));
+    assert.ok(!run.some(arg => arg.includes('push-secret-value')), 'push token must not be passed to docker run');
+    assert.ok(!run.some(arg => arg.includes('clone-secret-value')), 'clone token must not be passed to docker run');
+
+    const pushFile = join(root, view.id, 'workspace', 'application-workbench', '.secrets', 'github-push-token');
+    assert.equal(await readFile(pushFile, 'utf8'), 'push-secret-value');
+    assert.equal((await stat(pushFile)).mode & 0o777, 0o600);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('fails closed when a push token is configured but the helper is missing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map());
+  docker.beforeRun = args => {
+    if (args[0] === 'exec' && args.includes('-x')) throw new Error('missing helper');
+  };
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async () => {},
+  );
+  try {
+    await assert.rejects(
+      () => service.create({
+        repos: [{ fullName: 'owner/application-workbench' }],
+        secrets: { 'github-push-token': 'push-secret-value' },
+      }),
+      /Git credential helper is missing/,
+    );
+    assert.deepEqual(await workspaceEntries(root), []);
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f'));
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -651,7 +815,7 @@ test('cleans up the container and workspace root when a clone fails', async () =
       () => service.create({ repos: [{ fullName: 'owner/repo' }] }),
       /Git clone failed/,
     );
-    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await workspaceEntries(root), []);
     assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -676,7 +840,7 @@ test('cleans up the container and workspace root when linking fails', async () =
       }),
       /Could not link the workspace repositories/,
     );
-    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await workspaceEntries(root), []);
     assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -692,7 +856,7 @@ test('cleans up the container and workspace root when workspace setup fails', as
     { ...config(root), githubToken: 'token' },
     async (_container, repo) => {
       if (!workspaceDir) {
-        const [id] = await readdir(root);
+        const [id] = await workspaceEntries(root);
         workspaceDir = join(root, id!, 'workspace');
       }
       await mkdir(join(workspaceDir, repo.name), { recursive: true });
@@ -707,7 +871,7 @@ test('cleans up the container and workspace root when workspace setup fails', as
       }),
       /Could not create the workspace/,
     );
-    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await workspaceEntries(root), []);
     assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2]?.startsWith('forge-agent-')));
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -742,6 +906,60 @@ test('removes the container and workspace directory', async () => {
     await service.remove(id);
     assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2] === `forge-agent-${id}`));
     await assert.rejects(() => stat(directory), /ENOENT/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps the shared repo cache when a workspace is removed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const id = 'abc';
+  const directory = join(root, id);
+  const cache = join(root, '_cache');
+  const marker = join(cache, 'owner', 'repo.git', 'marker');
+  await mkdir(join(directory, 'workspace'), { recursive: true });
+  await mkdir(join(cache, 'owner', 'repo.git'), { recursive: true });
+  await writeFile(marker, 'keep');
+  const docker = new FakeDocker(new Map(), { state: 'running', labels: {} });
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await service.remove(id);
+    await assert.rejects(() => stat(directory), /ENOENT/);
+    assert.equal(await readFile(marker, 'utf8'), 'keep');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('refuses to remove the shared cache as a workspace', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const cache = join(root, '_cache');
+  const marker = join(cache, 'marker');
+  await mkdir(cache, { recursive: true });
+  await writeFile(marker, 'keep');
+  const docker = new FakeDocker(new Map(), { state: 'running', labels: {} });
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await assert.rejects(() => service.remove('_cache'), /Invalid workspace id/);
+    await assert.rejects(() => service.remove('..'), /Invalid workspace id/);
+    assert.equal(await readFile(marker, 'utf8'), 'keep');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('does not treat a cache-like container label as a stale workspace', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map(), null, [{
+    id: 'c1',
+    name: 'forge-agent-cache',
+    state: 'exited',
+    labels: { 'forge.agent': '_cache' },
+  }]);
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await service.cleanupStale();
+    assert.ok(!docker.runs.some(args => args[0] === 'rm'));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -12,6 +12,7 @@ test('applies defaults', () => {
   assert.equal(config.host, '0.0.0.0');
   assert.equal(config.image, 'forge-agent-runtime:latest');
   assert.equal(config.workspaceRoot, '/srv/agents');
+  assert.equal(config.repoCacheRoot, '/srv/agents/_cache');
   assert.equal(config.memoryLimit, '2g');
   assert.equal(config.cpuLimit, '1');
   assert.equal(config.pidsLimit, 512);
@@ -44,6 +45,49 @@ test('reads and validates FORGE_MCP_URL', () => {
   assert.throws(
     () => loadConfig({ AGENT_HOST_TOKEN: 'secret', FORGE_MCP_URL: 'https://forge.example.com/\u0000' }),
     /FORGE_MCP_URL/,
+  );
+});
+
+test('reads and validates the shared repo cache root', () => {
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents-dev/_cache' }).repoCacheRoot,
+    '/srv/agents-dev/_cache',
+  );
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_WORKSPACE_ROOT: '/srv/other' }).repoCacheRoot,
+    '/srv/other/_cache',
+  );
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/cache/' }).repoCacheRoot,
+    '/srv/cache',
+  );
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents/_cache' }).repoCacheRoot,
+    '/srv/agents/_cache',
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents/abc/_cache' }),
+    /must be exactly/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents/abc' }),
+    /must be exactly/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: 'relative/cache' }),
+    /AGENT_REPO_CACHE/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents' }),
+    /must not equal/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv' }),
+    /must not contain/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_REPO_CACHE: '/srv/agents/\u0000cache' }),
+    /AGENT_REPO_CACHE/,
   );
 });
 

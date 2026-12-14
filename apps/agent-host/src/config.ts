@@ -1,9 +1,12 @@
+import { join } from 'node:path';
+
 export interface AgentHostConfig {
   token: string;
   host: string;
   port: number;
   image: string;
   workspaceRoot: string;
+  repoCacheRoot: string;
   memoryLimit: string;
   cpuLimit: string;
   pidsLimit: number;
@@ -29,6 +32,15 @@ function text(value: string | undefined, fallback: string, field: string): strin
   return parsed;
 }
 
+function absolutePath(value: string | undefined, fallback: string, field: string): string {
+  const parsed = value === undefined || value.trim() === '' ? fallback : value.trim();
+  if (parsed.length > 1024 || /\p{Cc}/u.test(parsed)) {
+    throw new Error(`${field} must be 1-1024 characters without control characters.`);
+  }
+  if (!parsed.startsWith('/')) throw new Error(`${field} must be an absolute path.`);
+  return parsed.replace(/\/+$/, '') || '/';
+}
+
 function httpUrl(value: string | undefined, field: string): string | undefined {
   if (value === undefined || value.trim() === '') return undefined;
   const parsed = value.trim();
@@ -50,12 +62,34 @@ function httpUrl(value: string | undefined, field: string): string | undefined {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfig {
   const token = env.AGENT_HOST_TOKEN?.trim() ?? '';
   if (!token) throw new Error('AGENT_HOST_TOKEN is required.');
+  const workspaceRoot = absolutePath(env.AGENT_WORKSPACE_ROOT, '/srv/agents', 'AGENT_WORKSPACE_ROOT');
+  const repoCacheRoot = absolutePath(
+    env.AGENT_REPO_CACHE,
+    join(workspaceRoot, '_cache'),
+    'AGENT_REPO_CACHE',
+  );
+  if (repoCacheRoot === workspaceRoot) {
+    throw new Error('AGENT_REPO_CACHE must not equal AGENT_WORKSPACE_ROOT.');
+  }
+  if (workspaceRoot.startsWith(repoCacheRoot === '/' ? '/' : `${repoCacheRoot}/`)) {
+    throw new Error('AGENT_REPO_CACHE must not contain AGENT_WORKSPACE_ROOT.');
+  }
+  const defaultRepoCacheRoot = join(workspaceRoot, '_cache');
+  if (
+    repoCacheRoot.startsWith(workspaceRoot === '/' ? '/' : `${workspaceRoot}/`) &&
+    repoCacheRoot !== defaultRepoCacheRoot
+  ) {
+    throw new Error(
+      `AGENT_REPO_CACHE inside AGENT_WORKSPACE_ROOT must be exactly ${defaultRepoCacheRoot}.`,
+    );
+  }
   return {
     token,
     host: env.HOST?.trim() || '0.0.0.0',
     port: positiveInt(env.PORT, 3003, 'PORT'),
     image: env.AGENT_IMAGE?.trim() || 'forge-agent-runtime:latest',
-    workspaceRoot: env.AGENT_WORKSPACE_ROOT?.trim() || '/srv/agents',
+    workspaceRoot,
+    repoCacheRoot,
     memoryLimit: env.AGENT_MEMORY_LIMIT?.trim() || '2g',
     cpuLimit: env.AGENT_CPU_LIMIT?.trim() || '1',
     pidsLimit: positiveInt(env.AGENT_PIDS_LIMIT, 512, 'AGENT_PIDS_LIMIT'),

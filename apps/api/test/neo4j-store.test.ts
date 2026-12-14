@@ -419,6 +419,9 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     keyKey: `${environment.id}:token`,
     valueCiphertext: 'ciphertext-only',
     description: '',
+    shared: false,
+    source: null,
+    syncedAt: null,
     createdAt: now,
     updatedAt: now,
   });

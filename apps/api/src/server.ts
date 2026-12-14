@@ -4,6 +4,7 @@ import { connect as netConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import type { Duplex } from 'node:stream';
 import { readFile } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openStore } from './store.ts';
@@ -16,11 +17,13 @@ import { createCodespaceService } from './codespaces.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
-import { SecretsService } from './secrets.ts';
+import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
+import { createSharedSecretsSync } from './shared-secrets-sync.ts';
 import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
 import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
 import { HostopsServiceClient } from './hostops-service.ts';
+import { BrowserProdService } from './browser-prod.ts';
 import {
   BrowserServiceClient,
   browserClickInput,
@@ -53,7 +56,9 @@ function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
   if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
+  if (/^\/api\/(agent\/)?dev(\/|$)/.test(path)) return ['release'];
   if (/^\/api\/(agent\/)?hostops(\/|$)/.test(path)) return ['hostops'];
+  if (/^\/api\/(agent\/)?browser-prod(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/agent\/browser(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/(projects|tasks|tags)(\/|$)/.test(path) || /^\/api\/agent\/backlog(\/|$)/.test(path)) return ['backlog'];
   if (/^\/api\/model(-|\/|$)/.test(path) || /^\/api\/models(\/|$)/.test(path) || /^\/api\/agent\/models?(\/|$)/.test(path)) {
@@ -295,7 +300,7 @@ function requestMeta(request: IncomingMessage): AuthRequestMeta {
 }
 
 function authPublicPath(pathname: string): boolean {
-  return pathname === '/api/status' || pathname.startsWith('/api/auth/');
+  return pathname === '/api/status' || pathname.startsWith('/api/auth/') || pathname === '/api/internal/secrets/shared';
 }
 
 function requiredCapability(method: string | undefined, pathname: string): ForgeCapability {
@@ -306,8 +311,12 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
     return /^\/api\/releases\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
+  if (pathname === '/api/dev' || pathname.startsWith('/api/dev/')) return 'admin';
   if (pathname === '/api/hostops' || pathname.startsWith('/api/hostops/')) {
     return /^\/api\/hostops\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
+  }
+  if (pathname === '/api/browser-prod' || pathname.startsWith('/api/browser-prod/')) {
+    return /^\/api\/browser-prod\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
   return 'write';
@@ -357,13 +366,17 @@ export function createAgentProviderAuth(secrets: SecretReader | undefined): () =
 export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
+  const backlogEnvironment = resolveBacklogEnvironment(env.ENVIRONMENT);
+  const canShare = backlogEnvironment === 'prod';
+  const secretsKeyPath = options.secretsKeyPath ?? env.SECRETS_KEY_PATH ?? resolve(dirname(options.dbPath), 'secrets.key');
+  if (options.backlogStore?.secrets) assertSecretsKeyAllowed(backlogEnvironment, secretsKeyPath);
   const publicOrigins = configuredPublicOrigins(env);
   const agentOrigin = configuredAgentOrigin(env);
   if (agentOrigin && !publicOrigins.includes(agentOrigin)) publicOrigins.push(agentOrigin);
   const agentHost = agentOrigin ? new URL(agentOrigin).host : '';
   const store = openStore(options.dbPath, sqliteModels, {
     sink: options.eventSink,
-    environment: resolveBacklogEnvironment(env.ENVIRONMENT),
+    environment: backlogEnvironment,
   });
   const backlog: BacklogStore = options.backlogStore ?? store;
   const modelPath = options.modelPath ?? resolve(root, 'data/models/model.json');
@@ -429,7 +442,15 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   }
   const secrets = backlog.secrets
     ? new SecretsService(backlog.secrets, {
-        keyPath: options.secretsKeyPath ?? env.SECRETS_KEY_PATH ?? resolve(dirname(options.dbPath), 'secrets.key'),
+        keyPath: secretsKeyPath,
+        canShare,
+      })
+    : undefined;
+  const sharedSecretsSync = secrets && !canShare
+    ? createSharedSecretsSync(secrets, {
+        prodApiUrl: env.PROD_API_URL,
+        token: env.RELEASE_SERVICE_TOKEN,
+        timeoutMs: 2000,
       })
     : undefined;
   const releaseClient = new ReleaseServiceClient({
@@ -451,6 +472,9 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     baseUrl: env.BROWSER_SERVICE_URL,
     token: env.BROWSER_SERVICE_TOKEN,
   });
+  const browserProd = backlog.browserProd
+    ? new BrowserProdService(backlog.browserProd, browserClient, releaseClient)
+    : undefined;
   async function agentSecretFiles(): Promise<Record<string, string>> {
     if (!secrets) return {};
     const environments = await secrets.environments();
@@ -458,6 +482,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     if (!forge) return {};
     const wanted: Record<string, string> = {
       GITHUB_TOKEN: 'github-token',
+      GITHUB_PUSH_TOKEN: 'github-push-token',
       FORGE_ACCESS_CLIENT_ID: 'forge-access-client-id',
       FORGE_ACCESS_CLIENT_SECRET: 'forge-access-client-secret',
       FORGE_AGENT_TOKEN: 'forge-agent-token',
@@ -470,6 +495,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     }
     return files;
   }
+  async function agentSecretFilesForWorkspace(): Promise<Record<string, string>> {
+    if (sharedSecretsSync) {
+      try {
+        await sharedSecretsSync.sync({ actor: 'workspace' });
+      } catch (error) {
+        console.warn('shared secret sync before workspace creation failed:', error instanceof Error ? error.message : String(error));
+      }
+    }
+    return agentSecretFiles();
+  }
   const agentHostUrl = env.AGENT_HOST_URL?.trim() ?? '';
   const agentHostToken = env.AGENT_HOST_TOKEN?.trim() ?? '';
   const agentHostClient = agentHostUrl && agentHostToken ? new AgentHostClient(agentHostUrl, agentHostToken) : undefined;
@@ -479,7 +514,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     ? undefined
     : env.AGENT_DEFAULT_REPO.trim() || null;
   const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
-    ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, agentDefaultRepo, agentSecretFiles, async () => {
+    ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, agentDefaultRepo, agentSecretFilesForWorkspace, async () => {
         try { return await github.token(); } catch { return ''; }
       }, createAgentProviderAuth(secrets))
     : undefined;
@@ -580,6 +615,44 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     if (!secrets) throw new HttpError(503, 'Secrets require the Neo4j store.');
     return secrets;
   }
+  function hostHeader(request: IncomingMessage): string {
+    return String(request.headers.host ?? '');
+  }
+  function internalHostAllowed(host: string): boolean {
+    return /^(127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host);
+  }
+  function loopbackRemoteAddress(address: string | undefined): boolean {
+    return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+  }
+  function forwardedHeadersPresent(request: IncomingMessage): boolean {
+    return request.headers['x-forwarded-for'] !== undefined || request.headers['x-forwarded-host'] !== undefined;
+  }
+  async function auditInternalExportDenied(request: IncomingMessage, action: string): Promise<void> {
+    if (!secrets) return;
+    try {
+      await secrets.audit({
+        actor: 'dev-sync',
+        environmentId: null,
+        action,
+        keyCount: 0,
+        ip: request.socket.remoteAddress ?? '',
+        userAgent: String(request.headers['user-agent'] ?? '').slice(0, 500),
+      });
+    } catch (error) {
+      console.warn('shared secret export denial audit failed:', error instanceof Error ? error.message : String(error));
+    }
+  }
+  function requireReleaseServiceToken(request: IncomingMessage): void {
+    const expected = env.RELEASE_SERVICE_TOKEN?.trim() ?? '';
+    if (!expected) throw new HttpError(503, 'Shared secret export is not configured.');
+    const header = request.headers.authorization ?? '';
+    if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Release service token is required.');
+    const provided = Buffer.from(header.slice('Bearer '.length).trim());
+    const expectedBytes = Buffer.from(expected);
+    if (provided.length !== expectedBytes.length || !timingSafeEqual(provided, expectedBytes)) {
+      throw new HttpError(401, 'Release service token is required.');
+    }
+  }
   function requireCalendar() {
     if (!backlog.calendar) throw new HttpError(503, 'The calendar requires the Neo4j store.');
     return backlog.calendar;
@@ -602,6 +675,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
   }
   function tokenHostActor(record: { id: string; name: string }) {
+    return { type: 'token' as const, id: record.id, label: record.name };
+  }
+  function requireBrowserProd() {
+    if (!browserProd) throw new HttpError(503, 'Prod browser requests require the Neo4j store.');
+    return browserProd;
+  }
+  function userBrowserProdActor(user: ForgeUserRecord | null) {
+    return { type: 'user' as const, id: user?.id ?? 'anonymous', label: user?.username ?? 'anonymous' };
+  }
+  function tokenBrowserProdActor(record: { id: string; name: string }) {
     return { type: 'token' as const, id: record.id, label: record.name };
   }
   async function agentAudit(record: { id: string; name: string }, request: IncomingMessage, action: string, environmentId: string | null = null, keyCount = 0) {
@@ -975,8 +1058,42 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         proxyToAgentHost(request, response, url.pathname + url.search, agentHostUrl, agentHostToken, agentSessionCapture(url.pathname, method ?? 'GET', agentSessions));
         return;
       }
+      if (url.pathname === '/api/internal/secrets/shared' && method === 'GET') {
+        if (!canShare) throw new HttpError(404, 'API route not found.');
+        if (forwardedHeadersPresent(request) || !internalHostAllowed(hostHeader(request)) || !loopbackRemoteAddress(request.socket.remoteAddress)) {
+          await auditInternalExportDenied(request, 'export.denied.host');
+          throw new HttpError(403, 'Only localhost is allowed.');
+        }
+        try {
+          requireReleaseServiceToken(request);
+        } catch (error) {
+          await auditInternalExportDenied(request, 'export.denied.token');
+          throw error;
+        }
+        const result = await requireSecrets().exportSharedSecrets();
+        if (result.environment) {
+          await requireSecrets().audit({
+            actor: 'dev-sync',
+            environmentId: result.environment.id,
+            action: 'export',
+            keyCount: result.secrets.length,
+            ip: request.socket.remoteAddress ?? '',
+            userAgent: String(request.headers['user-agent'] ?? '').slice(0, 500),
+          });
+        }
+        json(response, 200, result);
+        return;
+      }
       if (url.pathname === '/api/secrets/status' && method === 'GET') {
-        json(response, 200, { available: Boolean(secrets) });
+        const lastSyncedAt = secrets ? await secrets.lastSharedSyncAt() : null;
+        json(response, 200, { available: Boolean(secrets), canShare, lastSyncedAt });
+        return;
+      }
+      if (url.pathname === '/api/secrets/sync' && method === 'POST') {
+        if (canShare) throw new HttpError(400, 'Shared secret sync is only available in dev.');
+        if (!sharedSecretsSync) throw new HttpError(503, 'Shared secret sync is not configured.');
+        const result = await sharedSecretsSync.sync({ force: true, actor: 'dev-sync' });
+        json(response, 200, result);
         return;
       }
       if (url.pathname === '/api/secrets/environments') {
@@ -1002,9 +1119,9 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       const secretsListMatch = /^\/api\/secrets\/environments\/([0-9a-f-]{36})\/secrets$/.exec(url.pathname);
       if (secretsListMatch) {
         const environmentId = secretsListMatch[1]!;
-        if (method === 'GET') return json(response, 200, { secrets: await requireSecrets().secrets(environmentId) });
+        if (method === 'GET') return json(response, 200, { secrets: await requireSecrets().secrets(environmentId), canShare });
         if (method === 'POST') {
-          const input = await body(request, 128 * 1024) as { key?: unknown; value?: unknown; description?: unknown };
+          const input = await body(request, 128 * 1024) as { key?: unknown; value?: unknown; description?: unknown; shared?: unknown };
           return json(response, 201, { secret: await requireSecrets().createSecret(environmentId, input) });
         }
       }
@@ -1056,7 +1173,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       if (secretsSecretMatch) {
         const secretId = secretsSecretMatch[1]!;
         if (method === 'PATCH') {
-          const input = await body(request, 128 * 1024) as { key?: unknown; value?: unknown; description?: unknown };
+          const input = await body(request, 128 * 1024) as { key?: unknown; value?: unknown; description?: unknown; shared?: unknown };
           return json(response, 200, { secret: await requireSecrets().updateSecret(secretId, input) });
         }
         if (method === 'DELETE') {
@@ -1215,6 +1332,20 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, { available: true, connected: !result.error, ...result });
         return;
       }
+      if (url.pathname === '/api/agent/dev/status' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
+        const status = await requireReleases().devStatus(tokenReleaseActor(record), meta);
+        await agentAudit(record, request, 'release.dev-status', null, 0);
+        return json(response, 200, status);
+      }
+      const agentDevMatch = /^\/api\/agent\/dev\/(up|down|refresh)$/.exec(url.pathname);
+      if (agentDevMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const action = `dev-${agentDevMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
+        const release = await requireReleases().requestDevAction(tokenReleaseActor(record), action, await optionalBody(request), meta);
+        await agentAudit(record, request, `release.${action}.request`, null, 1);
+        return json(response, 200, { request: release });
+      }
       if (url.pathname === '/api/agent/releases' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1346,6 +1477,42 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'browser.sessions');
         return json(response, 200, result);
       }
+      if (url.pathname === '/api/agent/browser/prod/open' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const browserRequest = await requireBrowserProd().requestOpen(
+          tokenBrowserProdActor(record),
+          await optionalBody(request),
+          meta,
+        );
+        await agentAudit(record, request, 'browser.prod.request', null, 1);
+        return json(response, 200, { request: browserRequest });
+      }
+      if (url.pathname === '/api/agent/browser/prod' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireBrowserProd().list(tokenBrowserProdActor(record), limit, meta);
+        await agentAudit(record, request, 'browser.prod.list', null, requests.length);
+        return json(response, 200, { requests });
+      }
+      const agentBrowserProdMatch = /^\/api\/agent\/browser\/prod\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (agentBrowserProdMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const browserRequest = await requireBrowserProd().get(tokenBrowserProdActor(record), agentBrowserProdMatch[1]!, meta);
+        await agentAudit(record, request, 'browser.prod.get', null, 1);
+        return json(response, 200, { request: browserRequest });
+      }
+      if (url.pathname === '/api/dev/status' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const status = await requireReleases().devStatus(userReleaseActor(user), meta);
+        return json(response, 200, status);
+      }
+      const devMatch = /^\/api\/dev\/(up|down|refresh)$/.exec(url.pathname);
+      if (devMatch && method === 'POST') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const action = `dev-${devMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
+        const release = await requireReleases().requestDevAction(userReleaseActor(user), action, await optionalBody(request), meta);
+        return json(response, 200, { request: release });
+      }
       if (url.pathname === '/api/releases' && method === 'GET') {
         const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1422,6 +1589,31 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         const hostRequest = await requireHostops().reject(userHostActor(user), requestId, await optionalBody(request), meta);
         return json(response, 200, { request: hostRequest });
+      }
+      if (url.pathname === '/api/browser-prod' && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
+        const requests = await requireBrowserProd().list(userBrowserProdActor(user), limit, meta);
+        return json(response, 200, { requests });
+      }
+      const browserProdMatch = /^\/api\/browser-prod\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (browserProdMatch && method === 'GET') {
+        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
+        const browserRequest = await requireBrowserProd().get(userBrowserProdActor(user), browserProdMatch[1]!, meta);
+        return json(response, 200, { request: browserRequest });
+      }
+      const browserProdDecisionMatch = /^\/api\/browser-prod\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (browserProdDecisionMatch && method === 'POST') {
+        if (!authEnabled || !auth) throw new HttpError(403, 'Prod browser approval requires an authenticated owner.');
+        const user = currentUser ?? await requireAuth().requireUser(sessionToken(request));
+        requireAuth().requireCapability(user, 'owner');
+        const requestId = browserProdDecisionMatch[1]!;
+        if (browserProdDecisionMatch[2] === 'approve') {
+          const browserRequest = await requireBrowserProd().approve(userBrowserProdActor(user), requestId, meta);
+          return json(response, 200, { request: browserRequest });
+        }
+        const browserRequest = await requireBrowserProd().reject(userBrowserProdActor(user), requestId, await optionalBody(request), meta);
+        return json(response, 200, { request: browserRequest });
       }
       if (url.pathname === '/api/vault/status' && method === 'GET') {
         if (!vault) return json(response, 200, { available: false, configured: false, unlocked: false, idleTimeoutMs: 0 });

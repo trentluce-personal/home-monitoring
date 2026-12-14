@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseEnv, SecretsService } from '../src/secrets.ts';
+import { assertSecretsKeyAllowed, devSecretsKeyPath, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { HttpError } from '../src/validation.ts';
 import { assert } from './expected-v3.ts';
@@ -223,6 +223,60 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await assert.rejects(service.validateToken('fsk_nope'), (error: unknown) => error instanceof HttpError && error.status === 401);
 });
 
+test('agent token can save its plaintext as a secret', async (t) => {
+  const persistence = new MemorySecrets();
+  const service = new SecretsService(persistence, { keyPath: await keyPath(t) });
+  const forge = await service.createEnvironment({ name: 'Forge' });
+  const other = await service.createEnvironment({ name: 'Other' });
+
+  const created = await service.createToken({
+    name: 'Dev agent',
+    scopes: ['read:secrets'],
+    environmentIds: [other.id],
+    saveAsSecret: { environmentId: forge.id, key: 'DEV_FORGE_AGENT_TOKEN' },
+  });
+  assert.equal(created.environmentIds.includes(forge.id), true);
+
+  const secrets = await service.secrets(forge.id);
+  assert.deepEqual(secrets.map(secret => secret.key), ['DEV_FORGE_AGENT_TOKEN']);
+  const secret = secrets[0]!;
+  assert.equal(secret.description, 'Agent token Dev agent');
+  assert.equal((await service.revealSecret(secret.id)).value, created.token);
+  await service.authorize(created.token, 'read:secrets', forge.id);
+});
+
+test('saving a token as a secret validates input and rolls back the token', async (t) => {
+  const persistence = new MemorySecrets();
+  const service = new SecretsService(persistence, { keyPath: await keyPath(t) });
+  const environment = await service.createEnvironment({ name: 'Forge' });
+  const before = (await service.tokens()).length;
+
+  await assert.rejects(
+    service.createToken({ name: 'Unknown environment', saveAsSecret: { environmentId: '00000000-0000-4000-8000-000000000000', key: 'AGENT_TOKEN' } }),
+    (error: unknown) => error instanceof HttpError && error.status === 400,
+  );
+  assert.equal((await service.tokens()).length, before);
+
+  await assert.rejects(
+    service.createToken({ name: 'Invalid key', saveAsSecret: { environmentId: environment.id, key: 'bad-key' } }),
+    (error: unknown) => error instanceof HttpError && error.status === 400,
+  );
+  assert.equal((await service.tokens()).length, before);
+
+  await service.createSecret(environment.id, { key: 'DEV_FORGE_AGENT_TOKEN', value: 'existing' });
+  const secretsBefore = (await service.secrets(environment.id)).length;
+  await assert.rejects(
+    service.createToken({ name: 'Duplicate key', saveAsSecret: { environmentId: environment.id, key: 'DEV_FORGE_AGENT_TOKEN' } }),
+    (error: unknown) => error instanceof HttpError && error.status === 400,
+  );
+  assert.equal((await service.tokens()).length, before);
+  assert.equal((await service.secrets(environment.id)).length, secretsBefore);
+
+  const plain = await service.createToken({ name: 'Plain', scopes: ['read:secrets'] });
+  assert.match(plain.token, /^fsk_/);
+  assert.equal((await service.secrets(environment.id)).length, secretsBefore);
+});
+
 test('audit records are appended and ordered', async (t) => {
   let clock = Date.parse('2026-11-30T00:00:00.000Z');
   const service = new SecretsService(new MemorySecrets(), { keyPath: await keyPath(t), now: () => clock });
@@ -257,7 +311,19 @@ test('a different key cannot decrypt stored secrets', async (t) => {
   const persistence = new MemorySecrets();
   const first = new SecretsService(persistence, { keyPath: await keyPath(t) });
   const environment = await first.createEnvironment({ name: 'Keys' });
-  const secret = await first.createSecret(environment.id, { key: 'TOKEN', value: 'abc' });
+  const firstSecret = await first.createSecret(environment.id, { key: 'TOKEN', value: 'abc' });
+
   const second = new SecretsService(persistence, { keyPath: await keyPath(t) });
-  await assert.rejects(second.revealSecret(secret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+  const secondSecret = await second.createSecret(environment.id, { key: 'OTHER', value: 'xyz' });
+  await assert.rejects(second.revealSecret(firstSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+  await assert.rejects(first.revealSecret(secondSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+});
+
+test('non-prod refuses the prod secrets key', () => {
+  assert.throws(
+    () => assertSecretsKeyAllowed('dev', prodSecretsKeyPath),
+    /Refusing to use the prod secrets key/,
+  );
+  assert.doesNotThrow(() => assertSecretsKeyAllowed('dev', devSecretsKeyPath));
+  assert.doesNotThrow(() => assertSecretsKeyAllowed('prod', prodSecretsKeyPath));
 });

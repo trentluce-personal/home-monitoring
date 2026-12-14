@@ -1,5 +1,13 @@
 import { isAbsolute, join } from 'node:path';
 
+export interface AgentHostConfig {
+  address: string;
+  user: string;
+  key: string;
+  knownHosts: string;
+  connectTimeoutSec: number;
+}
+
 export interface HostopsConfig {
   token: string;
   host: string;
@@ -10,6 +18,7 @@ export interface HostopsConfig {
   helper: string;
   logLinesMax: number;
   logBytesMax: number;
+  agentHost: AgentHostConfig;
 }
 
 function text(value: string | undefined, fallback: string, field: string, max = 200): string {
@@ -33,6 +42,25 @@ function loopbackHost(value: string | undefined): string {
     throw new Error('HOST must be a loopback address (127.0.0.1 or ::1).');
   }
   return host;
+}
+
+const ADDRESS_RE = /^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$/;
+const USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+function remoteAddress(value: string | undefined, fallback: string, field: string): string {
+  const parsed = text(value, fallback, field, 253);
+  if (!ADDRESS_RE.test(parsed) || parsed.includes('..')) {
+    throw new Error(`${field} must be a safe host name or address.`);
+  }
+  return parsed;
+}
+
+function remoteUser(value: string | undefined, fallback: string, field: string): string {
+  const parsed = text(value, fallback, field, 32);
+  if (!USER_RE.test(parsed)) {
+    throw new Error(`${field} must be a safe system user name.`);
+  }
+  return parsed;
 }
 
 function boundedInt(
@@ -64,5 +92,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HostopsConfig 
     helper: absolutePath(env.HOSTOPS_HELPER, '/usr/local/sbin/forge-hostops-helper', 'HOSTOPS_HELPER'),
     logLinesMax: boundedInt(env.HOSTOPS_LOG_LINES_MAX, 500, 1, 500, 'HOSTOPS_LOG_LINES_MAX'),
     logBytesMax: boundedInt(env.HOSTOPS_LOG_BYTES_MAX, 262144, 1, 262144, 'HOSTOPS_LOG_BYTES_MAX'),
+    agentHost: {
+      address: remoteAddress(env.HOSTOPS_AGENT_HOST_ADDR, '192.168.1.12', 'HOSTOPS_AGENT_HOST_ADDR'),
+      user: remoteUser(env.HOSTOPS_AGENT_HOST_USER, 'forge-hostops', 'HOSTOPS_AGENT_HOST_USER'),
+      key: absolutePath(
+        env.HOSTOPS_AGENT_HOST_KEY,
+        '/etc/forge-hostops/agent-host_ed25519',
+        'HOSTOPS_AGENT_HOST_KEY',
+      ),
+      knownHosts: absolutePath(
+        env.HOSTOPS_AGENT_HOST_KNOWN_HOSTS,
+        '/etc/forge-hostops/known_hosts',
+        'HOSTOPS_AGENT_HOST_KNOWN_HOSTS',
+      ),
+      connectTimeoutSec: boundedInt(
+        env.HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT,
+        5,
+        1,
+        60,
+        'HOSTOPS_AGENT_HOST_CONNECT_TIMEOUT',
+      ),
+    },
   };
 }

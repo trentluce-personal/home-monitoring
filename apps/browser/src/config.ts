@@ -16,6 +16,7 @@ export interface BrowserConfig {
   screenshotMaxBytes: number;
   forgeDevUrl: string;
   luceDevUrl: string;
+  prodUrl: string;
 }
 
 function text(value: string | undefined, fallback: string, field: string, max = 200): string {
@@ -134,6 +135,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BrowserConfig 
       env.BROWSER_LUCE_DEV_URL,
       'http://dev.thelucelab.com:3101',
       'BROWSER_LUCE_DEV_URL',
+    ),
+    prodUrl: httpUrl(
+      env.BROWSER_PROD_URL,
+      'http://127.0.0.1:3001',
+      'BROWSER_PROD_URL',
     ),
   };
 }

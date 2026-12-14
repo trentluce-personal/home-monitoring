@@ -26,6 +26,7 @@ test('applies the shared contract defaults', () => {
   assert.equal(config.screenshotMaxBytes, 2_097_152);
   assert.equal(config.forgeDevUrl, 'http://127.0.0.1:3101');
   assert.equal(config.luceDevUrl, 'http://dev.thelucelab.com:3101');
+  assert.equal(config.prodUrl, 'http://127.0.0.1:3001');
 });
 
 test('reads overrides and derives the audit path from the work root', () => {
@@ -44,6 +45,7 @@ test('reads overrides and derives the audit path from the work root', () => {
     BROWSER_SCREENSHOT_MAX_BYTES: '1024',
     BROWSER_FORGE_DEV_URL: 'http://127.0.0.1:4101',
     BROWSER_LUCE_DEV_URL: 'https://luce.example',
+    BROWSER_PROD_URL: 'https://forge.example.com',
   });
   assert.equal(config.host, '::1');
   assert.equal(config.port, 4000);
@@ -59,6 +61,7 @@ test('reads overrides and derives the audit path from the work root', () => {
   assert.equal(config.screenshotMaxBytes, 1024);
   assert.equal(config.forgeDevUrl, 'http://127.0.0.1:4101');
   assert.equal(config.luceDevUrl, 'https://luce.example');
+  assert.equal(config.prodUrl, 'https://forge.example.com');
 });
 
 test('rejects non-loopback hosts and invalid ports', () => {
@@ -73,8 +76,14 @@ test('rejects relative paths and invalid URLs', () => {
   assert.throws(() => loadConfig({ ...base, BROWSER_AUDIT_FILE: 'relative' }), /absolute/);
   assert.throws(() => loadConfig({ ...base, BROWSER_FORGE_DEV_URL: 'file:///tmp' }), /http/);
   assert.throws(() => loadConfig({ ...base, BROWSER_LUCE_DEV_URL: 'not a url' }), /valid URL/);
+  assert.throws(() => loadConfig({ ...base, BROWSER_PROD_URL: 'file:///tmp' }), /http/);
+  assert.throws(() => loadConfig({ ...base, BROWSER_PROD_URL: 'not a url' }), /valid URL/);
   assert.throws(
     () => loadConfig({ ...base, BROWSER_FORGE_DEV_URL: 'http://user:pass@127.0.0.1:3101' }),
+    /credentials/,
+  );
+  assert.throws(
+    () => loadConfig({ ...base, BROWSER_PROD_URL: 'http://user:pass@127.0.0.1:3001' }),
     /credentials/,
   );
 });

@@ -184,6 +184,15 @@ test('browser scopes gate agent routes and stay out of default token scopes', as
   assert.equal((await f.request('/api/agent/browser/fill', 'POST', { sessionId: 'session-1', selector: '#name', value: 'demo' }, f.operator)).status, 200);
 });
 
+test('browser_open stays dev-only and rejects the prod target', async (t) => {
+  const f = await fixture(t);
+  const before = f.fake.state.calls.length;
+  const result = await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.reader);
+  assert.equal(result.status, 400);
+  assert.match(result.data.error, /Invalid target/i);
+  assert.equal(f.fake.state.calls.length, before);
+});
+
 test('returns a clear 503 when the browser service is unconfigured', async (t) => {
   const f = await fixture(t, { configured: false });
   const result = await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.reader);

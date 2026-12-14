@@ -22,6 +22,7 @@ import {
   BrowserError,
   MAX_TEXT_CHARS,
   PlaywrightBrowserManager,
+  READ_ONLY_ACTION_MESSAGE,
   type BrowserManager,
   type FillResult,
 } from './browser.ts';
@@ -102,6 +103,10 @@ export function createBrowserServer(
 ): BrowserServer {
   const manager = dependencies.manager ?? new PlaywrightBrowserManager(config);
   let auditQueue: Promise<void> = Promise.resolve();
+
+  function auditTarget(sessionId: string): Target | undefined {
+    return manager.sessions().find(session => session.id === sessionId)?.target;
+  }
 
   function appendAudit(entry: AuditEntry): Promise<void> {
     auditQueue = auditQueue
@@ -210,7 +215,7 @@ export function createBrowserServer(
         const format = validateFormat(body.format ?? 'png');
         const result = await audited(
           'screenshot',
-          { sessionId },
+          { sessionId, target: auditTarget(sessionId) },
           () => manager.screenshot(sessionId, { fullPage, format }),
           value => ({
             pageUrl: value.page.url,
@@ -231,8 +236,13 @@ export function createBrowserServer(
         const button = validateButton(body.button ?? 'left');
         const result = await audited(
           'click',
-          { sessionId, selector },
-          () => manager.click(sessionId, selector, button),
+          { sessionId, selector, target: auditTarget(sessionId) },
+          () => {
+            if (manager.isReadOnly(sessionId)) {
+              throw new BrowserError('target-read-only', 403, READ_ONLY_ACTION_MESSAGE);
+            }
+            return manager.click(sessionId, selector, button);
+          },
           value => ({ pageUrl: value.page.url, pageTitle: value.page.title }),
         );
         json(response, 200, result);
@@ -249,9 +259,12 @@ export function createBrowserServer(
           body.submit === undefined ? false : validateBoolean(body.submit, 'submit');
         const result = await audited(
           'fill',
-          { sessionId, selector, valueLength: value.length },
+          { sessionId, selector, valueLength: value.length, target: auditTarget(sessionId) },
           async () => {
             try {
+              if (manager.isReadOnly(sessionId)) {
+                throw new BrowserError('target-read-only', 403, READ_ONLY_ACTION_MESSAGE);
+              }
               return await manager.fill(sessionId, selector, value, submit);
             } catch (error) {
               throw redactFillError(error, value);
@@ -276,7 +289,7 @@ export function createBrowserServer(
             : validateSelector(body.selector);
         const result = await audited(
           'text',
-          { sessionId, selector },
+          { sessionId, selector, target: auditTarget(sessionId) },
           () => manager.text(sessionId, selector),
           value => ({ pageUrl: value.page.url, pageTitle: value.page.title }),
         );
@@ -291,7 +304,11 @@ export function createBrowserServer(
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
         const sessionId = validateSessionId(body.sessionId);
-        await audited('close', { sessionId }, () => manager.close(sessionId));
+        await audited(
+          'close',
+          { sessionId, target: auditTarget(sessionId) },
+          () => manager.close(sessionId),
+        );
         json(response, 200, { ok: true, sessionId });
         return;
       }

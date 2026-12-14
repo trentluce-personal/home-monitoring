@@ -10,6 +10,8 @@ import type { BrowserConfig } from './config.ts';
 import {
   buildTargetUrl,
   isAllowedRequestUrl,
+  isReadOnlyMethod,
+  isReadOnlyTarget,
   type ColorScheme,
   type MouseButton,
   type ScreenshotFormat,
@@ -94,6 +96,7 @@ export interface BrowserManager {
   text(sessionId: string, selector: string | null): Promise<TextResult>;
   close(sessionId: string): Promise<void>;
   sessions(): SessionSummary[];
+  isReadOnly(sessionId: string): boolean;
   shutdown(): Promise<void>;
 }
 
@@ -106,6 +109,26 @@ export class BrowserError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+export const READ_ONLY_ACTION_MESSAGE =
+  'Target is read-only; click and fill are not allowed.';
+
+export function assertWritable(target: Target): void {
+  if (isReadOnlyTarget(target)) {
+    throw new BrowserError('target-read-only', 403, READ_ONLY_ACTION_MESSAGE);
+  }
+}
+
+export function shouldBlockRequest(
+  target: Target,
+  method: string,
+  url: string,
+  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+): boolean {
+  if (!isAllowedRequestUrl(url, target, config)) return true;
+  if (isReadOnlyTarget(target) && !isReadOnlyMethod(method)) return true;
+  return false;
 }
 
 export interface SessionLimits {
@@ -252,6 +275,16 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    /^127\./.test(normalized)
+  );
+}
+
 function sessionView(meta: SessionMeta): SessionView {
   return {
     id: meta.id,
@@ -392,7 +425,7 @@ export class PlaywrightBrowserManager implements BrowserManager {
         });
         let page: Page | null = null;
         try {
-          await context.route('**/*', route => this.routeRequest(route));
+          await context.route('**/*', route => this.routeRequest(route, input.target));
           page = await context.newPage();
           const createdPage = page;
           page.setDefaultTimeout(this.config.actionTimeoutMs);
@@ -476,6 +509,7 @@ export class PlaywrightBrowserManager implements BrowserManager {
     button: MouseButton,
   ): Promise<ClickResult> {
     return this.withSession(sessionId, async entry => {
+      assertWritable(entry.meta.target);
       await entry.handle.page.click(selector, {
         button,
         timeout: this.config.actionTimeoutMs,
@@ -493,6 +527,7 @@ export class PlaywrightBrowserManager implements BrowserManager {
     submit: boolean,
   ): Promise<FillResult> {
     return this.withSession(sessionId, async entry => {
+      assertWritable(entry.meta.target);
       await entry.handle.page.fill(selector, value, {
         timeout: this.config.actionTimeoutMs,
       });
@@ -541,6 +576,11 @@ export class PlaywrightBrowserManager implements BrowserManager {
 
   sessions(): SessionSummary[] {
     return this.store.list().map(meta => sessionSummary(meta, this.limits));
+  }
+
+  isReadOnly(sessionId: string): boolean {
+    const meta = this.store.list().find(candidate => candidate.id === sessionId);
+    return meta ? isReadOnlyTarget(meta.target) : false;
   }
 
   async shutdown(): Promise<void> {
@@ -627,16 +667,22 @@ export class PlaywrightBrowserManager implements BrowserManager {
   }
 
   private launchArgs(): string[] {
-    const host = new URL(this.config.luceDevUrl).hostname;
-    if (host && host !== 'localhost' && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-      return [`--host-resolver-rules=MAP ${host} 127.0.0.1`];
+    const mappings: string[] = [];
+    const luceHost = new URL(this.config.luceDevUrl).hostname;
+    if (luceHost && luceHost !== 'localhost' && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(luceHost)) {
+      mappings.push(`MAP ${luceHost} 127.0.0.1`);
     }
-    return [];
+    const prodHost = new URL(this.config.prodUrl).hostname;
+    if (prodHost && !isLoopbackHost(prodHost)) {
+      mappings.push(`MAP ${prodHost} 127.0.0.1`);
+    }
+    return mappings.length > 0 ? [`--host-resolver-rules=${mappings.join(',')}`] : [];
   }
 
-  private async routeRequest(route: Route): Promise<void> {
+  private async routeRequest(route: Route, target: Target): Promise<void> {
     try {
-      if (!isAllowedRequestUrl(route.request().url(), this.config)) {
+      const request = route.request();
+      if (shouldBlockRequest(target, request.method(), request.url(), this.config)) {
         await route.abort('blockedbyclient');
         return;
       }

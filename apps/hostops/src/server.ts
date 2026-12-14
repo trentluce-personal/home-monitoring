@@ -185,7 +185,7 @@ export function createHostopsServer(
       if (path === '/status') {
         if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const host = validateHost(url.searchParams.get('host'));
-        const unit = validateUnit(url.searchParams.get('unit'), 'status');
+        const unit = validateUnit(host, url.searchParams.get('unit'), 'status');
         const result = await service.status(host, unit);
         json(response, 200, { ok: true, ...result });
         return;
@@ -194,7 +194,7 @@ export function createHostopsServer(
       if (path === '/logs') {
         if (method !== 'GET') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const host = validateHost(url.searchParams.get('host'));
-        const unit = validateUnit(url.searchParams.get('unit'), 'status');
+        const unit = validateUnit(host, url.searchParams.get('unit'), 'status');
         const lines = validateLines(url.searchParams.get('lines'), config.logLinesMax);
         const since = validateSince(url.searchParams.get('since'));
         const result = await service.logs(host, unit, lines, since);
@@ -206,7 +206,7 @@ export function createHostopsServer(
         if (method !== 'POST') throw new HttpError(405, 'method-not-allowed', 'Method not allowed.');
         const body = objectBody(await readJson(request));
         const host = validateHost(body.host);
-        const unit = validateUnit(body.unit, 'restart');
+        const unit = validateUnit(host, body.unit, 'restart');
         const requestId = validateRequestId(body.requestId);
         const approvalId = validateApprovalId(body.approvalId);
         const result = await runOperation(

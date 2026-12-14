@@ -205,6 +205,24 @@
 .release-decide { display: flex; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 12px; }
 .release-decide .button { min-height: 36px; padding: 7px 14px; }
 
+.release-dev-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.release-dev-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.release-dev-head h2 { margin: 0; font-size: 14px; }
+.release-dev-units { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.release-dev-units li { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.release-dev-units code { font-size: 11px; color: var(--accent); background: var(--control); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+.release-dev-actions { display: flex; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 12px; }
+.release-dev-actions .button { min-height: 34px; padding: 6px 12px; }
+
 @media (max-width: 600px) {
   .releases-workspace { padding: 24px 16px 36px; }
   .releases-header { align-items: flex-start; }

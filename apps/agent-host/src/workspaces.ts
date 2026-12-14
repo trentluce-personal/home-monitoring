@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentHostConfig } from './config.ts';
@@ -74,6 +74,55 @@ interface RepoSpec {
 }
 
 export type CloneRepository = (container: string, repo: RepoSpec, token: string) => Promise<void>;
+
+const PRE_PUSH_HOOK = [
+  '#!/bin/sh',
+  '# Installed by the Forge agent host. Advisory only: GitHub branch protection',
+  '# and the scripts/git-push wrapper are the real enforcement.',
+  'set -u',
+  '',
+  'fail() {',
+  '  printf \'%s\\n\' "pre-push: $1" >&2',
+  '  exit 1',
+  '}',
+  '',
+  'is_protected() {',
+  '  case "$1" in',
+  '    refs/heads/*) name=${1#refs/heads/} ;;',
+  '    *) name=$1 ;;',
+  '  esac',
+  '  case "$name" in',
+  '    main | master | prod) return 0 ;;',
+  '    *) return 1 ;;',
+  '  esac',
+  '}',
+  '',
+  'branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)',
+  'case "$branch" in',
+  '  main | master | prod) fail "refusing to push from protected branch: $branch." ;;',
+  'esac',
+  '',
+  'while read -r local_ref local_sha remote_ref remote_sha; do',
+  '  [ -n "${remote_ref:-}" ] || continue',
+  '  if is_protected "$remote_ref"; then',
+  '    fail "refusing to push to protected branch: $remote_ref"',
+  '  fi',
+  '  case "$local_sha" in',
+  '    0000000000000000000000000000000000000000) fail "refusing to delete remote ref: $remote_ref" ;;',
+  '  esac',
+  '  case "$remote_sha" in',
+  '    0000000000000000000000000000000000000000) continue ;;',
+  '  esac',
+  '  git merge-base --is-ancestor "$remote_sha" "$local_sha" >/dev/null 2>&1',
+  '  status=$?',
+  '  if [ "$status" -eq 1 ]; then',
+  '    fail "refusing non-fast-forward push to $remote_ref."',
+  '  fi',
+  'done',
+  '',
+  'exit 0',
+  '',
+].join('\n');
 
 function validateName(value: unknown, fallback: string): string {
   if (value === undefined) return fallback;
@@ -245,6 +294,24 @@ export class DockerWorkspaceService implements WorkspaceService {
     return join(this.config.workspaceRoot, id);
   }
 
+  private workspacePath(id: string): string {
+    if (!id || id === '.' || id === '..' || id === '_cache' || /[\\/]/.test(id)) {
+      throw new HttpError(400, 'Invalid workspace id.');
+    }
+    const directory = this.rootDir(id);
+    if (directory === this.config.repoCacheRoot) throw new HttpError(400, 'Invalid workspace id.');
+    return directory;
+  }
+
+  private async ensureRepoCacheRoot(): Promise<void> {
+    try {
+      await mkdir(this.config.repoCacheRoot, { recursive: true, mode: 0o777 });
+      await chmod(this.config.repoCacheRoot, 0o777);
+    } catch {
+      throw new HttpError(503, `The shared repo cache at ${this.config.repoCacheRoot} is not writable.`);
+    }
+  }
+
   private async readPassword(id: string): Promise<string> {
     try {
       return (await readFile(join(this.rootDir(id), 'opencode-password'), 'utf8')).trim();
@@ -286,12 +353,77 @@ export class DockerWorkspaceService implements WorkspaceService {
         'GIT_TERMINAL_PROMPT=0',
         '',
       ].join('\n'), { mode: 0o600 });
-      await this.docker.run([
-        'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
-        'git clone --branch "$BRANCH" "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "/workspace/$NAME" && git -C "/workspace/$NAME" remote set-url origin "https://github.com/$REPO.git"',
-      ], 180_000);
+      try {
+        await this.docker.run([
+          'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
+          [
+            'set -eu',
+            'umask 022',
+            'mkdir -p "/repo-cache/${REPO%/*}"',
+            'exec 9>"/repo-cache/$REPO.lock"',
+            'flock 9',
+            'if [ -d "/repo-cache/$REPO.git" ]; then',
+            '  git -C "/repo-cache/$REPO.git" fetch --prune "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "+refs/heads/*:refs/heads/*"',
+            'else',
+            '  git clone --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "/repo-cache/$REPO.git" || { rm -rf "/repo-cache/$REPO.git"; exit 1; }',
+            'fi',
+            'git -C "/repo-cache/$REPO.git" remote set-url origin "https://github.com/$REPO.git"',
+            'git -C "/repo-cache/$REPO.git" config gc.pruneExpire never',
+          ].join('\n'),
+        ], 180_000);
+      } catch (error) {
+        const detail = error instanceof HttpError ? ` ${error.message}` : '';
+        throw new HttpError(502, `Could not update the shared repo cache for ${repo.fullName}.${detail}`);
+      }
+      try {
+        await this.docker.run([
+          'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
+          'git clone --reference "/repo-cache/$REPO.git" --branch "$BRANCH" "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "/workspace/$NAME" && git -C "/workspace/$NAME" remote set-url origin "https://github.com/$REPO.git"',
+        ], 180_000);
+      } catch (error) {
+        const detail = error instanceof HttpError ? ` ${error.message}` : '';
+        throw new HttpError(502, `Could not clone ${repo.fullName} from the shared repo cache.${detail}`);
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  private async installPushHook(repoDir: string): Promise<void> {
+    try {
+      const hooksDir = join(repoDir, '.git', 'hooks');
+      await mkdir(hooksDir, { recursive: true });
+      const hookPath = join(hooksDir, 'pre-push');
+      await writeFile(hookPath, PRE_PUSH_HOOK, { mode: 0o755 });
+      await chmod(hookPath, 0o755);
+    } catch {
+      // Best-effort/advisory: GitHub branch protection is the real enforcement.
+    }
+  }
+
+  private async configureCredentialHelpers(
+    container: string,
+    harness: RepoSpec,
+    repos: RepoSpec[],
+    requireHelper: boolean,
+  ): Promise<void> {
+    const helper = `/workspace/${harness.name}/scripts/git-credential-forge`;
+    if (requireHelper) {
+      try {
+        await this.docker.run(['exec', '--user', 'agent', container, 'test', '-x', helper], 30_000);
+      } catch {
+        throw new HttpError(
+          503,
+          `The Git credential helper is missing at ${helper}; cannot configure push credentials.`,
+        );
+      }
+    }
+    for (const repo of repos) {
+      await this.docker.run([
+        'exec', '--user', 'agent', container,
+        'git', '-C', `/workspace/${repo.name}`,
+        'config', '--local', 'credential.helper', `!${helper}`,
+      ], 30_000);
     }
   }
 
@@ -437,6 +569,7 @@ export class DockerWorkspaceService implements WorkspaceService {
 
     try {
       if (repos.length > 0) {
+        await this.ensureRepoCacheRoot();
         await this.docker.run([
           'create', '--name', container,
           '--entrypoint', '/bin/sh',
@@ -445,6 +578,7 @@ export class DockerWorkspaceService implements WorkspaceService {
           '--pids-limit', String(this.config.pidsLimit),
           '--security-opt', 'no-new-privileges',
           '-v', `${workspaceDir}:/workspace`,
+          '-v', `${this.config.repoCacheRoot}:/repo-cache`,
           this.config.image,
           '-lc', 'exec sleep 86400',
         ], 60_000);
@@ -459,7 +593,15 @@ export class DockerWorkspaceService implements WorkspaceService {
               : new HttpError(502, 'Git clone failed; the GitHub token may be invalid or lack access.');
           }
         }
-        if (harness) await this.linkRepos(container, harness, repos);
+        for (const repo of repos) {
+          await this.installPushHook(join(workspaceDir, repo.name));
+        }
+        if (harness) {
+          const pushTokenConfigured = input.secrets !== undefined
+            && Object.prototype.hasOwnProperty.call(input.secrets, 'github-push-token');
+          await this.configureCredentialHelpers(container, harness, repos, pushTokenConfigured);
+          await this.linkRepos(container, harness, repos);
+        }
         await this.docker.run(['rm', '-f', container], 30_000);
       }
 
@@ -493,9 +635,16 @@ export class DockerWorkspaceService implements WorkspaceService {
         '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
         '-e', 'PREVIEW_PORT=5173',
         '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir)}`,
+        ...(harness
+          ? ['-e', `FORGE_GIT_TOKEN_FILE=/workspace/${harness.name}/.secrets/github-push-token`, '-e', 'GIT_TERMINAL_PROMPT=0']
+          : []),
         '-p', '127.0.0.1::4096',
         '-p', '127.0.0.1::5173',
         '-v', `${workspaceDir}:/workspace`,
+        ...repos.flatMap(repo => [
+          '-v',
+          `${join(this.config.repoCacheRoot, `${repo.fullName}.git`)}:/repo-cache/${repo.fullName}.git:ro`,
+        ]),
         '-v', `${opencodeDir}:/home/agent/.local/share/opencode`,
         this.config.image,
       ], 60_000);
@@ -533,9 +682,10 @@ export class DockerWorkspaceService implements WorkspaceService {
   }
 
   async remove(id: string): Promise<void> {
+    const directory = this.workspacePath(id);
     const info = await this.docker.inspect(this.containerName(id));
     if (info) await this.docker.run(['rm', '-f', this.containerName(id)], 30_000).catch(() => {});
-    await rm(this.rootDir(id), { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 
   async resolve(id: string): Promise<ResolvedWorkspace> {
@@ -548,7 +698,10 @@ export class DockerWorkspaceService implements WorkspaceService {
     const containers = await this.docker.ps();
     for (const container of containers) {
       const id = container.labels['forge.agent'];
-      if (id && !existsSync(this.rootDir(id))) {
+      if (!id || id === '_cache' || id === '.' || id === '..' || /[\\/]/.test(id)) continue;
+      const directory = this.rootDir(id);
+      if (directory === this.config.repoCacheRoot) continue;
+      if (!existsSync(directory)) {
         await this.docker.run(['rm', '-f', container.name], 20_000).catch(() => {});
       }
     }

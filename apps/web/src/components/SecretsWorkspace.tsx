@@ -24,6 +24,16 @@ import './SecretsWorkspace.css';
 type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
 
 const allScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'];
+// Keep in sync with sharedSecretKeys in apps/api/src/secrets.ts.
+const sharedSecretKeys = new Set([
+  'GITHUB_TOKEN',
+  'GITHUB_PUSH_TOKEN',
+  'DEEP_INFRA_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'FORGE_ACCESS_CLIENT_ID',
+  'FORGE_ACCESS_CLIENT_SECRET',
+]);
 const additionalScopes = [
   { value: 'read:release', label: 'Read releases', description: 'View release requests and status' },
   { value: 'release:operate', label: 'Request releases', description: 'Build, deploy dev, and request promote or rollback' },
@@ -31,6 +41,7 @@ const additionalScopes = [
   { value: 'host:operate', label: 'Operate hosts', description: 'Request restarts for owner approval' },
   { value: 'read:browser', label: 'Read browser', description: 'Open dev targets, capture screenshots, read text, and list sessions' },
   { value: 'browser:use', label: 'Use browser', description: 'Click and fill on allowlisted dev targets (includes read:browser)' },
+  { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
 ];
 
 function message(cause: unknown, fallback: string) {
@@ -47,6 +58,11 @@ function normalizeSecretKey(value: string) {
   return value.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/_+/g, '_');
 }
 
+function tokenSecretKeyFor(name: string) {
+  const normalized = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `${normalized || 'AGENT'}_TOKEN`;
+}
+
 export function SecretsWorkspace() {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [environments, setEnvironments] = useState<SecretEnvironment[]>([]);
@@ -60,6 +76,10 @@ export function SecretsWorkspace() {
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
+  const [canShare, setCanShare] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState<string[]>([]);
 
   const [editingEnv, setEditingEnv] = useState<SecretEnvironment | null>(null);
   const [envName, setEnvName] = useState('');
@@ -69,11 +89,13 @@ export function SecretsWorkspace() {
   const [secretKey, setSecretKey] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [secretDescription, setSecretDescription] = useState('');
+  const [secretShared, setSecretShared] = useState(false);
 
   const [revealed, setRevealed] = useState<SecretValue | null>(null);
   const [revealId, setRevealId] = useState('');
 
   const [importText, setImportText] = useState('');
+  const [importConfirm, setImportConfirm] = useState(false);
   const [exportText, setExportText] = useState('');
   const [exportFormat, setExportFormat] = useState<'dotenv' | 'shell'>('dotenv');
 
@@ -82,10 +104,19 @@ export function SecretsWorkspace() {
   const [tokenEnvironmentIds, setTokenEnvironmentIds] = useState<string[]>([]);
   const [tokenScopes, setTokenScopes] = useState<string[]>([]);
   const [createdToken, setCreatedToken] = useState<AgentTokenCreated | null>(null);
+  const [createdTokenSecret, setCreatedTokenSecret] = useState<{ key: string; environmentName: string } | null>(null);
+  const [saveTokenAsSecret, setSaveTokenAsSecret] = useState(false);
+  const [tokenSecretKey, setTokenSecretKey] = useState('');
+  const [tokenSecretEnvironmentId, setTokenSecretEnvironmentId] = useState('');
+  const [tokenSecretKeyEdited, setTokenSecretKeyEdited] = useState(false);
   const valueRef = useRef<HTMLTextAreaElement>(null);
   const live = useLive('secrets');
 
   const selectedEnv = environments.find(environment => environment.id === selectedEnvId) ?? null;
+  const isForgeEnvironment = selectedEnv?.name.toLowerCase() === 'forge';
+  const importBlocked = Boolean(selectedEnv && !canShare && isForgeEnvironment);
+  const sharedImportWarning = Boolean(selectedEnv && canShare && isForgeEnvironment && secrets.some(secret => secret.shared));
+  const shareableSecret = Boolean(canShare && isForgeEnvironment && (sharedSecretKeys.has(secretKey.trim().toUpperCase()) || editingSecret?.shared === true));
   const filteredSecrets = useMemo(() => {
     const value = query.trim().toLowerCase();
     return value ? secrets.filter(secret => `${secret.key}\n${secret.description}`.toLowerCase().includes(value)) : secrets;
@@ -121,6 +152,8 @@ export function SecretsWorkspace() {
     try {
       const status = await secretsApi.status();
       setAvailable(status.available);
+      setCanShare(status.canShare === true);
+      setLastSyncedAt(status.lastSyncedAt ?? null);
       if (!status.available) return;
       const result = await secretsApi.environments();
       setEnvironments(result.environments);
@@ -155,6 +188,7 @@ export function SecretsWorkspace() {
     try {
       const result = await secretsApi.secrets(environmentId);
       setSecrets(result.secrets);
+      if (typeof result.canShare === 'boolean') setCanShare(result.canShare);
     } catch (cause) {
       setActionError(message(cause, 'Could not load secrets.'));
     } finally {
@@ -166,6 +200,27 @@ export function SecretsWorkspace() {
     setSelectedEnvId(environmentId);
     setQuery('');
     setActionError('');
+  }
+
+  async function syncFromProd() {
+    if (syncing || busy) return;
+    setSyncing(true);
+    setActionError('');
+    setSyncConflicts([]);
+    try {
+      const result = await secretsApi.sync();
+      await load(true);
+      if (selectedEnvId) await loadSecrets(selectedEnvId);
+      setSyncConflicts(result.conflicts ?? []);
+      const parts = [`Synced ${result.synced} ${result.synced === 1 ? 'secret' : 'secrets'}`];
+      if (result.deleted) parts.push(`removed ${result.deleted}`);
+      if (result.skipped) parts.push(`skipped ${result.skipped}`);
+      setNotice(`${parts.join(', ')}.`);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not sync shared secrets.'));
+    } finally {
+      setSyncing(false);
+    }
   }
 
   function openEnvironment(environment?: SecretEnvironment) {
@@ -245,6 +300,7 @@ export function SecretsWorkspace() {
         setEditingSecret(secret);
         setSecretKey(secret.key);
         setSecretDescription(secret.description);
+        setSecretShared(secret.shared);
         setSecretValue(result.secret.value);
         setDialog('secret');
       } catch (cause) {
@@ -257,6 +313,7 @@ export function SecretsWorkspace() {
     setEditingSecret(null);
     setSecretKey('');
     setSecretDescription('');
+    setSecretShared(false);
     setSecretValue('');
     setDialog('secret');
   }
@@ -266,9 +323,10 @@ export function SecretsWorkspace() {
     setBusy(true);
     setActionError('');
     try {
+      const shareInput = canShare && isForgeEnvironment ? { shared: secretShared } : {};
       const result = editingSecret
-        ? await secretsApi.updateSecret(editingSecret.id, { key: secretKey, value: secretValue, description: secretDescription })
-        : await secretsApi.createSecret(selectedEnv.id, { key: secretKey, value: secretValue, description: secretDescription });
+        ? await secretsApi.updateSecret(editingSecret.id, { key: secretKey, value: secretValue, description: secretDescription, ...shareInput })
+        : await secretsApi.createSecret(selectedEnv.id, { key: secretKey, value: secretValue, description: secretDescription, ...shareInput });
       setSecrets(current => {
         const exists = current.some(secret => secret.id === result.secret.id);
         const next = exists
@@ -344,19 +402,33 @@ export function SecretsWorkspace() {
   }
 
   function openImport() {
+    if (importBlocked) {
+      setActionError('Managed in prod');
+      return;
+    }
     setActionError('');
     setImportText('');
+    setImportConfirm(false);
     setDialog('import');
   }
 
   async function importSecrets() {
     if (!selectedEnv || busy || !importText.trim()) return;
+    if (importBlocked) {
+      setActionError('Managed in prod');
+      return;
+    }
+    if (sharedImportWarning && !importConfirm) {
+      setActionError('Confirm the shared-secret warning before importing.');
+      return;
+    }
     setBusy(true);
     setActionError('');
     try {
       const result = await secretsApi.importEnvironment(selectedEnv.id, importText);
       setSecrets(result.secrets);
       setNotice('Secrets imported.');
+      setImportConfirm(false);
       setDialog(null);
     } catch (cause) {
       setActionError(message(cause, 'Could not import secrets.'));
@@ -383,12 +455,22 @@ export function SecretsWorkspace() {
     return ids.map(id => environments.find(environment => environment.id === id)?.name ?? id).join(', ');
   }
 
+  function managedInProd(secret: SecretMetadata) {
+    return !canShare && secret.source === 'prod';
+  }
+
   async function openTokens() {
     setActionError('');
     setCreatedToken(null);
+    setCreatedTokenSecret(null);
     setTokenName('');
     setTokenEnvironmentIds([]);
     setTokenScopes([]);
+    setSaveTokenAsSecret(false);
+    setTokenSecretKeyEdited(false);
+    setTokenSecretKey(tokenSecretKeyFor(''));
+    const defaultEnvironment = environments.find(environment => environment.name.toLowerCase() === 'forge') ?? environments[0];
+    setTokenSecretEnvironmentId(defaultEnvironment?.id ?? '');
     setDialog('tokens');
     try {
       const result = await secretsApi.tokens();
@@ -400,15 +482,27 @@ export function SecretsWorkspace() {
 
   async function createToken() {
     if (busy || !tokenName.trim()) return;
+    const secretKey = tokenSecretKey.trim();
+    if (saveTokenAsSecret && (!secretKey || !tokenSecretEnvironmentId)) {
+      setActionError('Enter a secret key and choose an environment to save the token.');
+      return;
+    }
     setBusy(true);
     setActionError('');
     try {
-      const result = await secretsApi.createToken({ name: tokenName, scopes: [...allScopes, ...tokenScopes], environmentIds: tokenEnvironmentIds });
+      const secretEnvironment = environments.find(environment => environment.id === tokenSecretEnvironmentId);
+      const result = await secretsApi.createToken({
+        name: tokenName,
+        scopes: [...allScopes, ...tokenScopes],
+        environmentIds: tokenEnvironmentIds,
+        ...(saveTokenAsSecret ? { saveAsSecret: { environmentId: tokenSecretEnvironmentId, key: secretKey } } : {}),
+      });
       setCreatedToken(result.token);
+      setCreatedTokenSecret(saveTokenAsSecret ? { key: secretKey, environmentName: secretEnvironment?.name ?? tokenSecretEnvironmentId } : null);
       setTokens(current => [result.token, ...current]);
       setTokenName('');
       setTokenScopes([]);
-      setNotice('Agent token created.');
+      setNotice(saveTokenAsSecret ? 'Agent token created and saved as a secret.' : 'Agent token created.');
     } catch (cause) {
       setActionError(message(cause, 'Could not create the agent token.'));
     } finally {
@@ -460,13 +554,16 @@ export function SecretsWorkspace() {
       <header className="vault-toolbar">
         <span className="vault-title"><Icon icon={KeyRound} /> Secrets</span>
         {available && <span className="vault-count">{environments.length} {environments.length === 1 ? 'environment' : 'environments'}</span>}
+        {available && !canShare && <span className="vault-meta secrets-synced">Last synced {formatDate(lastSyncedAt)}</span>}
         <div className="vault-toolbar-spacer" />
+        {available && !canShare && <button className="button secondary" type="button" onClick={() => void syncFromProd()} disabled={syncing || busy}><Icon icon={RefreshCw} className={syncing ? 'spin' : ''} /> {syncing ? 'Syncing…' : 'Sync from prod'}</button>}
         <button className="button secondary" type="button" onClick={() => openEnvironment()} disabled={!available}><Icon icon={Plus} /> New environment</button>
         <button className="button secondary" type="button" onClick={() => void openTokens()} disabled={!available}><Icon icon={ShieldCheck} /> Tokens</button>
         <button className="icon-button" type="button" aria-label="Refresh secrets" title="Refresh" onClick={() => void load()} disabled={loading}><Icon icon={RefreshCw} className={loading ? 'spin' : ''} /></button>
       </header>
       {error && <div className="vault-banner error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={() => setError('')}>Dismiss</button></div>}
       {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p><button className="text-button" type="button" onClick={() => setActionError('')}>Dismiss</button></div>}
+      {syncConflicts.length > 0 && <div className="vault-banner warning" role="alert"><p>Replaced dev-local {syncConflicts.length === 1 ? 'secret' : 'secrets'} with the prod copy: {syncConflicts.join(', ')}.</p><button className="text-button" type="button" onClick={() => setSyncConflicts([])}>Dismiss</button></div>}
       <div className="vault-announcement announcement" role="status">{notice}</div>
 
       {available === false ? <div className="vault-detail-empty"><Icon icon={CircleAlert} /><h2>Secrets unavailable</h2><p>Secrets require the Neo4j store.</p></div>
@@ -499,7 +596,7 @@ export function SecretsWorkspace() {
                   </div>
                   <div className="vault-detail-actions">
                     <button className="button primary" type="button" onClick={() => void openSecret()}><Icon icon={Plus} /> Add secret</button>
-                    <button className="button secondary" type="button" onClick={openImport}><Icon icon={Upload} /> Import</button>
+                    {!importBlocked && <button className="button secondary" type="button" onClick={openImport}><Icon icon={Upload} /> Import</button>}
                     <button className="button secondary" type="button" onClick={() => void openExport('dotenv')}><Icon icon={Download} /> .env</button>
                     <button className="button secondary" type="button" onClick={() => void openExport('shell')}><Icon icon={Download} /> Shell</button>
                   </div>
@@ -514,14 +611,18 @@ export function SecretsWorkspace() {
                       {filteredSecrets.map(secret => (
                         <div key={secret.id} className="secrets-row">
                           <div className="secrets-row-main">
-                            <span className="secrets-key">{secret.key}</span>
+                            <span className="secrets-key-line">
+                              <span className="secrets-key">{secret.key}</span>
+                              {secret.shared && <span className="secrets-badge">Shared</span>}
+                              {managedInProd(secret) && <span className="secrets-managed">Managed in prod</span>}
+                            </span>
                             <span className="secrets-desc">{secret.description || '—'}</span>
                             <span className="secrets-meta">Updated {formatDate(secret.updatedAt)}</span>
                           </div>
                           <div className="secrets-row-actions">
                             <button type="button" className="icon-button" aria-label={`Reveal ${secret.key}`} title="Reveal" disabled={revealId === secret.id} onClick={() => void reveal(secret)}><Icon icon={revealId === secret.id ? LoaderCircle : Eye} className={revealId === secret.id ? 'spin' : ''} /></button>
-                            <button type="button" className="icon-button" aria-label={`Edit ${secret.key}`} title="Edit" disabled={revealId === secret.id} onClick={() => void openSecret(secret)}><Icon icon={revealId === secret.id ? LoaderCircle : Pencil} className={revealId === secret.id ? 'spin' : ''} /></button>
-                            <button type="button" className="icon-button" aria-label={`Delete ${secret.key}`} title="Delete" onClick={() => openDeleteSecret(secret)}><Icon icon={Trash2} /></button>
+                            <button type="button" className="icon-button" aria-label={`Edit ${secret.key}`} title={managedInProd(secret) ? 'Managed in prod' : 'Edit'} disabled={revealId === secret.id || managedInProd(secret)} onClick={() => void openSecret(secret)}><Icon icon={revealId === secret.id ? LoaderCircle : Pencil} className={revealId === secret.id ? 'spin' : ''} /></button>
+                            <button type="button" className="icon-button" aria-label={`Delete ${secret.key}`} title={managedInProd(secret) ? 'Managed in prod' : 'Delete'} disabled={managedInProd(secret)} onClick={() => openDeleteSecret(secret)}><Icon icon={Trash2} /></button>
                           </div>
                         </div>
                       ))}
@@ -582,6 +683,12 @@ export function SecretsWorkspace() {
             />
             <label htmlFor="secrets-description">Description</label>
             <input id="secrets-description" value={secretDescription} onChange={event => setSecretDescription(event.target.value)} maxLength={500} autoComplete="off" />
+            {shareableSecret && (
+              <label className="secrets-share">
+                <input type="checkbox" checked={secretShared} onChange={event => setSecretShared(event.target.checked)} />
+                Shared with dev
+              </label>
+            )}
             {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
             <div className="dialog-actions">
               <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
@@ -616,10 +723,13 @@ export function SecretsWorkspace() {
         </Dialog>
       )}
 
-      {dialog === 'import' && selectedEnv && (
+      {dialog === 'import' && selectedEnv && !importBlocked && (
         <Dialog title={`Import .env into ${selectedEnv.name}`} busy={busy} onClose={closeDialog}>
           <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void importSecrets(); }}>
             <p className="vault-meta">This replaces all secrets in this environment.</p>
+            {sharedImportWarning && (
+              <div className="vault-banner warning" role="alert"><p>Shared secrets that are not included below will be deleted and unshared from dev.</p></div>
+            )}
             <textarea
               data-dialog-initial-focus
               className="secrets-value"
@@ -630,10 +740,16 @@ export function SecretsWorkspace() {
               placeholder="KEY=value"
               spellCheck={false}
             />
+            {sharedImportWarning && (
+              <label className="secrets-share">
+                <input type="checkbox" checked={importConfirm} onChange={event => setImportConfirm(event.target.checked)} />
+                I understand shared secrets omitted here will be unshared from dev.
+              </label>
+            )}
             {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
             <div className="dialog-actions">
               <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Cancel</button>
-              <button type="submit" className="button primary" disabled={busy || !importText.trim()}>{busy ? 'Importing…' : 'Import'}</button>
+              <button type="submit" className="button primary" disabled={busy || !importText.trim() || (sharedImportWarning && !importConfirm)}>{busy ? 'Importing…' : 'Import'}</button>
             </div>
           </form>
         </Dialog>
@@ -659,11 +775,23 @@ export function SecretsWorkspace() {
                 <p className="vault-meta">Copy this token now. It is shown once.</p>
                 <code className="secrets-token-value">{createdToken.token}</code>
                 <button type="button" className="button secondary" onClick={() => void copy('Agent token', createdToken.token)}><Icon icon={Copy} /> Copy token</button>
+                {createdTokenSecret && <p className="vault-meta">Saved as <code>{createdTokenSecret.key}</code> in {createdTokenSecret.environmentName}.</p>}
               </div>
             )}
             <form className="secrets-token-create" onSubmit={event => { event.preventDefault(); void createToken(); }}>
               <label htmlFor="secrets-token-name">New token name</label>
-              <input id="secrets-token-name" data-dialog-initial-focus value={tokenName} onChange={event => setTokenName(event.target.value)} maxLength={80} autoComplete="off" />
+              <input
+                id="secrets-token-name"
+                data-dialog-initial-focus
+                value={tokenName}
+                onChange={event => {
+                  const name = event.target.value;
+                  setTokenName(name);
+                  if (!tokenSecretKeyEdited) setTokenSecretKey(tokenSecretKeyFor(name));
+                }}
+                maxLength={80}
+                autoComplete="off"
+              />
               <p className="vault-meta">Read-only: secrets, backlog, models, and graph.</p>
               <fieldset className="secrets-token-environments">
                 <legend>Environments</legend>
@@ -695,6 +823,29 @@ export function SecretsWorkspace() {
                   </label>
                 ))}
               </fieldset>
+              <div className="secrets-token-save">
+                <label className="secrets-token-checkbox">
+                  <input type="checkbox" checked={saveTokenAsSecret} onChange={event => setSaveTokenAsSecret(event.target.checked)} />
+                  Save as a Forge secret
+                </label>
+                {saveTokenAsSecret && <>
+                  <p className="vault-meta">Stores the token encrypted so agents with read:secrets can fetch it via forge_secrets_get.</p>
+                  <label htmlFor="secrets-token-secret-key">Secret key</label>
+                  <input
+                    id="secrets-token-secret-key"
+                    value={tokenSecretKey}
+                    onChange={event => { setTokenSecretKeyEdited(true); setTokenSecretKey(event.target.value); }}
+                    maxLength={128}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                  />
+                  <label htmlFor="secrets-token-secret-environment">Environment</label>
+                  <select id="secrets-token-secret-environment" value={tokenSecretEnvironmentId} onChange={event => setTokenSecretEnvironmentId(event.target.value)}>
+                    {environments.map(environment => <option key={environment.id} value={environment.id}>{environment.name}</option>)}
+                  </select>
+                </>}
+              </div>
               <button type="submit" className="button primary" disabled={busy || !tokenName.trim()}>{busy ? <><Icon icon={LoaderCircle} className="spin" /> Creating…</> : <><Icon icon={Plus} /> Create token</>}</button>
             </form>
             {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}

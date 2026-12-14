@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -31,7 +32,18 @@ HOSTS: dict[str, dict[str, frozenset[str]]] = {
             'forge-mcp.service',
         }),
     },
+    'agent-host': {
+        'status': frozenset({
+            'agent-host.service',
+            'docker.service',
+        }),
+        'restart': frozenset({
+            'agent-host.service',
+        }),
+    },
 }
+DEFAULT_LOCAL_HOST_FILE = '/etc/forge-hostops/local-host'
+DEFAULT_LOCAL_HOST = 'app-host'
 
 UNIT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9@_.-]{0,127}\.service$')
 SINCE_VALUES = frozenset({'15m', '1h', '6h', '24h', '7d'})
@@ -90,13 +102,37 @@ class HelperError(Exception):
         self.message = message
 
 
+def local_host_file() -> str:
+    return os.environ.get('FORGE_HOSTOPS_LOCAL_HOST_FILE', DEFAULT_LOCAL_HOST_FILE)
+
+
+def local_host() -> str:
+    path = local_host_file()
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            value = handle.read().strip()
+    except FileNotFoundError:
+        # Backwards compatible default for the app-host service. Agent-host
+        # provisioning writes 'agent-host' so it cannot manage app-host units.
+        return DEFAULT_LOCAL_HOST
+    except OSError as error:
+        raise HelperError('local-host-unreadable', 'could not read the local host configuration') from error
+    if value not in HOSTS:
+        raise HelperError('invalid-local-host', 'local host configuration is invalid')
+    return value
+
+
 def validate_host(value: Any) -> str:
     if not isinstance(value, str) or value not in HOSTS:
         raise HelperError('invalid-host', 'host must be an allowlisted host.')
+    if value != local_host():
+        raise HelperError('host-not-local', 'host is not local to this helper.')
     return value
 
 
 def validate_unit(host: str, value: Any, mode: str = 'status') -> str:
+    if host not in HOSTS:
+        raise HelperError('invalid-host', 'host must be an allowlisted host.')
     if not isinstance(value, str) or not value:
         raise HelperError('invalid-unit', 'unit must be a systemd service unit name.')
     if len(value) > 128:
@@ -237,44 +273,42 @@ def journal_logs(unit: str, lines: int, since: str) -> tuple[str, int, bool]:
 
 
 def inventory() -> dict[str, Any]:
-    hosts: list[dict[str, Any]] = []
-    for host in sorted(HOSTS):
-        units: list[dict[str, Any]] = []
-        for unit in sorted(HOSTS[host]['status']):
-            try:
-                status = status_view(systemctl_show(unit))
-                description = status.get('description', '')
-                active_state = status.get('activeState', 'unknown')
-                sub_state = status.get('subState', 'unknown')
-            except HelperError:
-                description = ''
-                active_state = 'unknown'
-                sub_state = 'unknown'
-            units.append({
-                'unit': unit,
-                'description': description,
-                'activeState': active_state,
-                'subState': sub_state,
-                'restartAllowed': unit in HOSTS[host]['restart'],
-            })
-        hosts.append({'host': host, 'units': units})
-    return {'hosts': hosts}
+    host = local_host()
+    units: list[dict[str, Any]] = []
+    for unit in sorted(HOSTS[host]['status']):
+        try:
+            status = status_view(systemctl_show(unit))
+            description = status.get('description', '')
+            active_state = status.get('activeState', 'unknown')
+            sub_state = status.get('subState', 'unknown')
+        except HelperError:
+            description = ''
+            active_state = 'unknown'
+            sub_state = 'unknown'
+        units.append({
+            'unit': unit,
+            'description': description,
+            'activeState': active_state,
+            'subState': sub_state,
+            'restartAllowed': unit in HOSTS[host]['restart'],
+        })
+    return {'hosts': [{'host': host, 'units': units}]}
 
 
-def dispatch(argv: list[str]) -> dict[str, Any]:
+def validate_command(argv: list[str]) -> tuple[str, dict[str, Any]]:
     if not argv:
         raise HelperError('invalid-verb', 'verb is required')
     verb = argv[0]
     if verb == 'inventory':
         if len(argv) != 1:
             raise HelperError('invalid-arguments', 'inventory takes no arguments')
-        return inventory()
+        return verb, {}
     if verb == 'status':
         if len(argv) != 3:
             raise HelperError('invalid-arguments', 'status requires host and unit')
         host = validate_host(argv[1])
         unit = validate_unit(host, argv[2], 'status')
-        return {'host': host, 'unit': unit, 'status': status_view(systemctl_show(unit))}
+        return verb, {'host': host, 'unit': unit}
     if verb == 'logs':
         if len(argv) != 5:
             raise HelperError('invalid-arguments', 'logs requires host, unit, lines, and since')
@@ -282,21 +316,36 @@ def dispatch(argv: list[str]) -> dict[str, Any]:
         unit = validate_unit(host, argv[2], 'status')
         lines = validate_lines(argv[3])
         since = validate_since(argv[4])
-        text, size, truncated = journal_logs(unit, lines, since)
-        return {
-            'host': host,
-            'unit': unit,
-            'lines': lines,
-            'since': since,
-            'text': text,
-            'bytes': size,
-            'truncated': truncated,
-        }
+        return verb, {'host': host, 'unit': unit, 'lines': lines, 'since': since}
     if verb == 'restart':
         if len(argv) != 3:
             raise HelperError('invalid-arguments', 'restart requires host and unit')
         host = validate_host(argv[1])
         unit = validate_unit(host, argv[2], 'restart')
+        return verb, {'host': host, 'unit': unit}
+    raise HelperError('invalid-verb', 'unknown verb')
+
+
+def dispatch(argv: list[str]) -> dict[str, Any]:
+    verb, parsed = validate_command(argv)
+    if verb == 'inventory':
+        return inventory()
+    host = parsed['host']
+    unit = parsed['unit']
+    if verb == 'status':
+        return {'host': host, 'unit': unit, 'status': status_view(systemctl_show(unit))}
+    if verb == 'logs':
+        text, size, truncated = journal_logs(unit, parsed['lines'], parsed['since'])
+        return {
+            'host': host,
+            'unit': unit,
+            'lines': parsed['lines'],
+            'since': parsed['since'],
+            'text': text,
+            'bytes': size,
+            'truncated': truncated,
+        }
+    if verb == 'restart':
         result = run_command(['systemctl', 'restart', unit], timeout=45)
         if result.returncode != 0:
             raise HelperError('restart-failed', 'systemctl restart failed.')

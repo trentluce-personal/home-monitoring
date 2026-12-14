@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BrowserError, SessionStore, imageDimensions } from '../src/browser.ts';
+import {
+  BrowserError,
+  SessionStore,
+  assertWritable,
+  imageDimensions,
+  shouldBlockRequest,
+} from '../src/browser.ts';
 import type { SessionMeta } from '../src/browser.ts';
 
 function meta(id: string): Omit<SessionMeta, 'createdAt' | 'lastUsedAt' | 'actions'> {
@@ -85,6 +91,57 @@ test('removes and drains sessions without leaving stale entries', () => {
   assert.equal(drained[0]?.handle.name, 'b');
   assert.equal(store.count(), 0);
   assert.throws(() => store.get('b'), /not found/);
+});
+
+test('keeps the session target and rejects writes for read-only targets', () => {
+  const store = new SessionStore(
+    { maxSessions: 2, idleMs: 10_000, maxMs: 20_000, maxActions: 2 },
+    () => 0,
+  );
+  store.create({ ...meta('prod'), target: 'prod' }, {});
+  assert.equal(store.list()[0]?.target, 'prod');
+
+  assert.doesNotThrow(() => assertWritable('forge-dev'));
+  assert.doesNotThrow(() => assertWritable('luce-dev'));
+  assert.throws(() => assertWritable('prod'), (error: unknown) => {
+    return (
+      error instanceof BrowserError &&
+      error.code === 'target-read-only' &&
+      error.status === 403
+    );
+  });
+});
+
+const origins = {
+  forgeDevUrl: 'http://127.0.0.1:3101',
+  luceDevUrl: 'http://dev.thelucelab.com:3101',
+  prodUrl: 'http://127.0.0.1:3001',
+};
+
+test('blocks requests that leave the session target origin', () => {
+  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3101/', origins), false);
+  assert.equal(
+    shouldBlockRequest('luce-dev', 'GET', 'http://dev.thelucelab.com:3101/login', origins),
+    false,
+  );
+  assert.equal(
+    shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/api/status', origins),
+    false,
+  );
+
+  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
+  assert.equal(shouldBlockRequest('luce-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
+  assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3101/', origins), true);
+  assert.equal(
+    shouldBlockRequest('prod', 'GET', 'http://dev.thelucelab.com:3101/', origins),
+    true,
+  );
+});
+
+test('keeps read-only method enforcement for prod requests', () => {
+  assert.equal(shouldBlockRequest('prod', 'POST', 'http://127.0.0.1:3001/api/x', origins), true);
+  assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/api/x', origins), false);
+  assert.equal(shouldBlockRequest('forge-dev', 'POST', 'http://127.0.0.1:3101/api/x', origins), false);
 });
 
 test('parses PNG dimensions from a screenshot buffer', () => {

@@ -1,4 +1,4 @@
-export type ReleaseAction = 'build' | 'deploy-dev' | 'promote' | 'rollback';
+export type ReleaseAction = 'build' | 'deploy-dev' | 'promote' | 'rollback' | 'dev-up' | 'dev-down' | 'dev-refresh';
 export type ReleaseStatus = 'pending' | 'approved' | 'rejected' | 'running' | 'succeeded' | 'failed' | 'expired';
 export type ReleaseActorType = 'token' | 'user';
 
@@ -13,6 +13,7 @@ export interface ReleaseRequestRecord {
   requestedById: string;
   requestedByLabel: string;
   approvalId: string | null;
+  fingerprint: string | null;
   resultJson: string | null;
   error: string | null;
   createdAt: string;
@@ -28,6 +29,7 @@ export interface ReleaseRequestPatch {
   status?: ReleaseStatus;
   reason?: string;
   approvalId?: string | null;
+  fingerprint?: string | null;
   resultJson?: string | null;
   error?: string | null;
   updatedAt?: string;

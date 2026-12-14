@@ -1,7 +1,10 @@
 import type { BrowserConfig } from './config.ts';
 
-export const TARGETS = ['forge-dev', 'luce-dev'] as const;
+export const TARGETS = ['forge-dev', 'luce-dev', 'prod'] as const;
 export type Target = (typeof TARGETS)[number];
+
+export const READ_ONLY_TARGETS = ['prod'] as const;
+export type ReadOnlyTarget = (typeof READ_ONLY_TARGETS)[number];
 
 export const VIEWPORTS = ['desktop', 'mobile'] as const;
 export type Viewport = (typeof VIEWPORTS)[number];
@@ -16,6 +19,8 @@ export const FORMATS = ['png', 'jpeg'] as const;
 export type ScreenshotFormat = (typeof FORMATS)[number];
 
 const TARGET_SET = new Set<string>(TARGETS);
+const READ_ONLY_TARGET_SET = new Set<string>(READ_ONLY_TARGETS);
+const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const VIEWPORT_SET = new Set<string>(VIEWPORTS);
 const COLOR_SCHEME_SET = new Set<string>(COLOR_SCHEMES);
 const BUTTON_SET = new Set<string>(BUTTONS);
@@ -40,9 +45,17 @@ function reject(code: string, message: string): never {
 
 export function validateTarget(value: unknown): Target {
   if (typeof value !== 'string' || !TARGET_SET.has(value)) {
-    return reject('invalid-target', 'target must be forge-dev or luce-dev.');
+    return reject('invalid-target', 'target must be forge-dev, luce-dev, or prod.');
   }
   return value as Target;
+}
+
+export function isReadOnlyTarget(target: Target): boolean {
+  return READ_ONLY_TARGET_SET.has(target);
+}
+
+export function isReadOnlyMethod(method: string): boolean {
+  return READ_ONLY_METHODS.has(method.toUpperCase());
 }
 
 function checkPath(value: string): void {
@@ -71,15 +84,17 @@ export function validatePath(value: unknown): string {
 
 export function targetBaseUrl(
   target: Target,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl'>,
+  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
 ): string {
-  return target === 'forge-dev' ? config.forgeDevUrl : config.luceDevUrl;
+  if (target === 'forge-dev') return config.forgeDevUrl;
+  if (target === 'luce-dev') return config.luceDevUrl;
+  return config.prodUrl;
 }
 
 export function buildTargetUrl(
   target: Target,
   path: string,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl'>,
+  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
 ): string {
   const base = targetBaseUrl(target, config);
   const url = new URL(path, base.endsWith('/') ? base : `${base}/`);
@@ -91,17 +106,16 @@ export function buildTargetUrl(
 }
 
 export function allowedOrigins(
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl'>,
+  target: Target,
+  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
 ): Set<string> {
-  return new Set([
-    new URL(config.forgeDevUrl).origin,
-    new URL(config.luceDevUrl).origin,
-  ]);
+  return new Set([new URL(targetBaseUrl(target, config)).origin]);
 }
 
 export function isAllowedRequestUrl(
   raw: string,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl'>,
+  target: Target,
+  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
 ): boolean {
   let url: URL;
   try {
@@ -110,7 +124,7 @@ export function isAllowedRequestUrl(
     return false;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  return allowedOrigins(config).has(url.origin);
+  return allowedOrigins(target, config).has(url.origin);
 }
 
 export function validateViewport(value: unknown): Viewport {
