@@ -431,6 +431,103 @@ test('ui dev routes read status and create pending requests for admins', async (
   assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-refresh').length, 0);
 });
 
+test('exact duplicate dev lifecycle requests reuse the pending request', async (t) => {
+  const f = await fixture(t);
+  for (const action of ['up', 'down', 'refresh']) {
+    const first = await f.request(`/api/agent/dev/${action}`, 'POST', {}, { token: f.operator });
+    assert.equal(first.status, 200);
+    const count = f.releasePersistence.requestsById.size;
+
+    const second = await f.request(`/api/agent/dev/${action}`, 'POST', {}, { token: f.operator });
+    assert.equal(second.status, 200);
+    assert.equal(second.data.request.id, first.data.request.id);
+    assert.equal(second.data.request.approvalId, first.data.request.approvalId);
+    assert.equal(f.releasePersistence.requestsById.size, count);
+    assert.equal(
+      f.releasePersistence.auditList.filter(record => record.action === `release.dev-${action}.request`).length,
+      1,
+    );
+  }
+});
+
+test('exact duplicate promote and rollback requests reuse the pending request', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const promoteCount = f.releasePersistence.requestsById.size;
+  const promoteAgain = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promoteAgain.status, 200);
+  assert.equal(promoteAgain.data.request.id, promote.data.request.id);
+  assert.equal(promoteAgain.data.request.approvalId, promote.data.request.approvalId);
+  assert.equal(f.releasePersistence.requestsById.size, promoteCount);
+  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.promote.request').length, 1);
+
+  f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-2'));
+  const differentPromote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-2' }, { token: f.operator });
+  assert.equal(differentPromote.status, 200);
+  assert.notEqual(differentPromote.data.request.id, promote.data.request.id);
+  assert.equal(f.releasePersistence.requestsById.size, promoteCount + 1);
+
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'prod-revision' };
+  const rollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1' }, { token: f.operator });
+  assert.equal(rollback.status, 200);
+  const rollbackCount = f.releasePersistence.requestsById.size;
+  const rollbackAgain = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1' }, { token: f.operator });
+  assert.equal(rollbackAgain.status, 200);
+  assert.equal(rollbackAgain.data.request.id, rollback.data.request.id);
+  assert.equal(rollbackAgain.data.request.approvalId, rollback.data.request.approvalId);
+  assert.equal(f.releasePersistence.requestsById.size, rollbackCount);
+  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.rollback.request').length, 1);
+
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'prod-revision-2' };
+  const differentRollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1' }, { token: f.operator });
+  assert.equal(differentRollback.status, 200);
+  assert.notEqual(differentRollback.data.request.id, rollback.data.request.id);
+  assert.equal(f.releasePersistence.requestsById.size, rollbackCount + 1);
+});
+
+test('a changed dev fingerprint returns 409 instead of creating a duplicate request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
+  assert.equal(first.status, 200);
+  const count = f.releasePersistence.requestsById.size;
+
+  f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
+  const conflict = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /different fingerprint/);
+  assert.match(conflict.data.error, new RegExp(first.data.request.id));
+  assert.equal(f.releasePersistence.requestsById.size, count);
+  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.dev-refresh.request').length, 1);
+});
+
+test('an expired pending dev request does not block a new request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(first.status, 200);
+  const stored = f.releasePersistence.requestsById.get(first.data.request.id);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+
+  const second = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.data.request.id, first.data.request.id);
+  assert.equal(f.releasePersistence.requestsById.size, 2);
+});
+
+test('a different actor does not reuse another actor pending dev request', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.owner();
+  const ui = await f.request('/api/dev/refresh', 'POST', {}, { cookie: owner.cookie });
+  assert.equal(ui.status, 200);
+
+  const agent = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
+  assert.equal(agent.status, 200);
+  assert.notEqual(agent.data.request.id, ui.data.request.id);
+  assert.equal(f.releasePersistence.requestsById.size, 2);
+});
+
 function runningRequest(
   id: string,
   action: ReleaseRequestRecord['action'],

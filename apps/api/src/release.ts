@@ -16,6 +16,7 @@ import {
   type AutonomyResult,
 } from './autonomy-policy.ts';
 import type { AutonomyAuditLog } from './autonomy-audit-log.ts';
+import { findPendingConflict, findPendingRequest } from './pending-request.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface ReleaseActor {
@@ -396,6 +397,14 @@ export class ReleaseService {
     const artifactId = identifierInput(input.artifactId, 'Artifact id');
     const reason = reasonInput(input.reason);
     const revision = await this.promotionRevision(artifactId);
+    const pending = await this.persistence.requests(200);
+    const existing = findPendingRequest(pending,
+      request => this.sameActor(actor, request)
+        && request.action === 'promote'
+        && request.artifactId === artifactId
+        && request.revision === revision,
+      request => this.isExpired(request));
+    if (existing) return existing;
     const request = await this.createRequest({
       action: 'promote',
       artifactId,
@@ -415,6 +424,14 @@ export class ReleaseService {
     const backup = identifierInput(input.backup, 'Backup', 1000);
     const reason = reasonInput(input.reason);
     const revision = await this.rollbackRevision();
+    const pending = await this.persistence.requests(200);
+    const existing = findPendingRequest(pending,
+      request => this.sameActor(actor, request)
+        && request.action === 'rollback'
+        && request.artifactId === backup
+        && request.revision === revision,
+      request => this.isExpired(request));
+    if (existing) return existing;
     const request = await this.createRequest({
       action: 'rollback',
       artifactId: backup,
@@ -447,6 +464,19 @@ export class ReleaseService {
     const status = await this.client.devStatus();
     const fingerprint = devStatusFingerprint(status);
     await this.audit(actor, 'release.dev-status', null, 'ok', context, {}, status);
+    const pending = await this.persistence.requests(200);
+    const requestedByActor = (request: ReleaseRequestRecord) => this.sameActor(actor, request);
+    const existing = findPendingRequest(pending,
+      request => requestedByActor(request) && request.action === action && request.fingerprint === fingerprint,
+      request => this.isExpired(request));
+    if (existing) return existing;
+    const conflict = findPendingConflict(pending,
+      request => requestedByActor(request) && request.action === action,
+      request => this.isExpired(request));
+    if (conflict) {
+      throw new HttpError(409,
+        `A pending ${action} request ${conflict.id} exists with a different fingerprint; re-read status and reconcile instead of resubmitting.`);
+    }
     const decision = this.autonomy.decide(devActionKey(action), actor, { fingerprint });
     const request = await this.createRequest({
       action,
@@ -605,6 +635,10 @@ export class ReleaseService {
     const request = await this.persistence.request(requestId);
     if (!request) throw new HttpError(404, 'Release request not found.');
     return request;
+  }
+
+  private sameActor(actor: ReleaseActor, request: ReleaseRequestRecord): boolean {
+    return request.requestedByType === actor.type && request.requestedById === actor.id;
   }
 
   private isExpired(request: ReleaseRequestRecord): boolean {

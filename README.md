@@ -1032,11 +1032,20 @@ JSON endpoints under `/api`:
   `GET/POST /agent/backlog/projects`, `PATCH /agent/backlog/projects/:id`,
   `GET/POST /agent/backlog/tags`, `PATCH /agent/backlog/tags/:id`,
   `GET/POST /agent/backlog/tasks`, `GET/PATCH /agent/backlog/tasks/:id`.
-  Agent deletes are intentionally not exposed; close work by setting
+  Task get/update accept a full 36-character UUID or a unique 8+ character
+  prefix; ambiguous prefixes are rejected with 400 and unknown IDs or prefixes
+  return 404. Agent deletes are intentionally not exposed; close work by setting
   `status: "done"`. The MCP server exposes the same reads plus
   `backlog_projects_create`, `backlog_projects_update`, `backlog_tags_create`,
   `backlog_tags_update`, `backlog_tasks_get`, `backlog_tasks_create`, and
-  `backlog_tasks_update`.
+  `backlog_tasks_update`. MCP task get/update accept the same UUID or unique
+  8+ character prefix, and descriptions are capped at 5000 characters.
+- Agent release/dev, host restart, and prod browser requests create an
+  owner-approved pending record. The API dedupes an exact pending request (same
+  actor, action, target, and fingerprint/revision) and returns the existing
+  request; a changed fingerprint/revision returns 409 with the existing request
+  id, so re-read status and reconcile instead of resubmitting. Promote and
+  rollback dedupe an exact artifact/revision only.
 - `GET /vault/status` returns `{available,configured,unlocked,idleTimeoutMs}`.
   `available` is false when the Neo4j store is not configured; the vault is
   Neo4j-only and is not stored in SQLite.
@@ -1381,13 +1390,14 @@ clock moves back before its due time; it becomes overdue again when the clock
 reaches that time a second time. Date-only tasks become overdue the following
 local day. Done tasks are never overdue.
 Names/titles must be nonblank, with maximum lengths of 100/200 characters;
-descriptions allow up to 5000 characters. Unknown fields and invalid types are
-rejected. SQL uses parameters, and project/task writes with tag, to-do, and
-blocker assignments are atomic transactions with foreign-key cascading. On
-startup, an older SQLite backlog schema migrates under a write lock in one
-transaction, preserving existing data and adding `dueTime`, `tags`,
-`task_tags`, `task_todos`, and `task_blockers` as needed. Fresh databases use
-schema version 5.
+descriptions allow up to 5000 characters. Agent task get/update accept a full
+36-character UUID or a unique 8+ character prefix; ambiguous prefixes are
+rejected. Unknown fields and invalid types are rejected. SQL uses parameters, and
+project/task writes with tag, to-do, and blocker assignments are atomic
+transactions with foreign-key cascading. On startup, an older SQLite backlog
+schema migrates under a write lock in one transaction, preserving existing data
+and adding `dueTime`, `tags`, `task_tags`, `task_todos`, and `task_blockers` as
+needed. Fresh databases use schema version 5.
 
 Mutation requests require JSON where a body is expected. Requests with a foreign
 `Origin` or cross-site fetch metadata are rejected, and only loopback hostnames

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { createApp } from '../src/server.ts';
-import { openStore } from '../src/store.ts';
+import { openStore, type Task } from '../src/store.ts';
 import { SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { assert } from './expected-v3.ts';
@@ -56,11 +56,33 @@ test('agent backlog writes require write:backlog and persist blocked-by dependen
   const secrets = new SecretsService(persistence, { keyPath: join(directory, 'secrets.key') });
   const writer = (await secrets.createToken({ name: 'writer', scopes: ['write:backlog'] })).token;
   const reader = (await secrets.createToken({ name: 'reader', scopes: ['read:backlog'] })).token;
+  const ambiguousBase = {
+    projectId: 'bbbbbbbb-0000-4000-8000-000000000000',
+    title: 'Ambiguous',
+    description: '',
+    priority: 'medium' as const,
+    dueDate: null,
+    dueTime: null,
+    status: 'backlog' as const,
+    tagIds: [] as string[],
+    blockedBy: [] as string[],
+    todos: [],
+    createdAt: '2024-01-01T00:00:00.000Z',
+    updatedAt: '2024-01-01T00:00:00.000Z',
+  };
+  const ambiguousTasks: Task[] = [
+    { ...ambiguousBase, id: 'aaaaaaaa-0000-4000-8000-000000000001' },
+    { ...ambiguousBase, id: 'aaaaaaaa-0000-4000-8000-000000000002' },
+  ];
   const server = createApp({
     dbPath: join(directory, 'internal.sqlite'),
     modelPath: join(directory, 'model.json'),
     webRoot: directory,
-    backlogStore: { ...backlog, secrets: persistence },
+    backlogStore: {
+      ...backlog,
+      tasks: async () => [...await backlog.tasks(), ...ambiguousTasks],
+      secrets: persistence,
+    },
     env: { AUTH_MODE: 'off' },
   });
   server.listen(0, '127.0.0.1');
@@ -113,6 +135,37 @@ test('agent backlog writes require write:backlog and persist blocked-by dependen
   assert.equal(updated.status, 200);
   assert.equal(updated.data.task.status, 'done');
   assert.deepEqual(updated.data.task.blockedBy, []);
+
+  const prefix = task.data.task.id.slice(0, 8);
+  const fetchedByPrefix = await request(`/api/agent/backlog/tasks/${prefix}`);
+  assert.equal(fetchedByPrefix.status, 200);
+  assert.equal(fetchedByPrefix.data.task.id, task.data.task.id);
+  const updatedByPrefix = await request(`/api/agent/backlog/tasks/${prefix}`, 'PATCH', { title: 'Agent task (prefix)' });
+  assert.equal(updatedByPrefix.status, 200);
+  assert.equal(updatedByPrefix.data.task.id, task.data.task.id);
+  assert.equal(updatedByPrefix.data.task.title, 'Agent task (prefix)');
+
+  const ambiguous = await request('/api/agent/backlog/tasks/aaaaaaaa');
+  assert.equal(ambiguous.status, 400);
+  assert.match(ambiguous.data.error, /ambiguous task id prefix/i);
+
+  const unknown = await request('/api/agent/backlog/tasks/ffffffff');
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.data.error, 'Task not found.');
+
+  const tooShort = await request('/api/agent/backlog/tasks/abc');
+  assert.equal(tooShort.status, 404);
+  assert.equal(tooShort.data.error, 'Task not found.');
+
+  const malformed = await request('/api/agent/backlog/tasks/zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz');
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.data.error, 'Invalid ID.');
+
+  const longDescription = await request(`/api/agent/backlog/tasks/${task.data.task.id}`, 'PATCH', {
+    description: 'x'.repeat(5001),
+  });
+  assert.equal(longDescription.status, 400);
+  assert.equal(longDescription.data.error, 'Description must be a string of at most 5000 characters.');
 
   const forbidden = await request('/api/agent/backlog/tasks', 'POST', {
     projectId: project.data.project.id,

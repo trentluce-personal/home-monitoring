@@ -283,6 +283,63 @@ test('expired prod browser requests cannot be approved', async (t) => {
   assert.ok(f.browserProdPersistence.auditList.some(record => record.action === 'browser.prod.expire' && record.status === 'expired'));
 });
 
+test('an exact duplicate prod open request reuses the pending request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/browser/prod/open', 'POST', {
+    path: '/releases',
+    viewport: 'mobile',
+    colorScheme: 'dark',
+  }, { token: f.prod });
+  assert.equal(first.status, 200);
+  const count = f.browserProdPersistence.requestsById.size;
+
+  const second = await f.request('/api/agent/browser/prod/open', 'POST', {
+    path: '/releases',
+    viewport: 'mobile',
+    colorScheme: 'dark',
+  }, { token: f.prod });
+  assert.equal(second.status, 200);
+  assert.equal(second.data.request.id, first.data.request.id);
+  assert.equal(second.data.request.approvalId, first.data.request.approvalId);
+  assert.equal(f.browserProdPersistence.requestsById.size, count);
+  assert.equal(f.browserProdPersistence.auditList.filter(record => record.action === 'browser.prod.request').length, 1);
+});
+
+test('a changed prod revision returns 409 instead of creating a duplicate open request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/releases' }, { token: f.prod });
+  assert.equal(first.status, 200);
+  const count = f.browserProdPersistence.requestsById.size;
+
+  f.fakeRelease.state.status = {
+    prod: {
+      revision: 'prod-rev-2',
+      currentUi: 'artifact-prod-2',
+      status: { ok: true, store: 'neo4j', graph: 'connected' },
+    },
+  };
+  const conflict = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/releases' }, { token: f.prod });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /different revision/);
+  assert.match(conflict.data.error, new RegExp(first.data.request.id));
+  assert.equal(f.browserProdPersistence.requestsById.size, count);
+  assert.equal(f.browserProdPersistence.auditList.filter(record => record.action === 'browser.prod.request').length, 1);
+});
+
+test('an expired pending prod open request does not block a new request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.prod });
+  assert.equal(first.status, 200);
+  const stored = f.browserProdPersistence.requestsById.get(first.data.request.id);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+
+  const second = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.prod });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.data.request.id, first.data.request.id);
+  assert.equal(f.browserProdPersistence.requestsById.size, 2);
+});
+
 test('a changed prod revision refuses approval until it matches again', async (t) => {
   const f = await fixture(t);
   const owner = await f.owner();
