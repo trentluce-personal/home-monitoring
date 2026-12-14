@@ -453,6 +453,8 @@ export interface FakeReleaseState {
   results: Map<string, unknown>;
   status: Record<string, unknown>;
   devStatus: Record<string, unknown>;
+  devStatusCalls: number;
+  onDevStatus?: (call: number) => void;
   calls: FakeReleaseCall[];
 }
 
@@ -474,6 +476,7 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
       },
       fingerprint: 'fingerprint-dev',
     },
+    devStatusCalls: 0,
     calls: [],
   };
   const server = createServer(async (request, response) => {
@@ -498,6 +501,8 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
       return;
     }
     if (url.pathname === '/dev-status' && request.method === 'GET') {
+      state.devStatusCalls += 1;
+      state.onDevStatus?.(state.devStatusCalls);
       response.end(JSON.stringify(state.devStatus));
       return;
     }
@@ -585,6 +590,8 @@ export interface FakeHostopsState {
   logs: unknown;
   restartResult: unknown;
   results: Map<string, unknown>;
+  statusCalls: number;
+  onStatus?: (call: number, host: string, unit: string) => void;
   calls: FakeHostopsCall[];
   failRestart: string | null;
 }
@@ -596,6 +603,7 @@ export function fakeHostopsService(token: string): { server: Server; state: Fake
     logs: { lines: [] },
     restartResult: null,
     results: new Map(),
+    statusCalls: 0,
     calls: [],
     failRestart: null,
   };
@@ -623,6 +631,8 @@ export function fakeHostopsService(token: string): { server: Server; state: Fake
     if (url.pathname === '/status' && request.method === 'GET') {
       const host = url.searchParams.get('host') ?? '';
       const unit = url.searchParams.get('unit') ?? '';
+      state.statusCalls += 1;
+      state.onStatus?.(state.statusCalls, host, unit);
       const record = state.units.get(`${host}/${unit}`);
       if (!record) {
         response.writeHead(404);

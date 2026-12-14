@@ -8,6 +8,12 @@ import type {
   ReleaseStatus,
 } from './release-store.ts';
 import type { ReleaseServiceClient } from './release-service.ts';
+import {
+  createAutonomyPolicy,
+  type AutonomyAction,
+  type AutonomyPolicy,
+  type AutonomyResult,
+} from './autonomy-policy.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface ReleaseActor {
@@ -29,6 +35,7 @@ export interface ReleaseServiceOptions {
   reconcileIntervalMs?: number;
   reconcileTimeoutMs?: number;
   staleRunningMs?: number;
+  autonomy?: AutonomyPolicy;
 }
 
 type DevAction = 'dev-up' | 'dev-down' | 'dev-refresh';
@@ -38,6 +45,14 @@ const devActions: readonly DevAction[] = ['dev-up', 'dev-down', 'dev-refresh'];
 function isDevAction(action: ReleaseAction): action is DevAction {
   return (devActions as readonly ReleaseAction[]).includes(action);
 }
+
+function devActionKey(action: DevAction): AutonomyAction {
+  if (action === 'dev-up') return 'dev.up';
+  if (action === 'dev-down') return 'dev.down';
+  return 'dev.refresh';
+}
+
+const policyActor = { type: 'token' as const, id: 'autonomy-policy', label: 'autonomy-policy' };
 
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
 const defaultDevApprovalTtlMs = 24 * 60 * 60 * 1000;
@@ -190,6 +205,7 @@ export class ReleaseService {
   private readonly reconcileIntervalMs: number;
   private readonly reconcileTimeoutMs: number;
   private readonly staleRunningMs: number;
+  private readonly autonomy: AutonomyPolicy;
 
   constructor(persistence: ReleasePersistence, client: ReleaseServiceClient, options: ReleaseServiceOptions = {}) {
     this.persistence = persistence;
@@ -201,6 +217,7 @@ export class ReleaseService {
     this.reconcileIntervalMs = options.reconcileIntervalMs ?? defaultReconcileIntervalMs;
     this.reconcileTimeoutMs = options.reconcileTimeoutMs ?? defaultReconcileTimeoutMs;
     this.staleRunningMs = options.staleRunningMs ?? defaultStaleRunningMs;
+    this.autonomy = options.autonomy ?? createAutonomyPolicy();
   }
 
   private timestamp(): string {
@@ -215,7 +232,31 @@ export class ReleaseService {
     context: ReleaseContext,
     requestJson: unknown,
     resultJson: unknown,
+    policy?: AutonomyResult | null,
   ): Promise<void> {
+    const policyFields = policy
+      ? {
+          riskClass: policy.riskClass,
+          decision: policy.decision,
+          policyReason: policy.reason,
+          fingerprint: policy.fingerprint,
+          revision: policy.revision,
+        }
+      : {};
+    const withPolicy = (value: unknown): unknown => {
+      if (!policy) return value;
+      return {
+        ...(recordValue(value) ?? { value }),
+        policy: {
+          riskClass: policy.riskClass,
+          decision: policy.decision,
+          reason: policy.reason,
+          ttlMs: policy.ttlMs,
+          fingerprint: policy.fingerprint,
+          revision: policy.revision,
+        },
+      };
+    };
     const record: ReleaseAuditRecord = {
       id: this.newId(),
       actorType: actor.type,
@@ -225,11 +266,12 @@ export class ReleaseService {
       requestId: request?.id ?? null,
       artifactId: request?.artifactId ?? null,
       status,
-      requestJson: safeJson(requestJson),
+      requestJson: safeJson(withPolicy(requestJson)),
       resultJson: safeJson(resultJson),
       ip: (context.ip ?? '').slice(0, 200),
       userAgent: (context.userAgent ?? '').slice(0, 500),
       createdAt: this.timestamp(),
+      ...policyFields,
     };
     await this.persistence.createAudit(record);
   }
@@ -392,6 +434,7 @@ export class ReleaseService {
     const status = await this.client.devStatus();
     const fingerprint = devStatusFingerprint(status);
     await this.audit(actor, 'release.dev-status', null, 'ok', context, {}, status);
+    const decision = this.autonomy.decide(devActionKey(action), actor, { fingerprint });
     const request = await this.createRequest({
       action,
       artifactId: null,
@@ -403,8 +446,50 @@ export class ReleaseService {
       fingerprint,
     });
     await this.audit(actor, `release.${action}.request`, request, request.status, context,
-      { reason }, { approvalId: request.approvalId, fingerprint });
+      { reason }, { approvalId: request.approvalId, fingerprint }, decision);
+    if (decision.decision === 'auto') {
+      return this.autoApproveDev(actor, request, context, decision);
+    }
     return request;
+  }
+
+  private async autoApproveDev(
+    actor: ReleaseActor,
+    request: ReleaseRequestRecord,
+    context: ReleaseContext,
+    decision: AutonomyResult,
+  ): Promise<ReleaseRequestRecord> {
+    if (this.isExpiredWithTtl(request, decision.ttlMs)) {
+      const now = this.timestamp();
+      const expired = await this.persistence.updateRequest(request.id, {
+        status: 'expired',
+        decidedAt: now,
+        decidedByLabel: policyActor.label,
+        updatedAt: now,
+      }, { status: 'pending', consumedAt: null });
+      await this.audit(actor, 'release.expire', expired ?? request, 'expired', context,
+        { id: request.id }, { reason: 'autonomy approval expired' }, decision);
+      throw new HttpError(409, 'Autonomy approval expired.');
+    }
+    try {
+      await this.verifyDev(request);
+    } catch {
+      await this.audit(actor, 'release.autonomy-fallback', request, 'pending', context,
+        { id: request.id },
+        { reason: 'Dev status changed before the auto approval could be claimed.' },
+        decision);
+      return request;
+    }
+    const now = this.timestamp();
+    const claimed = await this.persistence.updateRequest(request.id, {
+      status: 'approved',
+      decidedAt: now,
+      decidedByLabel: policyActor.label,
+      consumedAt: now,
+      updatedAt: now,
+    }, { status: 'pending', consumedAt: null });
+    if (!claimed) throw new HttpError(409, 'Release request was already decided.');
+    return this.executeApproved(policyActor, claimed, context, decision);
   }
 
   async approve(actor: ReleaseActor, requestId: string, context: ReleaseContext = {}): Promise<ReleaseRequestRecord> {
@@ -469,6 +554,12 @@ export class ReleaseService {
     const created = Date.parse(request.createdAt);
     const ttl = isDevAction(request.action) ? this.devApprovalTtlMs : this.approvalTtlMs;
     return Number.isFinite(created) && this.now() - created > ttl;
+  }
+
+  private isExpiredWithTtl(request: ReleaseRequestRecord, ttlMs: number): boolean {
+    if (ttlMs <= 0) return false;
+    const created = Date.parse(request.createdAt);
+    return Number.isFinite(created) && this.now() - created > ttlMs;
   }
 
   private async createRequest(input: {
@@ -539,6 +630,7 @@ export class ReleaseService {
     actor: ReleaseActor,
     request: ReleaseRequestRecord,
     context: ReleaseContext,
+    policy?: AutonomyResult | null,
   ): Promise<ReleaseRequestRecord> {
     let result: unknown;
     let status: ReleaseStatus = 'succeeded';
@@ -571,7 +663,7 @@ export class ReleaseService {
     });
     const final = updated ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
     await this.audit(actor, 'release.approve', final, status, context,
-      { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result);
+      { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result, policy);
     return final;
   }
 

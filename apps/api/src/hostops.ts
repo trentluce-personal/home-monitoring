@@ -8,6 +8,11 @@ import type {
   HostStatus,
 } from './hostops-store.ts';
 import type { HostopsServiceClient } from './hostops-service.ts';
+import {
+  createAutonomyPolicy,
+  type AutonomyPolicy,
+  type AutonomyResult,
+} from './autonomy-policy.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface HostActor {
@@ -25,7 +30,10 @@ export interface HostopsServiceOptions {
   now?: () => number;
   newId?: () => string;
   approvalTtlMs?: number;
+  autonomy?: AutonomyPolicy;
 }
+
+const policyActor: HostActor = { type: 'token', id: 'autonomy-policy', label: 'autonomy-policy' };
 
 const defaultApprovalTtlMs = 24 * 60 * 60 * 1000;
 const maxReason = 1000;
@@ -175,6 +183,7 @@ export class HostopsService {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly approvalTtlMs: number;
+  private readonly autonomy: AutonomyPolicy;
 
   constructor(persistence: HostPersistence, client: HostopsServiceClient, options: HostopsServiceOptions = {}) {
     this.persistence = persistence;
@@ -182,6 +191,7 @@ export class HostopsService {
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? randomUUID;
     this.approvalTtlMs = options.approvalTtlMs ?? defaultApprovalTtlMs;
+    this.autonomy = options.autonomy ?? createAutonomyPolicy();
   }
 
   private timestamp(): string {
@@ -196,7 +206,31 @@ export class HostopsService {
     context: HostContext,
     requestJson: unknown,
     resultJson: unknown,
+    policy?: AutonomyResult | null,
   ): Promise<void> {
+    const policyFields = policy
+      ? {
+          riskClass: policy.riskClass,
+          decision: policy.decision,
+          policyReason: policy.reason,
+          fingerprint: policy.fingerprint,
+          revision: policy.revision,
+        }
+      : {};
+    const withPolicy = (value: unknown): unknown => {
+      if (!policy) return value;
+      return {
+        ...(recordValue(value) ?? { value }),
+        policy: {
+          riskClass: policy.riskClass,
+          decision: policy.decision,
+          reason: policy.reason,
+          ttlMs: policy.ttlMs,
+          fingerprint: policy.fingerprint,
+          revision: policy.revision,
+        },
+      };
+    };
     const record: HostAudit = {
       id: this.newId(),
       actorType: actor.type,
@@ -207,11 +241,12 @@ export class HostopsService {
       host: request?.host ?? null,
       unit: request?.unit ?? null,
       status,
-      requestJson: safeJson(requestJson),
+      requestJson: safeJson(withPolicy(requestJson)),
       resultJson: safeJson(resultJson),
       ip: (context.ip ?? '').slice(0, 200),
       userAgent: (context.userAgent ?? '').slice(0, 500),
       createdAt: this.timestamp(),
+      ...policyFields,
     };
     await this.persistence.createAudit(record);
   }
@@ -279,6 +314,7 @@ export class HostopsService {
     if (!fingerprint) {
       throw new HttpError(502, 'The host operations service did not report a unit fingerprint.');
     }
+    const decision = this.autonomy.decide('host.restart', actor, { host, unit, fingerprint });
     const request = await this.createRequest({
       action: 'restart',
       host,
@@ -290,8 +326,54 @@ export class HostopsService {
       approval: true,
     });
     await this.audit(actor, 'hostops.restart.request', request, request.status, context,
-      { host, unit, reason }, { approvalId: request.approvalId, unitFingerprint: fingerprint });
+      { host, unit, reason }, { approvalId: request.approvalId, unitFingerprint: fingerprint }, decision);
+    if (decision.decision === 'auto') {
+      return this.autoApproveRestart(actor, request, context, decision);
+    }
     return request;
+  }
+
+  private async autoApproveRestart(
+    actor: HostActor,
+    request: HostRequest,
+    context: HostContext,
+    decision: AutonomyResult,
+  ): Promise<HostRequest> {
+    if (this.isExpiredWithTtl(request, decision.ttlMs)) {
+      const now = this.timestamp();
+      const expired = await this.persistence.updateRequest(request.id, {
+        status: 'expired',
+        decidedAt: now,
+        decidedByLabel: policyActor.label,
+        updatedAt: now,
+      }, { status: 'pending', consumedAt: null });
+      await this.audit(actor, 'hostops.expire', expired ?? request, 'expired', context,
+        { id: request.id }, { reason: 'autonomy approval expired' }, decision);
+      throw new HttpError(409, 'Autonomy approval expired.');
+    }
+    let currentFingerprint: string | null = null;
+    try {
+      currentFingerprint = unitFingerprint(await this.client.status(request.host, request.unit));
+    } catch {
+      currentFingerprint = null;
+    }
+    if (!request.unitFingerprint || !currentFingerprint || currentFingerprint !== request.unitFingerprint) {
+      await this.audit(actor, 'hostops.autonomy-fallback', request, 'pending', context,
+        { id: request.id },
+        { reason: 'Host unit changed before the auto approval could be claimed.' },
+        decision);
+      return request;
+    }
+    const now = this.timestamp();
+    const claimed = await this.persistence.updateRequest(request.id, {
+      status: 'approved',
+      decidedAt: now,
+      decidedByLabel: policyActor.label,
+      consumedAt: now,
+      updatedAt: now,
+    }, { status: 'pending', consumedAt: null });
+    if (!claimed) throw new HttpError(409, 'Host operation request was already decided.');
+    return this.executeApproved(policyActor, claimed, context, decision);
   }
 
   async approve(actor: HostActor, requestId: string, context: HostContext = {}): Promise<HostRequest> {
@@ -357,6 +439,12 @@ export class HostopsService {
     return Number.isFinite(created) && this.now() - created > this.approvalTtlMs;
   }
 
+  private isExpiredWithTtl(request: HostRequest, ttlMs: number): boolean {
+    if (ttlMs <= 0) return false;
+    const created = Date.parse(request.createdAt);
+    return Number.isFinite(created) && this.now() - created > ttlMs;
+  }
+
   private async createRequest(input: {
     action: HostAction;
     host: string;
@@ -391,7 +479,12 @@ export class HostopsService {
     return this.persistence.createRequest(record);
   }
 
-  private async executeApproved(actor: HostActor, request: HostRequest, context: HostContext): Promise<HostRequest> {
+  private async executeApproved(
+    actor: HostActor,
+    request: HostRequest,
+    context: HostContext,
+    policy?: AutonomyResult | null,
+  ): Promise<HostRequest> {
     if (!request.approvalId) throw new HttpError(409, 'Host operation request has no approval.');
     const runningAt = this.timestamp();
     await this.persistence.updateRequest(request.id, { status: 'running', updatedAt: runningAt });
@@ -415,7 +508,7 @@ export class HostopsService {
     const final = updated ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
     await this.audit(actor, 'hostops.approve', final, status, context,
       { id: request.id, approvalId: request.approvalId },
-      { status, host: request.host, unit: request.unit });
+      { status, host: request.host, unit: request.unit }, policy);
     return final;
   }
 }

@@ -23,6 +23,7 @@ import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
 import { HostopsService, type HostopsServiceOptions } from './hostops.ts';
 import { HostopsServiceClient } from './hostops-service.ts';
+import { createAutonomyPolicy, type AutonomyPolicy } from './autonomy-policy.ts';
 import { BrowserProdService } from './browser-prod.ts';
 import {
   BrowserServiceClient,
@@ -363,7 +364,7 @@ export function createAgentProviderAuth(secrets: SecretReader | undefined): () =
   };
 }
 
-export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions }) {
+export function createApp(options: { dbPath: string; modelPath?: string; webRoot?: string; publicSiteRoot?: string; namedModelStorage?: 'file' | 'sqlite'; backlogStore?: BacklogStore; authStore?: AuthPersistence; env?: NodeJS.ProcessEnv; secretsKeyPath?: string; eventSink?: EventSink; releaseOptions?: ReleaseServiceOptions; hostopsOptions?: HostopsServiceOptions; autonomy?: AutonomyPolicy }) {
   const sqliteModels = options.namedModelStorage === 'sqlite';
   const env = options.env ?? process.env;
   const backlogEnvironment = resolveBacklogEnvironment(env.ENVIRONMENT);
@@ -453,11 +454,17 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         timeoutMs: 2000,
       })
     : undefined;
+  const autonomy = options.autonomy ?? createAutonomyPolicy(env);
   const releaseClient = new ReleaseServiceClient({
     baseUrl: env.RELEASE_SERVICE_URL,
     token: env.RELEASE_SERVICE_TOKEN,
   });
-  const releases = backlog.release ? new ReleaseService(backlog.release, releaseClient, options.releaseOptions) : undefined;
+  const releases = backlog.release
+    ? new ReleaseService(backlog.release, releaseClient, {
+        ...options.releaseOptions,
+        autonomy: options.releaseOptions?.autonomy ?? autonomy,
+      })
+    : undefined;
   if (releases) {
     void releases.reconcile().catch(error => {
       console.error('release reconcile failed:', error instanceof Error ? error.message : String(error));
@@ -467,7 +474,12 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     baseUrl: env.HOSTOPS_SERVICE_URL,
     token: env.HOSTOPS_SERVICE_TOKEN,
   });
-  const hostops = backlog.hostops ? new HostopsService(backlog.hostops, hostopsClient, options.hostopsOptions) : undefined;
+  const hostops = backlog.hostops
+    ? new HostopsService(backlog.hostops, hostopsClient, {
+        ...options.hostopsOptions,
+        autonomy: options.hostopsOptions?.autonomy ?? autonomy,
+      })
+    : undefined;
   const browserClient = new BrowserServiceClient({
     baseUrl: env.BROWSER_SERVICE_URL,
     token: env.BROWSER_SERVICE_TOKEN,
