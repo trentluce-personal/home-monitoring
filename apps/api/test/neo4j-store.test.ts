@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import neo4j from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
-import { agentWorkspaceFrom, hostAuditFrom, openNeo4jBacklogStore, releaseAuditFrom } from '../src/neo4j-store.ts';
+import { agentWorkspaceFrom, hostAuditFrom, hostAuditParams, openNeo4jBacklogStore, releaseAuditFrom, releaseAuditParams } from '../src/neo4j-store.ts';
 import { assert } from './expected-v3.ts';
 
 const uri = process.env.NEO4J_TEST_URI;
@@ -519,6 +519,59 @@ test('maps policy fields from top-level release and host audit properties', () =
   assert.equal(host.revision, null);
 });
 
+test('no-policy audits supply null policy parameters for dev-status, list, and host reads', () => {
+  const releaseBase = {
+    id: 'audit-1',
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    requestId: null,
+    artifactId: null,
+    status: 'ok',
+    requestJson: '{}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt: 'now',
+  };
+
+  for (const action of ['release.dev-status', 'release.list']) {
+    const params = releaseAuditParams({ ...releaseBase, action });
+    assert.equal(params.riskClass, null);
+    assert.equal(params.decision, null);
+    assert.equal(params.policyReason, null);
+    assert.equal(params.fingerprint, null);
+    assert.equal(params.revision, null);
+  }
+
+  const hostParams = hostAuditParams({
+    ...releaseBase,
+    action: 'hostops.list',
+    host: null,
+    unit: null,
+  });
+  assert.equal(hostParams.riskClass, null);
+  assert.equal(hostParams.decision, null);
+  assert.equal(hostParams.policyReason, null);
+  assert.equal(hostParams.fingerprint, null);
+  assert.equal(hostParams.revision, null);
+
+  const policyParams = releaseAuditParams({
+    ...releaseBase,
+    action: 'release.dev-up.request',
+    riskClass: 'R1',
+    decision: 'auto',
+    policyReason: 'auto',
+    fingerprint: 'fp-1',
+    revision: 'rev-1',
+  });
+  assert.equal(policyParams.riskClass, 'R1');
+  assert.equal(policyParams.decision, 'auto');
+  assert.equal(policyParams.policyReason, 'auto');
+  assert.equal(policyParams.fingerprint, 'fp-1');
+  assert.equal(policyParams.revision, 'rev-1');
+});
+
 test('Neo4j release and host audit policy columns persist and read', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {
   const store = openNeo4jBacklogStore({
     uri: uri!,
@@ -535,13 +588,20 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
   );
   const releaseId = randomUUID();
   const hostId = randomUUID();
+  const releaseNoPolicyId = randomUUID();
+  const releaseListId = randomUUID();
+  const hostNoPolicyId = randomUUID();
   const createdAt = new Date().toISOString();
 
   t.after(async () => {
     const session = driver.session({ database });
     try {
-      await session.run('MATCH (a:ReleaseAudit {id:$id}) DELETE a', { id: releaseId });
-      await session.run('MATCH (a:HostAudit {id:$id}) DELETE a', { id: hostId });
+      for (const id of [releaseId, releaseNoPolicyId, releaseListId]) {
+        await session.run('MATCH (a:ReleaseAudit {id:$id}) DELETE a', { id });
+      }
+      for (const id of [hostId, hostNoPolicyId]) {
+        await session.run('MATCH (a:HostAudit {id:$id}) DELETE a', { id });
+      }
     } finally {
       await session.close();
     }
@@ -590,6 +650,52 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     fingerprint: 'fp-2',
     revision: null,
   });
+  await store.release.createAudit({
+    id: releaseNoPolicyId,
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'release.dev-status',
+    requestId: null,
+    artifactId: null,
+    status: 'ok',
+    requestJson: '{}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt,
+  });
+  await store.release.createAudit({
+    id: releaseListId,
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'release.list',
+    requestId: null,
+    artifactId: null,
+    status: 'ok',
+    requestJson: '{}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt,
+  });
+  await store.hostops.createAudit({
+    id: hostNoPolicyId,
+    actorType: 'token',
+    actorId: 'agent',
+    actorLabel: 'agent',
+    action: 'hostops.list',
+    requestId: null,
+    host: null,
+    unit: null,
+    status: 'ok',
+    requestJson: '{}',
+    resultJson: '{}',
+    ip: '',
+    userAgent: '',
+    createdAt,
+  });
 
   const release = (await store.release.audits(10)).find(record => record.id === releaseId);
   assert.equal(release?.riskClass, 'R1');
@@ -603,6 +709,17 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
   assert.equal(host?.decision, 'owner');
   assert.equal(host?.fingerprint, 'fp-2');
   assert.equal(host?.revision, null);
+
+  const releaseNoPolicy = (await store.release.audits(10)).find(record => record.id === releaseNoPolicyId);
+  assert.equal(releaseNoPolicy?.action, 'release.dev-status');
+  assert.equal(releaseNoPolicy?.riskClass, undefined);
+  assert.equal(releaseNoPolicy?.decision, undefined);
+  const releaseList = (await store.release.audits(10)).find(record => record.id === releaseListId);
+  assert.equal(releaseList?.action, 'release.list');
+  assert.equal(releaseList?.riskClass, undefined);
+  const hostNoPolicy = (await store.hostops.audits(10)).find(record => record.id === hostNoPolicyId);
+  assert.equal(hostNoPolicy?.action, 'hostops.list');
+  assert.equal(hostNoPolicy?.riskClass, undefined);
 
   const session = driver.session({ database });
   try {
@@ -620,6 +737,19 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     assert.equal(hostProperties.decision, 'owner');
     assert.equal(hostProperties.policyReason, 'Autonomy is disabled for host.restart.');
     assert.equal(hostProperties.fingerprint, 'fp-2');
+
+    for (const [label, id] of [
+      ['ReleaseAudit', releaseNoPolicyId],
+      ['ReleaseAudit', releaseListId],
+      ['HostAudit', hostNoPolicyId],
+    ] as const) {
+      const raw = await session.run(`MATCH (a:${label} {id:$id}) RETURN a`, { id });
+      assert.equal(raw.records.length, 1);
+      const properties = raw.records[0]!.get('a').properties as Record<string, unknown>;
+      assert.equal(properties.riskClass, undefined);
+      assert.equal(properties.decision, undefined);
+      assert.equal(properties.policyReason, undefined);
+    }
   } finally {
     await session.close();
   }

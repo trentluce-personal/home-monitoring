@@ -526,6 +526,53 @@ function hostRequestFrom(value: unknown): HostRequest {
   };
 }
 
+export function releaseAuditParams(record: ReleaseAuditRecord): Record<string, unknown> {
+  return {
+    id: record.id,
+    actorType: record.actorType,
+    actorId: record.actorId,
+    actorLabel: record.actorLabel,
+    action: record.action,
+    requestId: record.requestId,
+    artifactId: record.artifactId,
+    status: record.status,
+    requestJson: record.requestJson,
+    resultJson: record.resultJson,
+    ip: record.ip,
+    userAgent: record.userAgent,
+    createdAt: record.createdAt,
+    riskClass: record.riskClass ?? null,
+    decision: record.decision ?? null,
+    policyReason: record.policyReason ?? null,
+    fingerprint: record.fingerprint ?? null,
+    revision: record.revision ?? null,
+  };
+}
+
+export function hostAuditParams(record: HostAudit): Record<string, unknown> {
+  return {
+    id: record.id,
+    actorType: record.actorType,
+    actorId: record.actorId,
+    actorLabel: record.actorLabel,
+    action: record.action,
+    requestId: record.requestId,
+    host: record.host,
+    unit: record.unit,
+    status: record.status,
+    requestJson: record.requestJson,
+    resultJson: record.resultJson,
+    ip: record.ip,
+    userAgent: record.userAgent,
+    createdAt: record.createdAt,
+    riskClass: record.riskClass ?? null,
+    decision: record.decision ?? null,
+    policyReason: record.policyReason ?? null,
+    fingerprint: record.fingerprint ?? null,
+    revision: record.revision ?? null,
+  };
+}
+
 export function hostAuditFrom(value: unknown): HostAudit {
   const p = properties(value);
   return {
@@ -1993,7 +2040,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 riskClass:$riskClass, decision:$decision, policyReason:$policyReason,
                 fingerprint:$fingerprint, revision:$revision
               })
-            `, record));
+            `, releaseAuditParams(record)));
           } finally { await current.close(); }
         });
       },
@@ -2097,7 +2144,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 riskClass:$riskClass, decision:$decision, policyReason:$policyReason,
                 fingerprint:$fingerprint, revision:$revision
               })
-            `, record));
+            `, hostAuditParams(record)));
           } finally { await current.close(); }
         });
       },
