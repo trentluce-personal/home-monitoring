@@ -1,0 +1,25 @@
+[Unit]
+Description=Forge observe-only health watchdog
+Documentation=https://github.com/trentluce-personal/home-monitoring/tree/main/apps/watchdog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=forge-watchdog
+Group=forge-watchdog
+WorkingDirectory=/opt/forge-watchdog
+EnvironmentFile=/etc/forge-watchdog/watchdog.env
+ExecStart=/usr/local/bin/node /opt/forge-watchdog/dist/index.js
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/forge-watchdog
+
+[Install]
+WantedBy=multi-user.target
