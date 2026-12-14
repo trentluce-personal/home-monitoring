@@ -23,6 +23,9 @@ type Secret = { id: string; key: string };
 const tagColorSchema = z.enum(['slate', 'blue', 'teal', 'gold', 'purple', 'red']);
 const prioritySchema = z.enum(['low', 'medium', 'high']);
 const statusSchema = z.enum(['backlog', 'in_progress', 'done']);
+const taskId = z.string()
+  .regex(/^[0-9a-f-]{8,36}$/i, 'Task id must be a full UUID or an 8+ character hex/dash prefix.')
+  .describe('Full 36-character task UUID or unique 8+ character prefix.');
 const todoSchema = z.object({
   id: z.string().describe('UUIDv4 for the to-do'),
   text: z.string().describe('To-do text'),
@@ -31,7 +34,7 @@ const todoSchema = z.object({
 const taskFields = {
   projectId: z.string().describe('Project UUID'),
   title: z.string().describe('Task title'),
-  description: z.string().optional().describe('Task description'),
+  description: z.string().max(5000, "Description must be at most 5000 characters.").optional().describe('Task description'),
   priority: prioritySchema.optional().describe('Task priority'),
   status: statusSchema.optional().describe('Task status'),
   dueDate: z.string().nullable().optional().describe('Due date as YYYY-MM-DD or null'),
@@ -241,7 +244,7 @@ function createMcpServer(token: string): McpServer {
 
   server.registerTool('backlog_tasks_get', {
     description: 'Read one backlog task.',
-    inputSchema: { id: z.string().describe('Task UUID') },
+    inputSchema: { id: taskId },
   }, async ({ id }) => {
     try {
       return text(JSON.stringify(await readJson(token, `/api/agent/backlog/tasks/${encodeURIComponent(id)}`), null, 2));
@@ -263,7 +266,7 @@ function createMcpServer(token: string): McpServer {
 
   server.registerTool('backlog_tasks_update', {
     description: 'Update a backlog task. To close work, set status to done instead of deleting.',
-    inputSchema: { id: z.string().describe('Task UUID'), ...taskPatchFields },
+    inputSchema: { id: taskId, ...taskPatchFields },
   }, async ({ id, ...patch }) => {
     try {
       return text(JSON.stringify(await writeJson(token, 'PATCH', `/api/agent/backlog/tasks/${encodeURIComponent(id)}`, patch), null, 2));

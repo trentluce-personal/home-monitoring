@@ -428,6 +428,49 @@ test('the service client redacts and bounds error messages', async () => {
   );
 });
 
+test('an exact duplicate restart request reuses the pending request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(first.status, 200);
+  const count = f.hostopsPersistence.requestsById.size;
+
+  const second = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(second.status, 200);
+  assert.equal(second.data.request.id, first.data.request.id);
+  assert.equal(second.data.request.approvalId, first.data.request.approvalId);
+  assert.equal(f.hostopsPersistence.requestsById.size, count);
+  assert.equal(f.hostopsPersistence.auditList.filter(record => record.action === 'hostops.restart.request').length, 1);
+});
+
+test('a changed unit fingerprint returns 409 instead of creating a duplicate restart request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(first.status, 200);
+  const count = f.hostopsPersistence.requestsById.size;
+
+  f.fake.state.units.set(`${host}/${unit}`, { fingerprint: 'fp-2' });
+  const conflict = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /different fingerprint/);
+  assert.match(conflict.data.error, new RegExp(first.data.request.id));
+  assert.equal(f.hostopsPersistence.requestsById.size, count);
+  assert.equal(f.hostopsPersistence.auditList.filter(record => record.action === 'hostops.restart.request').length, 1);
+});
+
+test('an expired pending restart request does not block a new request', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(first.status, 200);
+  const stored = f.hostopsPersistence.requestsById.get(first.data.request.id);
+  assert.ok(stored);
+  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+
+  const second = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.data.request.id, first.data.request.id);
+  assert.equal(f.hostopsPersistence.requestsById.size, 2);
+});
+
 function pendingRequest(id: string): HostRequest {
   return {
     id,

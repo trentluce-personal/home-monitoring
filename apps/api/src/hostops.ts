@@ -15,6 +15,7 @@ import {
   type AutonomyResult,
 } from './autonomy-policy.ts';
 import type { AutonomyAuditLog } from './autonomy-audit-log.ts';
+import { findPendingConflict, findPendingRequest } from './pending-request.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface HostActor {
@@ -361,6 +362,26 @@ export class HostopsService {
     if (!fingerprint) {
       throw new HttpError(502, 'The host operations service did not report a unit fingerprint.');
     }
+    const pending = await this.persistence.requests(200);
+    const requestedByActor = (request: HostRequest) => this.sameActor(actor, request);
+    const existing = findPendingRequest(pending,
+      request => requestedByActor(request)
+        && request.action === 'restart'
+        && request.host === host
+        && request.unit === unit
+        && request.unitFingerprint === fingerprint,
+      request => this.isExpired(request));
+    if (existing) return existing;
+    const conflict = findPendingConflict(pending,
+      request => requestedByActor(request)
+        && request.action === 'restart'
+        && request.host === host
+        && request.unit === unit,
+      request => this.isExpired(request));
+    if (conflict) {
+      throw new HttpError(409,
+        `A pending restart request ${conflict.id} exists with a different fingerprint; re-read status and reconcile instead of resubmitting.`);
+    }
     const decision = this.autonomy.decide('host.restart', actor, { host, unit, fingerprint });
     const request = await this.createRequest({
       action: 'restart',
@@ -480,6 +501,10 @@ export class HostopsService {
     const request = await this.persistence.request(requestId);
     if (!request) throw new HttpError(404, 'Host operation request not found.');
     return request;
+  }
+
+  private sameActor(actor: HostActor, request: HostRequest): boolean {
+    return request.requestedByType === actor.type && request.requestedById === actor.id;
   }
 
   private isExpired(request: HostRequest): boolean {

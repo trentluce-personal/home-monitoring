@@ -11,6 +11,7 @@ import type {
 import type { BrowserServiceClient } from './browser-service.ts';
 import { browserProdOpenInput } from './browser-service.ts';
 import type { ReleaseServiceClient } from './release-service.ts';
+import { findPendingConflict, findPendingRequest } from './pending-request.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface BrowserProdActor {
@@ -245,6 +246,23 @@ export class BrowserProdService {
     const colorScheme = colorSchemeInput(input.colorScheme);
     const reason = reasonInput(input.reason);
     const prodRevision = await this.currentProdRevision();
+    const pending = await this.persistence.requests(200);
+    const requestedByActor = (request: BrowserProdRequestRecord) => this.sameActor(actor, request);
+    const matchesTarget = (request: BrowserProdRequestRecord) => requestedByActor(request)
+      && request.action === 'open'
+      && request.target === target
+      && request.path === path
+      && request.viewport === viewport
+      && request.colorScheme === colorScheme;
+    const existing = findPendingRequest(pending,
+      request => matchesTarget(request) && request.prodRevision === prodRevision,
+      request => this.isExpired(request));
+    if (existing) return existing;
+    const conflict = findPendingConflict(pending, matchesTarget, request => this.isExpired(request));
+    if (conflict) {
+      throw new HttpError(409,
+        `A pending open request ${conflict.id} exists with a different revision; re-read status and reconcile instead of resubmitting.`);
+    }
     const request = await this.createRequest({
       target,
       path,
@@ -315,6 +333,10 @@ export class BrowserProdService {
     const request = await this.persistence.request(requestId);
     if (!request) throw new HttpError(404, 'Prod browser request not found.');
     return request;
+  }
+
+  private sameActor(actor: BrowserProdActor, request: BrowserProdRequestRecord): boolean {
+    return request.requestedByType === actor.type && request.requestedById === actor.id;
   }
 
   private isExpired(request: BrowserProdRequestRecord): boolean {

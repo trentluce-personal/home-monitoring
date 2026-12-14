@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openStore } from './store.ts';
+import { openStore, type Task } from './store.ts';
 import { openConfiguredBacklogStore } from './neo4j-store.ts';
 import { resolveBacklogEnvironment, type EventSink } from './backlog-events.ts';
 import type { BacklogStore } from './backlog-store.ts';
@@ -381,6 +381,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     environment: backlogEnvironment,
   });
   const backlog: BacklogStore = options.backlogStore ?? store;
+  async function resolveAgentTask(value: string): Promise<{ id: string; task: Task | null }> {
+    if (value.length === 36) return { id: id(value), task: null };
+    if (value.length < 8) throw new HttpError(404, 'Task not found.');
+    const prefix = value.toLowerCase();
+    const tasks = await backlog.tasks();
+    const matches = tasks.filter(task => task.id.toLowerCase().startsWith(prefix));
+    if (matches.length === 0) throw new HttpError(404, 'Task not found.');
+    if (matches.length > 1) throw new HttpError(400, 'Ambiguous task id prefix; provide more characters.');
+    return { id: matches[0]!.id, task: matches[0]! };
+  }
   const modelPath = options.modelPath ?? resolve(root, 'data/models/model.json');
   const namedModelStore = openNamedModelStore(modelPath, { documents: store.modelDocuments?.graphs });
   const modelStore = openModelStore(modelPath, namedModelStore);
@@ -1295,11 +1305,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'backlog.tag.update', null, 1);
         return json(response, 200, { tag });
       }
-      const agentTaskMatch = /^\/api\/agent\/backlog\/tasks\/([0-9a-f-]{36})$/.exec(url.pathname);
+      const agentTaskMatch = /^\/api\/agent\/backlog\/tasks\/([^/]+)$/.exec(url.pathname);
       if (agentTaskMatch && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
-        const tasks = await backlog.tasks();
-        const task = tasks.find(candidate => candidate.id === id(agentTaskMatch[1]!));
+        const resolved = await resolveAgentTask(agentTaskMatch[1]!);
+        const task = resolved.task ?? (await backlog.tasks()).find(candidate => candidate.id === resolved.id);
         if (!task) throw new HttpError(404, 'Task not found.');
         await agentAudit(record, request, 'backlog.task.get', null, 1);
         return json(response, 200, { task });
@@ -1312,7 +1322,8 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (agentTaskMatch && method === 'PATCH') {
         const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
-        const task = await backlog.updateTask(id(agentTaskMatch[1]!), taskInput(await body(request), true));
+        const { id: taskId } = await resolveAgentTask(agentTaskMatch[1]!);
+        const task = await backlog.updateTask(taskId, taskInput(await body(request), true));
         await agentAudit(record, request, 'backlog.task.update', null, 1);
         return json(response, 200, { task });
       }
