@@ -478,7 +478,7 @@ function releaseRequestFrom(value: unknown): ReleaseRequestRecord {
   };
 }
 
-function releaseAuditFrom(value: unknown): ReleaseAuditRecord {
+export function releaseAuditFrom(value: unknown): ReleaseAuditRecord {
   const p = properties(value);
   return {
     id: String(p.id),
@@ -494,6 +494,11 @@ function releaseAuditFrom(value: unknown): ReleaseAuditRecord {
     ip: p.ip == null ? '' : String(p.ip),
     userAgent: p.userAgent == null ? '' : String(p.userAgent),
     createdAt: String(p.createdAt),
+    riskClass: p.riskClass == null ? undefined : String(p.riskClass),
+    decision: p.decision == null ? undefined : String(p.decision),
+    policyReason: p.policyReason == null ? undefined : String(p.policyReason),
+    fingerprint: p.fingerprint == null ? null : String(p.fingerprint),
+    revision: p.revision == null ? null : String(p.revision),
   };
 }
 
@@ -521,7 +526,7 @@ function hostRequestFrom(value: unknown): HostRequest {
   };
 }
 
-function hostAuditFrom(value: unknown): HostAudit {
+export function hostAuditFrom(value: unknown): HostAudit {
   const p = properties(value);
   return {
     id: String(p.id),
@@ -538,6 +543,11 @@ function hostAuditFrom(value: unknown): HostAudit {
     ip: p.ip == null ? '' : String(p.ip),
     userAgent: p.userAgent == null ? '' : String(p.userAgent),
     createdAt: String(p.createdAt),
+    riskClass: p.riskClass == null ? undefined : String(p.riskClass),
+    decision: p.decision == null ? undefined : String(p.decision),
+    policyReason: p.policyReason == null ? undefined : String(p.policyReason),
+    fingerprint: p.fingerprint == null ? null : String(p.fingerprint),
+    revision: p.revision == null ? null : String(p.revision),
   };
 }
 
@@ -1979,7 +1989,9 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 id:$id, actorType:$actorType, actorId:$actorId, actorLabel:$actorLabel,
                 action:$action, requestId:$requestId, artifactId:$artifactId,
                 status:$status, requestJson:$requestJson, resultJson:$resultJson,
-                ip:$ip, userAgent:$userAgent, createdAt:$createdAt
+                ip:$ip, userAgent:$userAgent, createdAt:$createdAt,
+                riskClass:$riskClass, decision:$decision, policyReason:$policyReason,
+                fingerprint:$fingerprint, revision:$revision
               })
             `, record));
           } finally { await current.close(); }
@@ -2081,7 +2093,9 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 id:$id, actorType:$actorType, actorId:$actorId, actorLabel:$actorLabel,
                 action:$action, requestId:$requestId, host:$host, unit:$unit,
                 status:$status, requestJson:$requestJson, resultJson:$resultJson,
-                ip:$ip, userAgent:$userAgent, createdAt:$createdAt
+                ip:$ip, userAgent:$userAgent, createdAt:$createdAt,
+                riskClass:$riskClass, decision:$decision, policyReason:$policyReason,
+                fingerprint:$fingerprint, revision:$revision
               })
             `, record));
           } finally { await current.close(); }

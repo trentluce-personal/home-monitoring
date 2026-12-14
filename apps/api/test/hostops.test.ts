@@ -1,5 +1,5 @@
 import { test, type TestContext } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -51,6 +51,7 @@ async function fixture(
   const env: NodeJS.ProcessEnv = {
     HOSTOPS_SERVICE_URL: hostopsBase,
     HOSTOPS_SERVICE_TOKEN: 'hostops-token',
+    AUTONOMY_AUDIT_LOG: join(directory, 'autonomy-audit.jsonl'),
     ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
     ...options.env,
   };
@@ -110,6 +111,7 @@ async function fixture(
     operator,
     other,
     defaultToken,
+    autonomyAuditLogPath: env.AUTONOMY_AUDIT_LOG!,
   };
 }
 
@@ -625,4 +627,25 @@ test('an auto-approved restart executes once and cannot be approved again', asyn
   const duplicate = await f.request(`/api/hostops/${requested.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(duplicate.status, 409);
   assert.equal(restartRequests(f.fake.state).length, 1);
+});
+
+test('autonomy decision log never records restart result secrets', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+  });
+  const token = 'super-secret-token';
+  const password = 'hunter2-password';
+  f.fake.state.restartResult = { ok: true, token, logs: `password=${password}` };
+
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+    host, unit, reason: 'log hygiene',
+  }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.request.status, 'succeeded');
+
+  const text = await readFile(f.autonomyAuditLogPath, 'utf8');
+  assert.match(text, /"phase":"result"/);
+  assert.ok(!text.includes(token));
+  assert.ok(!text.includes(password));
+  assert.ok(!text.includes('password='));
 });

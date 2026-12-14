@@ -10,10 +10,12 @@ import type {
 import type { ReleaseServiceClient } from './release-service.ts';
 import {
   createAutonomyPolicy,
+  riskClassFor,
   type AutonomyAction,
   type AutonomyPolicy,
   type AutonomyResult,
 } from './autonomy-policy.ts';
+import type { AutonomyAuditLog } from './autonomy-audit-log.ts';
 import { HttpError, object } from './validation.ts';
 
 export interface ReleaseActor {
@@ -36,6 +38,7 @@ export interface ReleaseServiceOptions {
   reconcileTimeoutMs?: number;
   staleRunningMs?: number;
   autonomy?: AutonomyPolicy;
+  autonomyAuditLog?: AutonomyAuditLog;
 }
 
 type DevAction = 'dev-up' | 'dev-down' | 'dev-refresh';
@@ -46,10 +49,18 @@ function isDevAction(action: ReleaseAction): action is DevAction {
   return (devActions as readonly ReleaseAction[]).includes(action);
 }
 
-function devActionKey(action: DevAction): AutonomyAction {
+function releaseActionKey(action: ReleaseAction): AutonomyAction {
+  if (action === 'build') return 'release.build';
+  if (action === 'deploy-dev') return 'release.deploy-dev';
+  if (action === 'promote') return 'release.promote';
+  if (action === 'rollback') return 'release.rollback';
   if (action === 'dev-up') return 'dev.up';
   if (action === 'dev-down') return 'dev.down';
   return 'dev.refresh';
+}
+
+function devActionKey(action: DevAction): AutonomyAction {
+  return releaseActionKey(action);
 }
 
 const policyActor = { type: 'token' as const, id: 'autonomy-policy', label: 'autonomy-policy' };
@@ -206,6 +217,7 @@ export class ReleaseService {
   private readonly reconcileTimeoutMs: number;
   private readonly staleRunningMs: number;
   private readonly autonomy: AutonomyPolicy;
+  private readonly autonomyAuditLog?: AutonomyAuditLog;
 
   constructor(persistence: ReleasePersistence, client: ReleaseServiceClient, options: ReleaseServiceOptions = {}) {
     this.persistence = persistence;
@@ -218,6 +230,7 @@ export class ReleaseService {
     this.reconcileTimeoutMs = options.reconcileTimeoutMs ?? defaultReconcileTimeoutMs;
     this.staleRunningMs = options.staleRunningMs ?? defaultStaleRunningMs;
     this.autonomy = options.autonomy ?? createAutonomyPolicy();
+    this.autonomyAuditLog = options.autonomyAuditLog;
   }
 
   private timestamp(): string {
@@ -447,10 +460,54 @@ export class ReleaseService {
     });
     await this.audit(actor, `release.${action}.request`, request, request.status, context,
       { reason }, { approvalId: request.approvalId, fingerprint }, decision);
+    await this.recordAutonomyDecision(actor, request, decision);
     if (decision.decision === 'auto') {
       return this.autoApproveDev(actor, request, context, decision);
     }
     return request;
+  }
+
+  private async recordAutonomyDecision(
+    actor: ReleaseActor,
+    request: ReleaseRequestRecord,
+    decision: AutonomyResult,
+  ): Promise<void> {
+    await this.autonomyAuditLog?.decision({
+      timestamp: this.timestamp(),
+      action: releaseActionKey(request.action),
+      requestId: request.id,
+      riskClass: decision.riskClass,
+      decision: decision.decision,
+      reason: decision.reason,
+      fingerprint: decision.fingerprint,
+      revision: decision.revision,
+      actorType: actor.type,
+      actorId: actor.id,
+      actorLabel: actor.label,
+    });
+  }
+
+  private async recordAutonomyResult(
+    actor: ReleaseActor,
+    request: ReleaseRequestRecord,
+    status: ReleaseStatus,
+    policy?: AutonomyResult | null,
+  ): Promise<void> {
+    const action = releaseActionKey(request.action);
+    await this.autonomyAuditLog?.result({
+      timestamp: this.timestamp(),
+      action,
+      requestId: request.id,
+      riskClass: policy?.riskClass ?? riskClassFor(action),
+      decision: policy?.decision ?? 'owner',
+      reason: policy?.reason ?? 'owner-approved execution',
+      fingerprint: request.fingerprint,
+      revision: request.revision,
+      actorType: actor.type,
+      actorId: actor.id,
+      actorLabel: actor.label,
+      status,
+    });
   }
 
   private async autoApproveDev(
@@ -664,6 +721,9 @@ export class ReleaseService {
     const final = updated ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
     await this.audit(actor, 'release.approve', final, status, context,
       { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result, policy);
+    if (isDevAction(request.action)) {
+      await this.recordAutonomyResult(actor, request, status, policy);
+    }
     return final;
   }
 
