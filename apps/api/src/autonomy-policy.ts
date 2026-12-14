@@ -52,10 +52,11 @@ export const ownerApprovalTtlMs = 24 * 60 * 60 * 1000;
 export const autoRestartUnits: ReadonlySet<string> = new Set([
   'forge-mcp-dev.service',
   'forge-agent-host-dev.service',
-  'forge-mcp.service',
 ]);
 
 export const neverAutoRestartUnits: ReadonlySet<string> = new Set([
+  'forge-mcp.service',
+  'forge-dev.service',
   'agent-host.service',
   'docker.service',
   'docker.socket',

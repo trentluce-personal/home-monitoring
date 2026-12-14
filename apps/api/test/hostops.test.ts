@@ -7,6 +7,7 @@ import { createApp } from '../src/server.ts';
 import { openStore } from '../src/store.ts';
 import { SecretsService } from '../src/secrets.ts';
 import { HostopsServiceClient } from '../src/hostops-service.ts';
+import { autoRestartUnits, neverAutoRestartUnits } from '../src/autonomy-policy.ts';
 import { close, fakeHostopsService, listen, MemoryAuth, MemoryHostops, MemorySecrets } from './helpers.ts';
 import type { FakeHostopsState } from './helpers.ts';
 import type { HostRequest } from '../src/hostops-store.ts';
@@ -575,27 +576,50 @@ test('a disabled host restart flag keeps the owner path', async (t) => {
   assert.equal(audit.decision, 'owner');
 });
 
-test('never auto-restarts protected units even when the flag is on', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
-  });
-  const agentHost = 'agent-host';
-  const agentUnit = 'agent-host.service';
-  f.fake.state.inventory = {
-    hosts: [{ host: agentHost, units: [{ unit: agentUnit, restartAllowed: true }] }],
-  };
-  f.fake.state.units.set(`${agentHost}/${agentUnit}`, { fingerprint: 'fp-agent' });
+test('auto-approves both dev restart units', async (t) => {
+  for (const devUnit of autoRestartUnits) {
+    const f = await fixture(t, {
+      env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+    });
+    f.fake.state.inventory = {
+      hosts: [{ host, units: [{ unit: devUnit, restartAllowed: true }] }],
+    };
+    f.fake.state.units.set(`${host}/${devUnit}`, { fingerprint: `fp-${devUnit}` });
 
-  const requested = await f.request('/api/agent/hostops/restart', 'POST', {
-    host: agentHost, unit: agentUnit, reason: 'must stay gated',
-  }, { token: f.operator });
-  assert.equal(requested.status, 200);
-  assert.equal(requested.data.request.status, 'pending');
-  assert.equal(restartRequests(f.fake.state).length, 0);
-  const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
-  assert.ok(audit);
-  assert.equal(audit.decision, 'owner');
-  assert.match(audit.policyReason ?? '', /never auto-restartable/);
+    const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+      host, unit: devUnit, reason: 'dev only',
+    }, { token: f.operator });
+    assert.equal(requested.status, 200, devUnit);
+    assert.equal(requested.data.request.status, 'succeeded', devUnit);
+    assert.equal(restartRequests(f.fake.state).length, 1, devUnit);
+    const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
+    assert.ok(audit);
+    assert.equal(audit.decision, 'auto', devUnit);
+    assert.equal(audit.fingerprint, `fp-${devUnit}`);
+  }
+});
+
+test('never auto-restarts prod and protected units even when the flag is on', async (t) => {
+  for (const protectedUnit of neverAutoRestartUnits) {
+    const f = await fixture(t, {
+      env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+    });
+    f.fake.state.inventory = {
+      hosts: [{ host, units: [{ unit: protectedUnit, restartAllowed: true }] }],
+    };
+    f.fake.state.units.set(`${host}/${protectedUnit}`, { fingerprint: `fp-${protectedUnit}` });
+
+    const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+      host, unit: protectedUnit, reason: 'must stay gated',
+    }, { token: f.operator });
+    assert.equal(requested.status, 200, protectedUnit);
+    assert.equal(requested.data.request.status, 'pending', protectedUnit);
+    assert.equal(restartRequests(f.fake.state).length, 0, protectedUnit);
+    const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
+    assert.ok(audit);
+    assert.equal(audit.decision, 'owner', protectedUnit);
+    assert.match(audit.policyReason ?? '', /never auto-restartable/);
+  }
 });
 
 test('an auto restart falls back to pending when the unit fingerprint drifts', async (t) => {
