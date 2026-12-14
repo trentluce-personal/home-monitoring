@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -12,7 +12,16 @@ const envFile = process.env.FORGE_DEV_ENV_FILE || '/etc/forge-dev/forge-dev.env'
 const seedFile = process.env.SECRETS_SEED_FILE || '/etc/forge-dev/secrets-seed.env';
 const defaultKeyPath = '/var/lib/forge-dev/secrets.key';
 const seedTokenName = 'dev-seed';
-const seedTokenScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph', 'read:host'];
+export const seedTokenScopes = [
+  'read:secrets',
+  'read:backlog',
+  'write:backlog',
+  'read:models',
+  'read:graph',
+  'read:host',
+  'release:operate',
+  'host:operate',
+];
 
 function fail(message) {
   console.error(`seed-dev-secrets: ${message}`);
@@ -50,7 +59,7 @@ function requireDevKey(path) {
   if ((info.mode & 0o077) !== 0) fail(`dev secrets key at ${path} must be mode 0600`);
 }
 
-async function ensureSeedToken(persistence, tokenValue) {
+export async function ensureSeedToken(persistence, tokenValue) {
   const tokenHash = createHash('sha256').update(tokenValue).digest('hex');
   const tokenPrefix = tokenValue.slice(0, 12);
   const tokens = await persistence.tokens();
@@ -140,4 +149,9 @@ async function main() {
   }
 }
 
-main().catch(error => fail(error instanceof Error ? error.message : String(error)));
+const invokedDirectly = process.argv[1]
+  && existsSync(process.argv[1])
+  && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+if (invokedDirectly) {
+  main().catch(error => fail(error instanceof Error ? error.message : String(error)));
+}
