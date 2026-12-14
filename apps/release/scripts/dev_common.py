@@ -45,6 +45,11 @@ DEV_GRAPH_REFRESH_SCRIPT = Path(
 DEV_GRAPH_PORT = 7688
 DEV_AGENT_ROOT = Path('/srv/agents-dev')
 AGENT_LABEL = 'forge.agent'
+DEV_SECRET_SCRIPTS = DEV_ROOT / 'ops' / 'release-scripts'
+DEV_ENV_FILE = Path('/etc/forge-dev/forge-dev.env')
+DEV_SEED_FILE = Path('/etc/forge-dev/secrets-seed.env')
+DEV_APP_ROOT = DEV_ROOT / 'current' / 'apps' / 'api'
+SECRET_SCRIPT_NAMES = ('seed-dev-secrets.mjs', 'sync-dev-secrets.mjs')
 
 DEV_UNITS = (
     'forge-dev.service',
@@ -145,10 +150,11 @@ def require_approval(action):
     return approval
 
 
-def run(args, check=True, input_text=None, timeout=120):
+def run(args, check=True, input_text=None, timeout=120, cwd=None, env=None):
     try:
         result = subprocess.run(
             args, check=False, capture_output=True, text=True, input=input_text, timeout=timeout,
+            cwd=cwd, env=env,
         )
     except FileNotFoundError as error:
         hint = ''
@@ -391,6 +397,71 @@ def refresh_graph():
         'script': str(DEV_GRAPH_REFRESH_SCRIPT),
         'output': redact(result.stdout.strip())[-2000:],
     }
+
+
+def stage_secret_scripts():
+    """Stage the dev seed/sync scripts where the dev-forge refresh expects them."""
+    source = Path(__file__).resolve().parent
+    staged = []
+    try:
+        DEV_SECRET_SCRIPTS.mkdir(parents=True, exist_ok=True)
+        for name in SECRET_SCRIPT_NAMES:
+            origin = source / name
+            require(origin.is_file(), 'missing release script: ' + str(origin))
+            target = DEV_SECRET_SCRIPTS / name
+            temp = target.with_name(target.name + '.tmp')
+            shutil.copyfile(origin, temp)
+            os.chmod(temp, 0o644)
+            os.replace(temp, target)
+            staged.append(str(target))
+    except OSError as error:
+        raise ValueError(
+            'could not stage dev secret scripts in ' + str(DEV_SECRET_SCRIPTS) + ': ' + str(error)
+            + '. Ensure the forge service user owns that directory (the dev-forge '
+            'stage_secret_scripts step creates it).')
+    return {'dir': str(DEV_SECRET_SCRIPTS), 'scripts': staged}
+
+
+def seed_and_sync_secrets():
+    """Best-effort seed then shared-secret sync after a dev dump load."""
+    result = {'ok': False, 'stage': None, 'scripts': []}
+    try:
+        require((DEV_ROOT / 'current').is_dir(),
+                'missing dev current release: ' + str(DEV_ROOT / 'current'))
+        result['stage'] = stage_secret_scripts()
+    except Exception as error:  # noqa: BLE001 - refresh continues; the payload records the failure
+        result['error'] = redact(str(error))
+        return result
+    mise = shutil.which('mise')
+    if mise is None:
+        fallback = Path('/home/forge/.local/bin/mise')
+        mise = str(fallback) if fallback.is_file() else None
+    if mise is None:
+        result['error'] = ('missing mise; the release service PATH must include '
+                           '/home/forge/.local/bin')
+        return result
+    env = dict(os.environ)
+    env.update({
+        'FORGE_DEV_ENV_FILE': str(DEV_ENV_FILE),
+        'FORGE_DEV_APP_ROOT': str(DEV_APP_ROOT),
+        'SECRETS_SEED_FILE': str(DEV_SEED_FILE),
+    })
+    ok = True
+    for name in SECRET_SCRIPT_NAMES:
+        command = [mise, 'exec', '--', 'node', str(DEV_SECRET_SCRIPTS / name)]
+        try:
+            completed = run(command, check=False, timeout=180,
+                            cwd=str(DEV_ROOT / 'current'), env=env)
+            output = '\n'.join(
+                part for part in (completed.stdout.strip(), completed.stderr.strip()) if part)
+            entry = {'script': name, 'ok': completed.returncode == 0,
+                     'output': redact(output)[-2000:]}
+        except Exception as error:  # noqa: BLE001 - one script failing must not skip the other
+            entry = {'script': name, 'ok': False, 'error': redact(str(error))}
+        result['scripts'].append(entry)
+        ok = ok and entry['ok']
+    result['ok'] = ok
+    return result
 
 
 def verify_dev_neo4j(attempts=30):
