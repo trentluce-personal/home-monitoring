@@ -22,6 +22,7 @@ async function fixture(
     auth?: boolean;
     seed?: (persistence: MemoryHostops, state: FakeHostopsState) => void;
     hostopsOptions?: HostopsServiceOptions;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'forge-hostops-'));
@@ -51,6 +52,7 @@ async function fixture(
     HOSTOPS_SERVICE_URL: hostopsBase,
     HOSTOPS_SERVICE_TOKEN: 'hostops-token',
     ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
+    ...options.env,
   };
   const server = createApp({
     dbPath: join(directory, 'internal.sqlite'),
@@ -530,4 +532,97 @@ test('owner human routes expose inventory, status, and logs', async (t) => {
   assert.equal(logs.status, 200);
   assert.match(JSON.stringify(logs.data.logs), /line one/);
   assert.ok(f.hostopsPersistence.auditList.some(record => record.action === 'hostops.inventory' && record.actorType === 'user'));
+});
+
+test('autonomy mode auto-approves an allowlisted restart and records policy audit fields', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+  });
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+    host, unit, reason: 'auto restart',
+  }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  const request = requested.data.request;
+  assert.equal(request.status, 'succeeded');
+  assert.ok(request.consumedAt);
+  assert.equal(request.decidedByLabel, 'autonomy-policy');
+  assert.equal(restartRequests(f.fake.state).length, 1);
+
+  const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
+  assert.ok(audit);
+  assert.equal(audit.riskClass, 'R1');
+  assert.equal(audit.decision, 'auto');
+  assert.match(audit.policyReason ?? '', /auto-approved/);
+  assert.equal(audit.fingerprint, 'fp-1');
+  const executed = f.hostopsPersistence.auditList.find(record =>
+    record.action === 'hostops.approve' && record.actorId === 'autonomy-policy');
+  assert.ok(executed);
+  assert.equal(executed.decision, 'auto');
+});
+
+test('a disabled host restart flag keeps the owner path', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'off' },
+  });
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.request.status, 'pending');
+  assert.equal(restartRequests(f.fake.state).length, 0);
+  const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
+  assert.ok(audit);
+  assert.equal(audit.decision, 'owner');
+});
+
+test('never auto-restarts protected units even when the flag is on', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+  });
+  const agentHost = 'agent-host';
+  const agentUnit = 'agent-host.service';
+  f.fake.state.inventory = {
+    hosts: [{ host: agentHost, units: [{ unit: agentUnit, restartAllowed: true }] }],
+  };
+  f.fake.state.units.set(`${agentHost}/${agentUnit}`, { fingerprint: 'fp-agent' });
+
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', {
+    host: agentHost, unit: agentUnit, reason: 'must stay gated',
+  }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.request.status, 'pending');
+  assert.equal(restartRequests(f.fake.state).length, 0);
+  const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
+  assert.ok(audit);
+  assert.equal(audit.decision, 'owner');
+  assert.match(audit.policyReason ?? '', /never auto-restartable/);
+});
+
+test('an auto restart falls back to pending when the unit fingerprint drifts', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+  });
+  f.fake.state.onStatus = call => {
+    if (call === 2) f.fake.state.units.set(`${host}/${unit}`, { fingerprint: 'fp-changed' });
+  };
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.request.status, 'pending');
+  assert.equal(restartRequests(f.fake.state).length, 0);
+  const fallback = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.autonomy-fallback');
+  assert.ok(fallback);
+  assert.equal(fallback.decision, 'auto');
+});
+
+test('an auto-approved restart executes once and cannot be approved again', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
+  });
+  const owner = await f.owner();
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.request.status, 'succeeded');
+  assert.equal(restartRequests(f.fake.state).length, 1);
+
+  const duplicate = await f.request(`/api/hostops/${requested.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(duplicate.status, 409);
+  assert.equal(restartRequests(f.fake.state).length, 1);
 });

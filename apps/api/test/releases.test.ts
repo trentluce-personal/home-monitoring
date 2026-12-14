@@ -18,6 +18,7 @@ async function fixture(
     auth?: boolean;
     seed?: (persistence: MemoryRelease, state: FakeReleaseState) => void;
     releaseOptions?: ReleaseServiceOptions;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'forge-releases-'));
@@ -36,6 +37,7 @@ async function fixture(
     RELEASE_SERVICE_URL: releaseBase,
     RELEASE_SERVICE_TOKEN: 'release-token',
     ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
+    ...options.env,
   };
   const server = createApp({
     dbPath: join(directory, 'internal.sqlite'),
@@ -580,4 +582,90 @@ test('rollback binds the prod revision when status reports dev and prod revision
   assert.equal(approved.status, 200);
   assert.equal(approved.data.request.status, 'succeeded');
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
+});
+
+test('autonomy mode auto-approves dev lifecycle and records policy audit fields', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
+  });
+  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'auto start' }, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  const request = submitted.data.request;
+  assert.equal(request.status, 'succeeded');
+  assert.equal(request.action, 'dev-up');
+  assert.ok(request.consumedAt);
+  assert.equal(request.decidedByLabel, 'autonomy-policy');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 1);
+
+  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
+  assert.ok(audit);
+  assert.equal(audit.riskClass, 'R1');
+  assert.equal(audit.decision, 'auto');
+  assert.match(audit.policyReason ?? '', /auto-approved/);
+  assert.equal(audit.fingerprint, 'fingerprint-dev');
+  const executed = f.releasePersistence.auditList.find(record =>
+    record.action === 'release.approve' && record.actorId === 'autonomy-policy');
+  assert.ok(executed);
+  assert.equal(executed.decision, 'auto');
+  assert.equal(executed.riskClass, 'R1');
+});
+
+test('a disabled per-action flag keeps dev requests on the owner path', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'off' },
+  });
+  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.data.request.status, 'pending');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
+  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
+  assert.ok(audit);
+  assert.equal(audit.decision, 'owner');
+  assert.equal(audit.riskClass, 'R1');
+});
+
+test('dev auto-approval stays pending without the dev secrets isolation prerequisite', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on' },
+  });
+  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.data.request.status, 'pending');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
+  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
+  assert.ok(audit);
+  assert.equal(audit.decision, 'owner');
+  assert.match(audit.policyReason ?? '', /AUTONOMY_DEV_SECRETS_ISOLATED/);
+});
+
+test('an auto approval falls back to pending when the dev fingerprint drifts', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
+  });
+  f.fake.state.onDevStatus = call => {
+    if (call === 2) f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
+  };
+  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.data.request.status, 'pending');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
+  const fallback = f.releasePersistence.auditList.find(record => record.action === 'release.autonomy-fallback');
+  assert.ok(fallback);
+  assert.equal(fallback.decision, 'auto');
+  assert.match(fallback.resultJson, /changed/);
+});
+
+test('an auto-approved dev request executes once and cannot be approved again', async (t) => {
+  const f = await fixture(t, {
+    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_DOWN: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
+  });
+  const owner = await f.owner();
+  const submitted = await f.request('/api/agent/dev/down', 'POST', {}, { token: f.operator });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.data.request.status, 'succeeded');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 1);
+
+  const duplicate = await f.request(`/api/releases/${submitted.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(duplicate.status, 409);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 1);
 });

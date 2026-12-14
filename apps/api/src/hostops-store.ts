@@ -58,6 +58,11 @@ export interface HostAudit {
   ip: string;
   userAgent: string;
   createdAt: string;
+  riskClass?: string;
+  decision?: string;
+  policyReason?: string;
+  fingerprint?: string | null;
+  revision?: string | null;
 }
 
 export interface HostPersistence {
