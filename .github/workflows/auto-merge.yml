@@ -1,5 +1,12 @@
 name: auto-merge
 
+# Owner-gated auto-merge for agent PRs.
+#
+# An agent/* PR does NOT auto-merge by default. Auto-merge arms only when the
+# owner adds the `merge-approved` label. Removing the label disables auto-merge
+# again. Auto-merge only arms the merge; branch protection and the required
+# `checks` workflow decide whether it lands. Nothing here bypasses them.
+
 on:
   pull_request:
     types:
@@ -7,6 +14,8 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+      - labeled
+      - unlabeled
     branches:
       - main
 
@@ -30,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Enable auto-merge when checks pass
+      - name: Gate auto-merge on the merge-approved label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -46,8 +55,26 @@ jobs:
             exit 0
           fi
 
-          # Idempotent: re-runs and reopened/synchronized events are safe.
-          if [ "$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')" = "true" ]; then
+          # The owner's `merge-approved` label is the explicit approval gate.
+          # Unlabelled agent PRs never auto-merge.
+          approved="$(gh pr view "$PR_NUMBER" --json labels \
+            --jq '[.labels[].name] | index("merge-approved") != null')"
+          auto_enabled="$(gh pr view "$PR_NUMBER" --json autoMergeRequest \
+            --jq '.autoMergeRequest != null')"
+
+          if [ "$approved" != "true" ]; then
+            if [ "$auto_enabled" = "true" ]; then
+              gh pr merge "$PR_NUMBER" --disable-auto
+              echo "merge-approved label absent; disabled auto-merge for PR #$PR_NUMBER."
+            else
+              echo "merge-approved label absent; auto-merge stays disabled for PR #$PR_NUMBER."
+            fi
+            exit 0
+          fi
+
+          # Idempotent: re-runs and opened/reopened/synchronized/labeled events
+          # are safe.
+          if [ "$auto_enabled" = "true" ]; then
             echo "Auto-merge already enabled for PR #$PR_NUMBER; nothing to do."
             exit 0
           fi
