@@ -140,12 +140,6 @@ export function SecretsWorkspace() {
     return () => window.clearTimeout(timeout);
   }, [notice]);
 
-  useEffect(() => {
-    if (dialog !== 'secret') return;
-    const frame = requestAnimationFrame(() => valueRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [dialog]);
-
   async function load(silent = false) {
     if (!silent) setLoading(true);
     setError('');
