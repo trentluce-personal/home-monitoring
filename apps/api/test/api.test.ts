@@ -460,16 +460,13 @@ for (const host of [undefined, '0.0.0.0']) test(`standalone Node entrypoint (${h
   assert.deepEqual(await (await fetch(base + '/api/projects')).json(), { projects: [project] });
 });
 
-test('public origin allows the Cloudflare host, reports public access and does not block codespaces', async (t) => {
+test('public origin allows the Cloudflare host and reports public access', async (t) => {
   const f = await fixture(t, { PUBLIC_ORIGIN: 'https://forge.example.com' });
   const publicHeaders = { Host: 'forge.example.com', 'X-Forwarded-Proto': 'https' };
 
   const status = await f.request('/api/status', 'GET', undefined, publicHeaders);
   assert.equal(status.status, 200);
   assert.equal(status.data.publicAccess, true);
-
-  const codespaces = await f.request('/api/codespaces', 'GET', undefined, publicHeaders);
-  assert.equal(codespaces.status, 503);
 
   const created = await f.request('/api/projects', 'POST', { name: 'Public' }, { ...publicHeaders, Origin: 'https://forge.example.com' });
   assert.equal(created.status, 201);

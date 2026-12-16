@@ -244,7 +244,7 @@ test('one-click OAuth exchanges the code, stores the token and returns to the ap
     randomId: () => 'state-1',
   });
 
-  const authorization = new URL(await github.beginWebFlow('http://127.0.0.1:5173/?view=codespaces'));
+  const authorization = new URL(await github.beginWebFlow('http://127.0.0.1:5173/?view=agents'));
   assert.equal(authorization.origin, 'https://github.com');
   assert.equal(authorization.pathname, '/login/oauth/authorize');
   assert.equal(authorization.searchParams.get('client_id'), 'client-1');
@@ -257,7 +257,7 @@ test('one-click OAuth exchanges the code, stores the token and returns to the ap
   assert.equal(result.github.connected, true);
   assert.equal(result.github.login, 'trentluce12');
   assert.equal(result.github.source, 'account');
-  assert.equal(result.returnTo, 'http://127.0.0.1:5173/?view=codespaces');
+  assert.equal(result.returnTo, 'http://127.0.0.1:5173/?view=agents');
   assert.match(tokenBody, /client_secret=secret-1/);
   assert.equal((await auth.get())?.login, 'trentluce12');
   await assert.rejects(github.completeWebFlow('code-1', 'state-1'), (error: unknown) => error instanceof HttpError && error.status === 400);

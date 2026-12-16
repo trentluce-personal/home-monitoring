@@ -11,55 +11,6 @@ import type { CalendarStore } from './calendar-store.ts';
 import type { SessionLedgerStore } from './session-ledger.ts';
 import type { TagInput, TaskInput } from './validation.ts';
 
-export interface Codespace {
-  id: string;
-  name: string;
-  description: string;
-  containerName: string;
-  workspaceVolume: string;
-  codeVolume: string;
-  opencodeVolume: string;
-  port: number;
-  folder: string;
-  repoFullName: string | null;
-  repoUrl: string | null;
-  repoBranch: string | null;
-  createdAt: string;
-  updatedAt: string;
-  lastOpenedAt: string | null;
-}
-
-export interface CodespaceCreate {
-  id: string;
-  name: string;
-  description: string;
-  containerName: string;
-  workspaceVolume: string;
-  codeVolume: string;
-  opencodeVolume: string;
-  port: number;
-  folder: string;
-  repoFullName: string | null;
-  repoUrl: string | null;
-  repoBranch: string | null;
-}
-
-export interface CodespacePatch {
-  name?: string;
-  description?: string;
-  port?: number;
-  folder?: string;
-  lastOpenedAt?: string;
-}
-
-export interface CodespaceStore {
-  list(): Promise<Codespace[]>;
-  get(id: string): Promise<Codespace>;
-  create(input: CodespaceCreate): Promise<Codespace>;
-  update(id: string, patch: CodespacePatch): Promise<Codespace>;
-  remove(id: string): Promise<void>;
-}
-
 export interface SchemaApplyFailure {
   statement: string;
   message: string;
@@ -173,7 +124,6 @@ export interface BacklogStore {
   createTask(input: Partial<TaskInput>): Task | Promise<Task>;
   updateTask(id: string, input: Partial<TaskInput>): Task | Promise<Task>;
   deleteTask(id: string): void | Promise<void>;
-  codespaces?: CodespaceStore;
   agentWorkspaces?: AgentWorkspaceStore;
   agentSessions?: AgentSessionStore;
   ledger?: SessionLedgerStore;

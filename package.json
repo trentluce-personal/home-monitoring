@@ -26,7 +26,6 @@
     "offline:down": "docker compose -f compose.offline.yaml down",
     "offline:reset": "docker compose -f compose.offline.yaml down -v",
     "offline:logs": "docker compose -f compose.offline.yaml logs --follow --tail 100",
-    "ide:build": "docker build -f ide/Dockerfile -t forge-ide-ide:latest .",
     "agent:build": "docker build -f agent/Dockerfile -t forge-agent-runtime:latest .",
     "browser": "playwright-cli"
   },
