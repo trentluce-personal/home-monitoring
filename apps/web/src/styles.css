@@ -770,3 +770,14 @@ body {
   .form-grid > div:last-child,
   .form-fields > .task-form-grid > div:last-child { grid-column: auto; }
 }
+/* iOS Safari zooms the page when a focused form control is under 16px.
+   Raise text controls to 16px on iOS touch devices only; keep pinch-zoom intact. */
+@supports (-webkit-touch-callout: none) {
+  @media (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+}
