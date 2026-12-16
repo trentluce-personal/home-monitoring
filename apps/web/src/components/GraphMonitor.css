@@ -623,8 +623,14 @@
   .graph-monitor-refresh {
     order: 3;
   }
+  .graph-monitor-database {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
   .graph-monitor-database select {
-    max-width: 150px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
   }
   .graph-monitor-body {
     padding: 14px 12px 24px;

@@ -764,3 +764,9 @@ body {
   .skeleton-card { height: 76px; }
   .mobile-bar { background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: blur(14px); }
 }
+@media (max-width: 420px) {
+  .form-grid,
+  .form-fields > .task-form-grid { grid-template-columns: 1fr; }
+  .form-grid > div:last-child,
+  .form-fields > .task-form-grid > div:last-child { grid-column: auto; }
+}
