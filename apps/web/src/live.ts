@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export type LiveDomain = 'backlog' | 'models' | 'secrets' | 'vault' | 'codespaces' | 'graph' | 'github';
+export type LiveDomain = 'backlog' | 'models' | 'secrets' | 'vault' | 'graph' | 'github';
 export type LiveConnection = 'connecting' | 'live' | 'offline';
 
 type Listener = () => void;
