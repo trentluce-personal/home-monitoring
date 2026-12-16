@@ -99,6 +99,22 @@ async function assertMerged(
   baseBranch: string,
   branch: string,
 ): Promise<void> {
+  // A squash merge leaves the branch commits ahead of the base, so check the
+  // branch's pull requests first. Fall back to the compare check for branches
+  // merged without a PR (fast-forward).
+  const pulls = await githubJson<Array<{ merged_at?: string | null; base?: { ref?: string } }>>(
+    fetchImpl,
+    apiBase,
+    token,
+    `/repos/${repo}/commits/${encodeBranch(branch)}/pulls`,
+  );
+  if (pulls.status === 200 && Array.isArray(pulls.body)) {
+    const merged = pulls.body.some(pr => pr.merged_at && pr.base?.ref === baseBranch);
+    if (merged) return;
+    if (pulls.body.length > 0) {
+      throw new HttpError(409, `Refusing cleanup: ${repo} ${branch} has no merged pull request into ${baseBranch}.`);
+    }
+  }
   const { status, body } = await githubJson<{ status?: string; ahead_by?: number }>(
     fetchImpl,
     apiBase,
