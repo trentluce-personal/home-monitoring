@@ -325,3 +325,132 @@ test('does not require a GitHub token for an empty workspace', async () => {
   await service.create({ name: 'demo', repo: null });
   assert.equal(captured?.gitToken, undefined);
 });
+
+const taskId = 'd50fac17-3913-4797-8d6c-0b69db70a65a';
+const taskSlug = 'task-workspaces';
+
+async function createTaskWorkspace(service: ReturnType<typeof createAgentWorkspaceService>) {
+  return service.create({
+    name: 'task',
+    taskId,
+    taskSlug,
+    repos: [{ fullName: 'trentluce-personal/home-monitoring' }],
+  });
+}
+
+test('creates task workspaces on agent/<task>/<slug> branches based on main', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return live; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+  );
+  const created = await createTaskWorkspace(service);
+  assert.equal(captured?.taskId, taskId);
+  assert.equal(captured?.taskSlug, taskSlug);
+  assert.deepEqual(captured?.repos, [{
+    fullName: 'trentluce-personal/home-monitoring',
+    branch: `agent/${taskId}/${taskSlug}`,
+    baseBranch: 'main',
+  }]);
+  assert.equal(store.records.get(liveId)?.taskId, taskId);
+  assert.equal(store.records.get(liveId)?.taskSlug, taskSlug);
+  assert.equal(created.repos[0]?.branch, `agent/${taskId}/${taskSlug}`);
+});
+
+test('requires task id and slug together and a repository', async () => {
+  const store = new FakeAgentStore();
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  await assert.rejects(() => service.create({ name: 'task', taskId }), /together/);
+  await assert.rejects(() => service.create({ name: 'task', taskSlug }), /together/);
+  await assert.rejects(
+    () => service.create({ name: 'task', taskId, taskSlug, repo: null }),
+    /at least one repository/,
+  );
+});
+
+test('refuses to remove a task workspace without cleanup', async () => {
+  const store = new FakeAgentStore();
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const created = await createTaskWorkspace(service);
+  await assert.rejects(() => service.remove(created.id), /cleaned up/);
+});
+
+test('cleanup refuses a workspace without task metadata', async () => {
+  const store = new FakeAgentStore();
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const created = await service.create({ name: 'plain', repo: { fullName: 'a/one' } });
+  await assert.rejects(() => service.cleanup(created.id, 'abandon'), /Only task workspaces/);
+});
+
+test('cleanup refuses merged branches that are not merged', async () => {
+  const store = new FakeAgentStore();
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const created = await createTaskWorkspace(service);
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ ahead_by: 2 }), { status: 200 })) as typeof fetch;
+  try {
+    await assert.rejects(() => service.cleanup(created.id, 'merged'), /not merged/);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(store.records.size, 1);
+});
+
+test('cleanup deletes task branches and the workspace with audit', async () => {
+  const store = new FakeAgentStore();
+  const calls: string[] = [];
+  let removed = false;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ remove: async () => { removed = true; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+    undefined,
+    entry => { calls.push(String(entry.action)); },
+  );
+  const created = await createTaskWorkspace(service);
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).includes('/compare/')) {
+      return new Response(JSON.stringify({ ahead_by: 0 }), { status: 200 });
+    }
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const result = await service.cleanup(created.id, 'merged');
+    assert.equal(result.taskId, taskId);
+    assert.equal(result.branches[0]?.remoteDeleted, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(removed, true);
+  assert.equal(store.records.size, 0);
+  assert.ok(calls.includes('delete-remote-branch'));
+  assert.ok(calls.includes('delete-workspace'));
+});
+
+test('abandon cleanup skips the merge check', async () => {
+  const store = new FakeAgentStore();
+  let compared = false;
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const created = await createTaskWorkspace(service);
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).includes('/compare/')) compared = true;
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    await service.cleanup(created.id, 'abandon');
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(compared, false);
+  assert.equal(store.records.size, 0);
+});

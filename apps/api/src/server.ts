@@ -992,6 +992,8 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           harnessRepo?: unknown;
           harnessRepoFullName?: unknown;
           harnessRepoBranch?: unknown;
+          taskId?: unknown;
+          taskSlug?: unknown;
         };
         let repos: Array<{ fullName?: string; branch?: string }> | undefined;
         if (input.repos !== undefined) {
@@ -1037,12 +1039,14 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
             } : {}),
             ...(repos !== undefined ? { repos } : {}),
             ...(harnessRepo ? { harnessRepo } : {}),
+            ...(typeof input.taskId === 'string' ? { taskId: input.taskId } : {}),
+            ...(typeof input.taskSlug === 'string' ? { taskSlug: input.taskSlug } : {}),
           }),
         });
         return;
       }
       const agentWorkspaceMatch = agentWorkspacesEnabled
-        ? /^\/api\/agents\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname)
+        ? /^\/api\/agents\/([0-9a-f-]{36})(?:\/(start|stop|open|cleanup))?$/.exec(url.pathname)
         : null;
       if (agentWorkspaceMatch) {
         const workspaceId = agentWorkspaceMatch[1]!;
@@ -1076,6 +1080,14 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         if (action === 'open' && method === 'POST') {
           json(response, 200, { workspace: await requireAgentWorkspaces().open(workspaceId) });
+          return;
+        }
+        if (action === 'cleanup' && method === 'POST') {
+          const input = await body(request) as { mode?: unknown };
+          if (input.mode !== 'merged' && input.mode !== 'abandon') {
+            throw new HttpError(400, 'Cleanup mode must be merged or abandon.');
+          }
+          json(response, 200, { cleanup: await requireAgentWorkspaces().cleanup(workspaceId, input.mode) });
           return;
         }
       }

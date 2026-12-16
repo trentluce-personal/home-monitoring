@@ -86,6 +86,8 @@ export interface AgentWorkspace {
   repos: AgentWorkspaceRepo[];
   harnessRepoFullName: string | null;
   harnessRepoBranch: string | null;
+  taskId: string | null;
+  taskSlug: string | null;
   opencodePort: number;
   previewPort: number;
   createdAt: string;
@@ -104,6 +106,8 @@ export interface AgentWorkspaceCreate {
   repos?: AgentWorkspaceRepo[];
   harnessRepoFullName?: string | null;
   harnessRepoBranch?: string | null;
+  taskId?: string | null;
+  taskSlug?: string | null;
   opencodePort: number;
   previewPort: number;
 }
@@ -115,6 +119,8 @@ export interface AgentWorkspacePatch {
   repos?: AgentWorkspaceRepo[];
   harnessRepoFullName?: string | null;
   harnessRepoBranch?: string | null;
+  taskId?: string | null;
+  taskSlug?: string | null;
   opencodePort?: number;
   previewPort?: number;
   lastOpenedAt?: string;

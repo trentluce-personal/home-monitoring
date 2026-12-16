@@ -222,6 +222,11 @@ export function AgentWorkspaces() {
   const [workspaceDialog, setWorkspaceDialog] = useState(false);
   const [repoFullName, setRepoFullName] = useState(defaultRepo);
   const [branch, setBranch] = useState('main');
+  const [taskId, setTaskId] = useState('');
+  const [taskSlug, setTaskSlug] = useState('');
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupError, setCleanupError] = useState('');
   const [siblings, setSiblings] = useState<RepoInput[]>([]);
   const [repos, setRepos] = useState<GitHubRepo[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
@@ -768,7 +773,19 @@ export function AgentWorkspaces() {
     setSiblings(current => current.filter((_, position) => position !== index));
   }
 
+  function taskValidation(): string {
+    const id = taskId.trim();
+    const slug = taskSlug.trim();
+    if (!id && !slug) return '';
+    if (!id || !slug) return 'Enter both a task ID and slug.';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) return 'Enter a valid task ID.';
+    if (slug.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return 'Enter a valid task slug.';
+    return '';
+  }
+
   function repoValidation(): string {
+    const task = taskValidation();
+    if (task) return task;
     const names = new Set<string>();
     const harness = repoFullName.trim().toLowerCase();
     if (!harness) return 'Choose a harness repository.';
@@ -798,9 +815,15 @@ export function AgentWorkspaces() {
     setWorkspaceError('');
     const harness = { fullName: repoFullName.trim(), branch: branch.trim() || 'main' };
     const siblingRepos = siblings.map(sibling => ({ fullName: sibling.fullName.trim(), branch: sibling.branch.trim() || 'main' }));
-    const input: AgentWorkspaceCreateInput = siblingRepos.length
-      ? { name: '', repos: [harness, ...siblingRepos], harnessRepo: harness.fullName }
-      : { name: '', repo: harness };
+    const task = taskId.trim() && taskSlug.trim()
+      ? { taskId: taskId.trim(), taskSlug: taskSlug.trim() }
+      : {};
+    const input: AgentWorkspaceCreateInput = {
+      ...(siblingRepos.length
+        ? { name: '', repos: [harness, ...siblingRepos], harnessRepo: harness.fullName }
+        : { name: '', repo: harness }),
+      ...task,
+    };
     const result = await createAgent(input);
     if (!result.ok) setWorkspaceError(result.error);
     else setWorkspaceDialog(false);
@@ -833,6 +856,22 @@ export function AgentWorkspaces() {
       return { ok: false, error: message };
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function cleanupWorkspace(mode: 'merged' | 'abandon') {
+    if (!selected || cleaning) return;
+    setCleaning(true);
+    setCleanupError('');
+    try {
+      await agentWorkspacesApi.cleanup(selected.id, mode);
+      setWorkspaces(current => current.filter(workspace => workspace.id !== selected.id));
+      setSelectedId('');
+      setCleanupOpen(false);
+    } catch (cause) {
+      setCleanupError(messageOf(cause, 'Could not clean up the workspace.'));
+    } finally {
+      setCleaning(false);
     }
   }
 
@@ -1055,6 +1094,12 @@ export function AgentWorkspaces() {
 
   const workspaceForm = (
     <div className="agent-workspace-form">
+      <label htmlFor="agent-workspace-task-id">Task ID</label>
+      <input id="agent-workspace-task-id" value={taskId} onChange={event => { setWorkspaceError(''); setTaskId(event.target.value); }}
+        placeholder="task UUID" autoComplete="off" disabled={creating} />
+      <label htmlFor="agent-workspace-task-slug">Task slug</label>
+      <input id="agent-workspace-task-slug" value={taskSlug} onChange={event => { setWorkspaceError(''); setTaskSlug(event.target.value); }}
+        placeholder="task-slug" autoComplete="off" disabled={creating} />
       <label htmlFor="agent-workspace-repo">Harness repository</label>
       <input id="agent-workspace-repo" data-dialog-initial-focus list="agent-workspace-repos" value={repoFullName}
         onChange={event => chooseRepo(event.target.value)} placeholder="owner/repo" autoComplete="off" disabled={creating} />
@@ -1174,6 +1219,11 @@ export function AgentWorkspaces() {
                 <h2>{currentTitle || 'New chat'}</h2>
                 {!running && <span className={`agent-status ${selected.status}`}>{selected.status}</span>}
               </div>
+              {selected.taskId && (
+                <button className="text-button" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
+                  Clean up
+                </button>
+              )}
             </header>
             {selectedRepos.length > 0 && (
               <div className="agent-repo-bar" aria-label="Repositories">
@@ -1275,6 +1325,17 @@ export function AgentWorkspaces() {
       {workspaceDialog && (
         <Dialog title="New workspace" busy={creating} onClose={() => setWorkspaceDialog(false)}>
           {workspaceForm}
+        </Dialog>
+      )}
+      {cleanupOpen && selected && (
+        <Dialog title="Clean up workspace" busy={cleaning} onClose={() => setCleanupOpen(false)}>
+          <p>{selected.taskId} · {selected.taskSlug}</p>
+          {cleanupError && <p className="form-error" role="alert">{cleanupError}</p>}
+          <div className="agent-workspace-actions">
+            <button className="button secondary" type="button" disabled={cleaning} onClick={() => setCleanupOpen(false)}>Cancel</button>
+            <button className="button secondary" type="button" disabled={cleaning} onClick={() => void cleanupWorkspace('abandon')}>Abandon</button>
+            <button className="button primary" type="button" disabled={cleaning} onClick={() => void cleanupWorkspace('merged')}>Merged</button>
+          </div>
         </Dialog>
       )}
     </div>

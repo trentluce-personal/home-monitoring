@@ -12,6 +12,7 @@ export type WorkspaceStatus = 'running' | 'stopped';
 export interface WorkspaceRepoView {
   fullName: string;
   branch: string;
+  baseBranch?: string;
   folder: string;
 }
 
@@ -26,6 +27,8 @@ export interface WorkspaceView {
   harnessRepoBranch: string | null;
   repoFullName: string | null;
   repoBranch: string | null;
+  taskId: string | null;
+  taskSlug: string | null;
   opencodePort: number;
   previewPort: number;
 }
@@ -38,6 +41,7 @@ export interface ProviderAuth {
 export interface WorkspaceRepoInput {
   fullName?: string;
   branch?: string;
+  baseBranch?: string;
   name?: string;
 }
 
@@ -46,6 +50,8 @@ export interface CreateWorkspaceInput {
   repo?: WorkspaceRepoInput;
   repos?: WorkspaceRepoInput[];
   harnessRepo?: string;
+  taskId?: string;
+  taskSlug?: string;
   secrets?: Record<string, string>;
   gitToken?: string;
   providerAuth?: ProviderAuth;
@@ -70,6 +76,7 @@ export interface WorkspaceService {
 interface RepoSpec {
   fullName: string;
   branch: string;
+  baseBranch?: string;
   name: string;
 }
 
@@ -137,16 +144,31 @@ function validateName(value: unknown, fallback: string): string {
 const MAX_REPOS = 6;
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TASK_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function validateTask(input: CreateWorkspaceInput): { taskId: string; taskSlug: string } | null {
+  if (input.taskId === undefined && input.taskSlug === undefined) return null;
+  if (typeof input.taskId !== 'string' || !TASK_ID_PATTERN.test(input.taskId.trim())) {
+    throw new HttpError(400, 'Invalid task id.');
+  }
+  if (typeof input.taskSlug !== 'string' || input.taskSlug.length > 40 || !TASK_SLUG_PATTERN.test(input.taskSlug.trim())) {
+    throw new HttpError(400, 'Invalid task slug.');
+  }
+  return { taskId: input.taskId.trim(), taskSlug: input.taskSlug.trim() };
+}
 
 function validateRepo(value: unknown): RepoSpec {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, 'Repository is invalid.');
-  const input = value as { fullName?: unknown; branch?: unknown; name?: unknown };
+  const input = value as { fullName?: unknown; branch?: unknown; baseBranch?: unknown; name?: unknown };
   const fullName = typeof input.fullName === 'string' ? input.fullName.trim() : '';
   if (!REPO_PATTERN.test(fullName)) throw new HttpError(400, 'Invalid repository.');
   const owner = fullName.split('/')[0]!;
   if (owner === '.' || owner === '..') throw new HttpError(400, 'Invalid repository.');
   const branch = typeof input.branch === 'string' && input.branch.trim() ? input.branch.trim() : 'main';
   if (!/^[A-Za-z0-9._/-]+$/.test(branch)) throw new HttpError(400, 'Invalid branch.');
+  const baseBranch = typeof input.baseBranch === 'string' && input.baseBranch.trim() ? input.baseBranch.trim() : undefined;
+  if (baseBranch !== undefined && !/^[A-Za-z0-9._/-]+$/.test(baseBranch)) throw new HttpError(400, 'Invalid base branch.');
   const requestedName = typeof input.name === 'string' ? input.name.trim() : '';
   const name = requestedName || fullName.split('/')[1]!;
   if (
@@ -157,7 +179,7 @@ function validateRepo(value: unknown): RepoSpec {
   ) {
     throw new HttpError(400, 'Invalid repository name.');
   }
-  return { fullName, branch, name };
+  return { fullName, branch, ...(baseBranch ? { baseBranch } : {}), name };
 }
 
 function validateRepos(input: CreateWorkspaceInput): { repos: RepoSpec[]; harness: RepoSpec | null } {
@@ -202,7 +224,12 @@ function repoName(fullName: string | null): string {
 }
 
 function repoView(repo: RepoSpec): WorkspaceRepoView {
-  return { fullName: repo.fullName, branch: repo.branch, folder: `/workspace/${repo.name}` };
+  return {
+    fullName: repo.fullName,
+    branch: repo.branch,
+    ...(repo.baseBranch && repo.baseBranch !== repo.branch ? { baseBranch: repo.baseBranch } : {}),
+    folder: `/workspace/${repo.name}`,
+  };
 }
 
 function repoViewsFromLabels(labels: Record<string, string>): WorkspaceRepoView[] {
@@ -214,7 +241,7 @@ function repoViewsFromLabels(labels: Record<string, string>): WorkspaceRepoView[
         const repos: WorkspaceRepoView[] = [];
         for (const value of parsed) {
           if (!value || typeof value !== 'object') continue;
-          const entry = value as { fullName?: unknown; branch?: unknown; folder?: unknown };
+          const entry = value as { fullName?: unknown; branch?: unknown; baseBranch?: unknown; folder?: unknown };
           if (
             typeof entry.fullName !== 'string' ||
             typeof entry.branch !== 'string' ||
@@ -222,7 +249,12 @@ function repoViewsFromLabels(labels: Record<string, string>): WorkspaceRepoView[
           ) {
             continue;
           }
-          repos.push({ fullName: entry.fullName, branch: entry.branch, folder: entry.folder });
+          repos.push({
+            fullName: entry.fullName,
+            branch: entry.branch,
+            ...(typeof entry.baseBranch === 'string' ? { baseBranch: entry.baseBranch } : {}),
+            folder: entry.folder,
+          });
         }
         if (repos.length > 0) return repos;
       }
@@ -349,6 +381,7 @@ export class DockerWorkspaceService implements WorkspaceService {
         `REPO=${repo.fullName}`,
         `NAME=${repo.name}`,
         `BRANCH=${repo.branch}`,
+        `BASE_BRANCH=${repo.baseBranch ?? repo.branch}`,
         'HOME=/home/agent',
         'GIT_TERMINAL_PROMPT=0',
         '',
@@ -378,7 +411,16 @@ export class DockerWorkspaceService implements WorkspaceService {
       try {
         await this.docker.run([
           'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
-          'git clone --reference "/repo-cache/$REPO.git" --branch "$BRANCH" "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "/workspace/$NAME" && git -C "/workspace/$NAME" remote set-url origin "https://github.com/$REPO.git"',
+          [
+            'set -eu',
+            'if git -C "/repo-cache/$REPO.git" show-ref --verify --quiet "refs/heads/$BRANCH"; then',
+            '  git clone --reference "/repo-cache/$REPO.git" --branch "$BRANCH" "https://x-access-token:${GITHUB_TOKEN}" "/workspace/$NAME"',
+            'else',
+            '  git clone --reference "/repo-cache/$REPO.git" "https://x-access-token:${GITHUB_TOKEN}" "/workspace/$NAME"',
+            '  git -C "/workspace/$NAME" switch -c "$BRANCH" "origin/$BASE_BRANCH"',
+            'fi',
+            'git -C "/workspace/$NAME" remote set-url origin "https://github.com/$REPO.git"',
+          ].join('\n'),
         ], 180_000);
       } catch (error) {
         const detail = error instanceof HttpError ? ` ${error.message}` : '';
@@ -507,6 +549,8 @@ export class DockerWorkspaceService implements WorkspaceService {
       harnessRepoBranch: repoBranch,
       repoFullName,
       repoBranch,
+      taskId: labels['forge.agent.task'] ?? null,
+      taskSlug: labels['forge.agent.slug'] ?? null,
       opencodePort: running ? opencodePort : 0,
       previewPort: running ? previewPort : 0,
     };
@@ -531,7 +575,18 @@ export class DockerWorkspaceService implements WorkspaceService {
 
   async create(input: CreateWorkspaceInput): Promise<WorkspaceView> {
     const { repos, harness } = validateRepos(input);
-    const name = validateName(input.name, harness?.name ?? 'workspace');
+    const task = validateTask(input);
+    if (task) {
+      const expected = `agent/${task.taskId}/${task.taskSlug}`;
+      for (const repo of repos) {
+        if (repo.branch !== expected) throw new HttpError(400, `Task workspace branch must be ${expected}.`);
+        repo.baseBranch = repo.baseBranch ?? 'main';
+        if (repo.baseBranch !== 'main' && repo.baseBranch !== 'master') {
+          throw new HttpError(400, 'Task branches must be based on main or master.');
+        }
+      }
+    }
+    const name = validateName(input.name, task?.taskSlug ?? harness?.name ?? 'workspace');
     if (input.gitToken !== undefined) {
       if (typeof input.gitToken !== 'string' || input.gitToken.length > 4096 || /\s/.test(input.gitToken)) {
         throw new HttpError(400, 'Invalid GitHub token.');
@@ -622,6 +677,9 @@ export class DockerWorkspaceService implements WorkspaceService {
         ...(repoViews.length > 0
           ? ['--label', `forge.agent.repos=${JSON.stringify(repoViews)}`]
           : []),
+        ...(task
+          ? ['--label', `forge.agent.task=${task.taskId}`, '--label', `forge.agent.slug=${task.taskSlug}`]
+          : []),
       ];
 
       await this.docker.run([
@@ -656,6 +714,7 @@ export class DockerWorkspaceService implements WorkspaceService {
         'forge.agent.name': name,
         ...(harness ? { 'forge.agent.repo': harness.fullName, 'forge.agent.branch': harness.branch } : {}),
         ...(repoViews.length > 0 ? { 'forge.agent.repos': JSON.stringify(repoViews) } : {}),
+        ...(task ? { 'forge.agent.task': task.taskId, 'forge.agent.slug': task.taskSlug } : {}),
       }, { opencode: opencodePort, preview: previewPort });
     } catch (error) {
       await this.docker.run(['rm', '-f', container], 30_000).catch(() => {});
