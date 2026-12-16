@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Copy, Eye, EyeOff, ExternalLink, FolderPlus, GitBranch, LoaderCircle, LogIn, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -11,7 +11,6 @@ import {
   agentApi,
   agentWorkspacesApi,
   type AgentWorkspace,
-  type AgentWorkspaceCreateInput,
   type AgentQuestion,
   type OpenCodeMessage,
   type OpenCodePart,
@@ -23,18 +22,31 @@ import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import './AgentWorkspaces.css';
 
-type Tab = 'chat' | 'preview' | 'terminal';
-const activeWorkspaceKey = 'forge.agentWorkspace';
-const defaultRepo = 'trentluce-personal/application-workbench';
+const defaultRepo = 'trentluce-personal/home-monitoring';
 const MAX_REPOS = 6;
-const branchPattern = /^[A-Za-z0-9._/-]+$/;
+const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 type ChatEntry = { workspaceId: string; session: OpenCodeSession };
-type RepoInput = { fullName: string; branch: string };
+type AgentStatus = AgentWorkspace['status'];
 
-function validBranch(value: string): boolean {
-  const branch = value.trim();
-  return !branch || branchPattern.test(branch);
+function isTaskWorkspace(workspace: AgentWorkspace): boolean {
+  return Boolean(workspace.taskId && workspace.taskSlug);
+}
+
+function taskLabel(workspace: AgentWorkspace): string {
+  return workspace.taskSlug || workspace.taskId?.slice(0, 8) || workspace.name;
+}
+
+function taskStatusLabel(status: AgentStatus): string {
+  if (status === 'running') return 'Running';
+  if (status === 'stopped') return 'Stopped';
+  if (status === 'missing') return 'Unavailable';
+  return 'Unknown';
+}
+
+function slugFromPrompt(text: string): string {
+  const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+  return slug || 'task';
 }
 
 function workspaceRepos(workspace: AgentWorkspace): Array<{ fullName: string; branch: string; folder?: string }> {
@@ -59,15 +71,6 @@ function workspaceDirectory(workspace: AgentWorkspace | null | undefined): strin
   const harness = harnessFullName(workspace);
   const harnessRepo = harness ? workspace.repos?.find(repo => repo.fullName === harness) : undefined;
   return harnessRepo?.folder ?? workspace.folder ?? undefined;
-}
-
-function repoSummary(workspace: AgentWorkspace): string | null {
-  const repos = workspaceRepos(workspace);
-  if (!repos.length) return null;
-  const harness = harnessFullName(workspace);
-  const primary = repos.find(repo => repo.fullName === harness) ?? repos[0]!;
-  const extra = repos.length - 1;
-  return `${primary.fullName}${primary.branch ? ` · ${primary.branch}` : ''}${extra > 0 ? ` +${extra}` : ''}`;
 }
 
 function messageOf(cause: unknown, fallback: string): string {
@@ -211,26 +214,26 @@ export function AgentWorkspaces() {
   const [workspaces, setWorkspaces] = useState<AgentWorkspace[]>([]);
   const [agentHost, setAgentHost] = useState<{ ok: boolean; error: string | null }>({ ok: true, error: null });
   const [selectedId, setSelectedId] = useState('');
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [draft, setDraft] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState('');
-  const [tab, setTab] = useState<Tab>('chat');
   const [listCollapsed, setListCollapsed] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [workspaceDialog, setWorkspaceDialog] = useState(false);
-  const [repoFullName, setRepoFullName] = useState(defaultRepo);
-  const [branch, setBranch] = useState('main');
-  const [taskId, setTaskId] = useState('');
-  const [taskSlug, setTaskSlug] = useState('');
+  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
+  const [developer, setDeveloper] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  const [draftTaskId, setDraftTaskId] = useState(() => crypto.randomUUID());
+  const [draftRepos, setDraftRepos] = useState<string[]>([defaultRepo]);
+  const [repoInput, setRepoInput] = useState('');
+  const [repoError, setRepoError] = useState('');
+  const [repos, setRepos] = useState<GitHubRepo[]>([]);
+  const [reposLoading, setReposLoading] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [cleanupError, setCleanupError] = useState('');
-  const [siblings, setSiblings] = useState<RepoInput[]>([]);
-  const [repos, setRepos] = useState<GitHubRepo[]>([]);
-  const [reposLoading, setReposLoading] = useState(false);
-  const [workspaceError, setWorkspaceError] = useState('');
   const [github, setGithub] = useState<GitHubStatus | null>(null);
   const [device, setDevice] = useState<GitHubDeviceStart | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -253,14 +256,31 @@ export function AgentWorkspaces() {
   const [questions, setQuestions] = useState<AgentQuestion[]>([]);
   const [questionError, setQuestionError] = useState('');
   const [creatingChat, setCreatingChat] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
+  const [previewAvailable, setPreviewAvailable] = useState<boolean | null>(null);
+  const [terminalKey, setTerminalKey] = useState(0);
+  const [terminalError, setTerminalError] = useState('');
   const conversation = useRef(0);
+  const manualDraft = useRef(false);
+  const skipLoad = useRef<{ workspaceId: string; sessionId: string } | null>(null);
   const followMessages = useRef(true);
   const promptFlight = useRef(false);
   const pendingMessageRef = useRef<OpenCodeMessage | null>(null);
   const pendingSeq = useRef(0);
   const draftByChat = useRef(new Map<string, string>());
   const lastChat = useRef(new Map<string, string>());
-  const draftKey = JSON.stringify([selectedId, sessionId]);
+  const terminalRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const listToggleRef = useRef<HTMLButtonElement>(null);
+  const githubConnectRef = useRef<HTMLButtonElement>(null);
+  const githubCopyRef = useRef<HTMLButtonElement>(null);
+  const githubDismissRef = useRef<HTMLButtonElement>(null);
+  const prevSelectedId = useRef<string | null>(null);
+  const prevDevice = useRef(false);
+  const focusComposer = useRef(false);
+  const draftKey = JSON.stringify([draft ? 'draft' : selectedId, sessionId]);
+
   function updatePending(message: OpenCodeMessage | null) {
     pendingMessageRef.current = message;
     setPendingMessage(message);
@@ -277,27 +297,28 @@ export function AgentWorkspaces() {
     draftByChat.current.delete(from);
   }
   useEffect(() => { setPrompt(draftByChat.current.get(draftKey) ?? ''); }, [draftKey]);
-  const [previewKey, setPreviewKey] = useState(0);
-  const [previewAvailable, setPreviewAvailable] = useState<boolean | null>(null);
-  const [terminalKey, setTerminalKey] = useState(0);
-  const [terminalError, setTerminalError] = useState('');
-  const terminalRef = useRef<HTMLDivElement>(null);
-  const messagesRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const listToggleRef = useRef<HTMLButtonElement>(null);
-  const workspaceMenuRef = useRef<HTMLDivElement>(null);
-  const workspaceButtonRef = useRef<HTMLButtonElement>(null);
-  const workspaceOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const githubConnectRef = useRef<HTMLButtonElement>(null);
-  const githubCopyRef = useRef<HTMLButtonElement>(null);
-  const githubDismissRef = useRef<HTMLButtonElement>(null);
-  const prevSelectedId = useRef<string | null>(null);
-  const prevDevice = useRef(false);
-  const focusComposer = useRef(false);
   function toggleList(collapsed: boolean) {
     setListCollapsed(collapsed);
     requestAnimationFrame(() => listToggleRef.current?.focus());
   }
+
+  const tasks = useMemo(() => workspaces.filter(isTaskWorkspace), [workspaces]);
+  const orderedTasks = useMemo(() => [...tasks].sort((a, b) =>
+    (b.lastOpenedAt ?? b.updatedAt ?? '').localeCompare(a.lastOpenedAt ?? a.updatedAt ?? '')), [tasks]);
+  const selected = tasks.find(item => item.id === selectedId) ?? null;
+  const selectedFolder = workspaceDirectory(selected);
+  const selectedRepos = selected ? workspaceRepos(selected) : [];
+  const running = selected?.status === 'running';
+  const previewVisible = !narrow || previewOpen;
+  const githubConfigured = Boolean(github?.webFlowAvailable || github?.deviceFlowAvailable);
+  const githubCardState = device ? 'waiting' : connectError ? 'error' : githubConfigured ? 'ready' : 'muted';
+  const currentTitle = displayTitle(sessions.find(session => session.id === sessionId)?.title);
+  const lastAssistantId = useMemo(
+    () => [...messages].reverse().find(entry => entry.info.role === 'assistant')?.info.id,
+    [messages],
+  );
+  const visibleChats = chatIndex.filter(item => tasks.some(task => task.id === item.workspaceId));
+  const composerReady = agentHost.ok && !creating && !creatingChat && (draft || running);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 640px)');
@@ -308,18 +329,28 @@ export function AgentWorkspaces() {
     return () => mq.removeEventListener('change', onViewportChange);
   }, [selectedId]);
 
-  const selected = workspaces.find(item => item.id === selectedId) ?? null;
-  const selectedFolder = workspaceDirectory(selected);
-  const selectedRepos = selected ? workspaceRepos(selected) : [];
-  const running = selected?.status === 'running';
-  const workspacePickerDisabled = loading || creating || workspaces.length === 0;
-  const githubConfigured = Boolean(github?.webFlowAvailable || github?.deviceFlowAvailable);
-  const githubCardState = device ? 'waiting' : connectError ? 'error' : githubConfigured ? 'ready' : 'muted';
-  const currentTitle = displayTitle(sessions.find(session => session.id === sessionId)?.title);
-  const lastAssistantId = useMemo(
-    () => [...messages].reverse().find(entry => entry.info.role === 'assistant')?.info.id,
-    [messages],
-  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => {
+      setNarrow(mq.matches);
+      if (!mq.matches) setPreviewOpen(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (loading || creating) return;
+    if (tasks.length === 0) {
+      if (!draft) { setDraft(true); setSelectedId(''); }
+      return;
+    }
+    if (!draft && !tasks.some(task => task.id === selectedId)) { setSelectedId(tasks[0]!.id); return; }
+    if (draft && !manualDraft.current && !selectedId) {
+      setDraft(false);
+      setSelectedId(tasks[0]!.id);
+    }
+  }, [tasks, loading, selectedId, draft, creating]);
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
@@ -328,15 +359,9 @@ export function AgentWorkspaces() {
       const result = await agentWorkspacesApi.list();
       setWorkspaces(result.workspaces);
       setAgentHost(result.agentHost);
-      let stored = '';
-      try { stored = localStorage.getItem(activeWorkspaceKey) ?? ''; } catch { /* storage unavailable */ }
-      setSelectedId(current => current && result.workspaces.some(item => item.id === current)
-        ? current
-        : result.workspaces.some(item => item.id === stored) ? stored
-        : result.workspaces[0]?.id ?? '');
       void (async () => {
-        const running = result.workspaces.filter(item => item.status === 'running');
-        const lists = await Promise.all(running.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
+        const runningTasks = result.workspaces.filter(item => isTaskWorkspace(item) && item.status === 'running');
+        const lists = await Promise.all(runningTasks.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
         const index = lists
           .flatMap(({ workspace, sessions: list }) => list.map(session => ({ workspaceId: workspace.id, session })))
           .sort((a, b) => sessionUpdated(b.session) - sessionUpdated(a.session));
@@ -350,41 +375,19 @@ export function AgentWorkspaces() {
   }
 
   useEffect(() => { void load(); }, []);
-  useEffect(() => {
-    if (!selectedId) return;
-    try { localStorage.setItem(activeWorkspaceKey, selectedId); } catch { /* storage unavailable */ }
-  }, [selectedId]);
-  useEffect(() => {
-    if (!workspaceMenuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(event.target as Node)) setWorkspaceMenuOpen(false);
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setWorkspaceMenuOpen(false);
-      workspaceButtonRef.current?.focus();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [workspaceMenuOpen]);
-  useEffect(() => {
-    if (!workspaceMenuOpen) return;
-    const index = workspaces.findIndex(workspace => workspace.id === selectedId);
-    requestAnimationFrame(() => workspaceOptionRefs.current[Math.max(0, index)]?.focus());
-  }, [workspaceMenuOpen, selectedId, workspaces]);
-  useEffect(() => {
-    if ((!selected || workspaceDialog) && github?.connected) void loadRepos();
-  }, [selected?.id, workspaceDialog, github?.connected]);
+
   useEffect(() => {
     if (!selected || selected.status !== 'stopped' || busy) return;
     void start(selected.id);
   }, [selected?.id, selected?.status]);
 
   useEffect(() => {
+    const skip = skipLoad.current;
+    if (skip && selected && skip.workspaceId === selected.id && skip.sessionId === sessionId) {
+      skipLoad.current = null;
+      setChatLoading(false);
+      return;
+    }
     const scope = ++conversation.current;
     followMessages.current = true;
     setSessions([]);
@@ -395,8 +398,7 @@ export function AgentWorkspaces() {
     setStreaming(false);
     setTerminalError('');
     setChatDirectory(undefined);
-    setPreviewKey(key => key + 1);
-    if (!selected || !running || tab !== 'chat') return;
+    if (!selected || !running) return;
     let cancelled = false;
     setChatLoading(true);
     void (async () => {
@@ -415,9 +417,13 @@ export function AgentWorkspaces() {
         }
         if (cancelled) return;
         setChatDirectory(directory);
+        setChatIndex(current => [
+          ...list.map(session => ({ workspaceId: selected.id, session })),
+          ...current.filter(item => item.workspaceId !== selected.id),
+        ].sort((a, b) => sessionUpdated(b.session) - sessionUpdated(a.session)));
         const active = list.find(item => item.id === lastChat.current.get(selected.id)) ?? list[0];
         setSessions(list);
-        if (!active) { lastChat.current.delete(selected.id); return; }
+        if (!active) { lastChat.current.delete(selected.id); setChatLoading(false); return; }
         migrateDraft(selected.id, active.id);
         lastChat.current.set(selected.id, active.id);
         setSessionId(active.id);
@@ -430,11 +436,11 @@ export function AgentWorkspaces() {
       }
     })();
     return () => { cancelled = true; };
-  }, [selected?.id, selectedFolder, running, tab, chatKey]);
+  }, [selected?.id, selectedFolder, running, chatKey]);
 
   useEffect(() => {
     setQuestions([]); setQuestionError('');
-    if (!selected || !running || tab !== 'chat' || !sessionId) return;
+    if (!selected || !running || !sessionId) return;
     let live = true, version = 0, statusVersion = 0, historyVersion = 0;
     const source = new EventSource(`/api/agents/${encodeURIComponent(selected.id)}/event${chatDirectory ? '?' + new URLSearchParams({directory: chatDirectory}) : ''}`);
     const syncPending = async () => {
@@ -550,7 +556,7 @@ export function AgentWorkspaces() {
       window.clearInterval(interval);
       source.close();
     };
-  }, [selected?.id, running, tab, sessionId, chatDirectory]);
+  }, [selected?.id, running, sessionId, chatDirectory]);
 
   useEffect(() => {
     const element = messagesRef.current;
@@ -566,13 +572,13 @@ export function AgentWorkspaces() {
   }, [prompt]);
 
   useEffect(() => {
-    if (!focusComposer.current || !sessionId) return;
+    if (!focusComposer.current || (!sessionId && !draft)) return;
     focusComposer.current = false;
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [sessionId]);
+  }, [sessionId, draft]);
 
   useEffect(() => {
-    if (!selected || !running || tab !== 'preview') { setPreviewAvailable(null); return; }
+    if (!selected || !running || !previewVisible) { setPreviewAvailable(null); return; }
     let cancelled = false;
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 4000);
@@ -589,10 +595,10 @@ export function AgentWorkspaces() {
         setPreviewAvailable(false);
       });
     return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
-  }, [selected?.id, running, tab, previewKey]);
+  }, [selected?.id, running, previewVisible, previewKey]);
 
   useEffect(() => {
-    if (!selected || !running || tab !== 'terminal') return;
+    if (!selected || !running || !developer) return;
     const container = terminalRef.current;
     if (!container) return;
     let disposed = false;
@@ -650,7 +656,7 @@ export function AgentWorkspaces() {
       if (ptyId) void agentApi.removePty(selected.id, ptyId).catch(() => {});
       term.dispose();
     };
-  }, [selected?.id, selectedFolder, running, tab, terminalKey]);
+  }, [selected?.id, selectedFolder, running, developer, terminalKey]);
 
   async function start(id: string) {
     setBusy(id);
@@ -659,7 +665,7 @@ export function AgentWorkspaces() {
       const result = await agentWorkspacesApi.start(id);
       setWorkspaces(current => current.map(item => item.id === id ? result.workspace : item));
     } catch (cause) {
-      setActionError(messageOf(cause, 'Could not start the agent.'));
+      setActionError(messageOf(cause, 'Could not start the task.'));
     } finally {
       setBusy('');
     }
@@ -735,174 +741,69 @@ export function AgentWorkspaces() {
       const result = await codespacesApi.githubRepos();
       setRepos(result.repos);
     } catch (cause) {
-      setWorkspaceError(messageOf(cause, 'Could not load GitHub repositories.'));
+      setRepoError(messageOf(cause, 'Could not load GitHub repositories.'));
     } finally {
       setReposLoading(false);
     }
   }
 
-  function chooseRepo(fullName: string) {
-    setWorkspaceError('');
-    setRepoFullName(fullName);
-    const repo = repos.find(item => item.fullName === fullName);
-    if (repo) setBranch(repo.defaultBranch);
+  useEffect(() => {
+    if (taskDrawerOpen && draft && github?.connected) void loadRepos();
+  }, [taskDrawerOpen, draft, github?.connected]);
+
+  function addDraftRepo(value: string) {
+    const name = value.trim();
+    if (!name) return;
+    if (!repoPattern.test(name)) { setRepoError('Enter an owner/repo name.'); return; }
+    if (draftRepos.some(repo => repo.toLowerCase() === name.toLowerCase())) { setRepoError('Repositories must be unique.'); return; }
+    if (draftRepos.length >= MAX_REPOS) { setRepoError(`At most ${MAX_REPOS} repositories are supported.`); return; }
+    setDraftRepos(current => [...current, name]);
+    setRepoInput('');
+    setRepoError('');
   }
 
-  function chooseBranch(value: string) {
-    setWorkspaceError('');
-    setBranch(value);
+  function removeDraftRepo(name: string) {
+    if (draftRepos.length <= 1) return;
+    setDraftRepos(current => current.filter(repo => repo !== name));
+    setRepoError('');
   }
 
-  function addSibling() {
-    setWorkspaceError('');
-    setSiblings(current => [...current, { fullName: '', branch: 'main' }]);
-  }
-
-  function updateSibling(index: number, patch: Partial<RepoInput>) {
-    setWorkspaceError('');
-    setSiblings(current => current.map((sibling, position) => position === index ? { ...sibling, ...patch } : sibling));
-  }
-
-  function chooseSiblingRepo(index: number, fullName: string) {
-    const repo = repos.find(item => item.fullName === fullName);
-    updateSibling(index, repo ? { fullName, branch: repo.defaultBranch } : { fullName });
-  }
-
-  function removeSibling(index: number) {
-    setWorkspaceError('');
-    setSiblings(current => current.filter((_, position) => position !== index));
-  }
-
-  function taskValidation(): string {
-    const id = taskId.trim();
-    const slug = taskSlug.trim();
-    if (!id && !slug) return '';
-    if (!id || !slug) return 'Enter both a task ID and slug.';
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) return 'Enter a valid task ID.';
-    if (slug.length > 40 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return 'Enter a valid task slug.';
-    return '';
-  }
-
-  function repoValidation(): string {
-    const task = taskValidation();
-    if (task) return task;
-    const names = new Set<string>();
-    const harness = repoFullName.trim().toLowerCase();
-    if (!harness) return 'Choose a harness repository.';
-    if (siblings.length + 1 > MAX_REPOS) return `At most ${MAX_REPOS} repositories are supported.`;
-    if (!validBranch(branch)) return 'Enter a valid harness branch.';
-    names.add(harness);
-    for (const sibling of siblings) {
-      const name = sibling.fullName.trim().toLowerCase();
-      if (!name) return 'Each sibling repository needs an owner/repo name.';
-      if (names.has(name)) return 'Repositories must be unique.';
-      if (!validBranch(sibling.branch)) return 'Enter a valid sibling branch.';
-      names.add(name);
-    }
-    return '';
-  }
-
-  function openWorkspaceDialog() {
-    setWorkspaceError('');
-    setWorkspaceDialog(true);
-    void loadRepos();
-  }
-
-  async function createWorkspace() {
-    if (creating || !github?.connected) return;
-    const validation = repoValidation();
-    if (validation) { setWorkspaceError(validation); return; }
-    setWorkspaceError('');
-    const harness = { fullName: repoFullName.trim(), branch: branch.trim() || 'main' };
-    const siblingRepos = siblings.map(sibling => ({ fullName: sibling.fullName.trim(), branch: sibling.branch.trim() || 'main' }));
-    const task = taskId.trim() && taskSlug.trim()
-      ? { taskId: taskId.trim(), taskSlug: taskSlug.trim() }
-      : {};
-    const input: AgentWorkspaceCreateInput = {
-      ...(siblingRepos.length
-        ? { name: '', repos: [harness, ...siblingRepos], harnessRepo: harness.fullName }
-        : { name: '', repo: harness }),
-      ...task,
-    };
-    const result = await createAgent(input);
-    if (!result.ok) setWorkspaceError(result.error);
-    else setWorkspaceDialog(false);
-  }
-
-  async function createAgent(input: AgentWorkspaceCreateInput): Promise<{ ok: true } | { ok: false; error: string }> {
-    if (creating) return { ok: false, error: 'A workspace is already being created.' };
-    setCreating(true);
-    setActionError('');
-    try {
-      const result = await agentWorkspacesApi.create(input);
-      let session: OpenCodeSession | null = null;
-      try {
-        session = await agentApi.createSession(result.workspace.id, workspaceDirectory(result.workspace));
-      } catch (cause) {
-        setChatError(messageOf(cause, 'The workspace was created, but its first chat could not be started.'));
-      }
-      setWorkspaces(current => [result.workspace, ...current]);
-      if (session) {
-        lastChat.current.set(result.workspace.id, session.id);
-        focusComposer.current = true;
-        setChatIndex(current => [{ workspaceId: result.workspace.id, session }, ...current]);
-      }
-      setSelectedId(result.workspace.id);
-      return { ok: true };
-    } catch (cause) {
-      const message = messageOf(cause, 'Could not create the workspace.');
-      setActionError(message);
-      void loadGithub();
-      return { ok: false, error: message };
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function cleanupWorkspace(mode: 'merged' | 'abandon') {
-    if (!selected || cleaning) return;
-    setCleaning(true);
-    setCleanupError('');
-    try {
-      await agentWorkspacesApi.cleanup(selected.id, mode);
-      setWorkspaces(current => current.filter(workspace => workspace.id !== selected.id));
-      setSelectedId('');
-      setCleanupOpen(false);
-    } catch (cause) {
-      setCleanupError(messageOf(cause, 'Could not clean up the workspace.'));
-    } finally {
-      setCleaning(false);
-    }
-  }
-
-  async function newChat() {
-    if (!selected) { openWorkspaceDialog(); return; }
-    await newSession();
-  }
-
-  async function newSession() {
-    if (!selected || creatingChat) return;
-    const scope = ++conversation.current;
+  function newChat() {
+    ++conversation.current;
+    manualDraft.current = true;
+    if (prompt) draftByChat.current.set(JSON.stringify(['draft', '']), prompt);
+    setDraft(true);
+    setSelectedId('');
+    setSessionId('');
+    setMessages([]);
     updatePending(null);
-    setCreatingChat(true);
     setChatError('');
     setStreaming(false);
-    try {
-      const session = await agentApi.createSession(selected.id, chatDirectory);
-      if (scope !== conversation.current) return;
-      followMessages.current = true;
-      setSessions(current => [session, ...current]);
-      setChatIndex(current => [{ workspaceId: selected.id, session }, ...current]);
-      migrateDraft(selected.id, session.id);
-      lastChat.current.set(selected.id, session.id);
-      setSessionId(session.id);
-      setMessages([]);
-    } catch (cause) {
-      if (scope === conversation.current) setChatError(messageOf(cause, 'Could not create a conversation.'));
-    } finally { setCreatingChat(false); }
+    setChatDirectory(undefined);
+    setDraftTaskId(crypto.randomUUID());
+    setTaskDrawerOpen(false);
+    setDeveloper(false);
+    setPreviewOpen(false);
+    setPreviewAvailable(null);
+    followMessages.current = true;
+    focusComposer.current = true;
+  }
+
+  function chooseTask(value: string) {
+    if (value === '__new__') { newChat(); return; }
+    const task = tasks.find(item => item.id === value);
+    if (!task) return;
+    manualDraft.current = false;
+    setDraft(false);
+    setSelectedId(task.id);
+    setTaskDrawerOpen(false);
+    setPreviewOpen(false);
   }
 
   function openChat(workspaceId: string, id: string) {
+    manualDraft.current = false;
+    setDraft(false);
+    setPreviewOpen(false);
     if (workspaceId === selectedId) {
       if (id !== sessionId) void selectSession(id);
       return;
@@ -935,7 +836,7 @@ export function AgentWorkspaces() {
 
   async function deleteChat(workspaceId: string, id: string) {
     if (busy) return;
-    const workspace = workspaces.find(item => item.id === workspaceId);
+    const workspace = tasks.find(item => item.id === workspaceId);
     if (!workspace) return;
     const directory = workspaceDirectory(workspace);
     setBusy(workspaceId);
@@ -961,7 +862,7 @@ export function AgentWorkspaces() {
   }
 
   async function send() {
-    if (!selected || !prompt.trim() || promptFlight.current || streaming || questions.length || chatLoading) return;
+    if (!composerReady || !prompt.trim() || promptFlight.current || streaming || questions.length || chatLoading) return;
     promptFlight.current = true;
     const scope = conversation.current;
     followMessages.current = true;
@@ -976,21 +877,54 @@ export function AgentWorkspaces() {
     setChatError('');
     setStreaming(true);
     let target = sessionId;
+    let workspace = selected;
+    let directory = chatDirectory;
+    let createdTask = false;
     try {
+      if (draft || !workspace) {
+        if (github && !github.connected) throw new Error('Connect GitHub to start a task.');
+        if (!draftRepos.length) throw new Error('Choose at least one repository.');
+        setCreating(true);
+        const created = await agentWorkspacesApi.create({
+          name: '',
+          repos: draftRepos.map(fullName => ({ fullName, branch: 'main' })),
+          harnessRepo: draftRepos[0],
+          taskId: draftTaskId,
+          taskSlug: slugFromPrompt(text),
+        });
+        workspace = created.workspace;
+        createdTask = true;
+        directory = workspaceDirectory(workspace);
+        setWorkspaces(current => [workspace!, ...current.filter(item => item.id !== workspace!.id)]);
+      }
       if (!target) {
-        const session = await agentApi.createSession(selected.id, chatDirectory);
+        const session = await agentApi.createSession(workspace.id, directory);
         if (scope !== conversation.current) { updatePending(null); return; }
-        setSessions(current => [session, ...current]);
-        setChatIndex(current => [{ workspaceId: selected.id, session }, ...current]);
-        lastChat.current.set(selected.id, session.id);
+        if (createdTask) {
+          manualDraft.current = false;
+          skipLoad.current = { workspaceId: workspace.id, sessionId: session.id };
+          setDraft(false);
+          setSelectedId(workspace.id);
+          setChatDirectory(directory);
+          setTaskDrawerOpen(false);
+        }
+        setSessions(current => [session, ...current.filter(item => item.id !== session.id)]);
+        setChatIndex(current => [{ workspaceId: workspace!.id, session }, ...current.filter(item => !(item.workspaceId === workspace!.id && item.session.id === session.id))]);
+        lastChat.current.set(workspace.id, session.id);
         setSessionId(session.id);
         setMessages([]);
         target = session.id;
       }
-      await agentApi.prompt(selected.id, target, text, chatDirectory);
+      await agentApi.prompt(workspace.id, target, text, directory);
     } catch (cause) {
       updatePending(null);
-      const key = JSON.stringify([selected.id, target]);
+      if (createdTask && workspace) {
+        manualDraft.current = false;
+        setDraft(false);
+        setSelectedId(workspace.id);
+        setChatDirectory(directory);
+      }
+      const key = JSON.stringify([workspace?.id ?? 'draft', target]);
       if (!draftByChat.current.has(key)) draftByChat.current.set(key, text);
       if (scope === conversation.current) {
         setChatError(messageOf(cause, 'Could not send the prompt.'));
@@ -1000,6 +934,7 @@ export function AgentWorkspaces() {
     } finally {
       promptFlight.current = false;
       setSending(false);
+      setCreating(false);
     }
   }
 
@@ -1016,22 +951,34 @@ export function AgentWorkspaces() {
     }
   }
 
-  function onWorkspaceMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const options = workspaceOptionRefs.current.filter((option): option is HTMLButtonElement => Boolean(option));
-    if (options.length === 0) return;
-    const current = options.findIndex(option => option === document.activeElement);
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      options[current < 0 ? 0 : (current + 1) % options.length]?.focus();
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      options[current < 0 ? options.length - 1 : (current - 1 + options.length) % options.length]?.focus();
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      options[0]?.focus();
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      options[options.length - 1]?.focus();
+  async function cleanupTask(mode: 'merged' | 'abandon') {
+    if (!selected || cleaning) return;
+    setCleaning(true);
+    setCleanupError('');
+    try {
+      await agentWorkspacesApi.cleanup(selected.id, mode);
+      const remaining = tasks.filter(task => task.id !== selected.id);
+      setWorkspaces(current => current.filter(item => item.id !== selected.id));
+      setChatIndex(current => current.filter(item => item.workspaceId !== selected.id));
+      setCleanupOpen(false);
+      setTaskDrawerOpen(false);
+      setDeveloper(false);
+      if (remaining[0]) {
+        manualDraft.current = false;
+        setDraft(false);
+        setSelectedId(remaining[0].id);
+      } else {
+        manualDraft.current = false;
+        setSelectedId('');
+        setDraft(true);
+        setDraftTaskId(crypto.randomUUID());
+        setSessionId('');
+        setMessages([]);
+      }
+    } catch (cause) {
+      setCleanupError(messageOf(cause, 'Could not clean up the task.'));
+    } finally {
+      setCleaning(false);
     }
   }
 
@@ -1061,7 +1008,7 @@ export function AgentWorkspaces() {
             ) : connectError ? (
               <p role="alert">{connectError}</p>
             ) : (
-              <p>{github.message || 'Link your GitHub account to create agent workspaces from your repositories.'}</p>
+              <p>{github.message || 'Link your GitHub account to start tasks from your repositories.'}</p>
             )}
           </div>
           {device && (
@@ -1092,101 +1039,71 @@ export function AgentWorkspaces() {
     </>
   );
 
-  const workspaceForm = (
-    <div className="agent-workspace-form">
-      <label htmlFor="agent-workspace-task-id">Task ID</label>
-      <input id="agent-workspace-task-id" value={taskId} onChange={event => { setWorkspaceError(''); setTaskId(event.target.value); }}
-        placeholder="task UUID" autoComplete="off" disabled={creating} />
-      <label htmlFor="agent-workspace-task-slug">Task slug</label>
-      <input id="agent-workspace-task-slug" value={taskSlug} onChange={event => { setWorkspaceError(''); setTaskSlug(event.target.value); }}
-        placeholder="task-slug" autoComplete="off" disabled={creating} />
-      <label htmlFor="agent-workspace-repo">Harness repository</label>
-      <input id="agent-workspace-repo" data-dialog-initial-focus list="agent-workspace-repos" value={repoFullName}
-        onChange={event => chooseRepo(event.target.value)} placeholder="owner/repo" autoComplete="off" disabled={creating} />
-      <datalist id="agent-workspace-repos">
-        {repos.map(repo => <option key={repo.id} value={repo.fullName}>{repo.private ? 'Private' : 'Public'}</option>)}
-      </datalist>
-      <label htmlFor="agent-workspace-branch">Harness branch</label>
-      <input id="agent-workspace-branch" value={branch} onChange={event => chooseBranch(event.target.value)}
-        placeholder="main" autoComplete="off" disabled={creating} />
-      <div className="agent-workspace-sibling-head">
-        <span>Sibling repositories</span>
-        <button className="text-button" type="button" disabled={creating} onClick={addSibling}><Icon icon={Plus} /> Add repository</button>
-      </div>
-      {siblings.length > 0 && (
-        <div className="agent-workspace-siblings">
-          {siblings.map((sibling, index) => (
-            <div className="agent-workspace-sibling" key={index}>
-              <input aria-label={`Sibling repository ${index + 1}`} list="agent-workspace-repos" value={sibling.fullName}
-                onChange={event => chooseSiblingRepo(index, event.target.value)} placeholder="owner/repo" autoComplete="off" disabled={creating} />
-              <input aria-label={`Sibling branch ${index + 1}`} value={sibling.branch}
-                onChange={event => updateSibling(index, { branch: event.target.value })} placeholder="main" autoComplete="off" disabled={creating} />
-              <button className="icon-button" type="button" aria-label={`Remove repository ${index + 1}`} title="Remove" disabled={creating} onClick={() => removeSibling(index)}><Icon icon={X} /></button>
-            </div>
+  const taskContext = draft || !selected ? (
+    <div className="agent-task-draft">
+      <div className="agent-task-field"><span>Task ID</span><code>{draftTaskId}</code></div>
+      <div className="agent-task-field">
+        <span>Repositories</span>
+        <ul className="agent-task-repos">
+          {draftRepos.map(repo => (
+            <li key={repo}>
+              <span className="agent-repo-chip"><Icon icon={GitBranch} /><span className="agent-repo-name">{repo}</span><span className="agent-repo-tag">branch on start</span></span>
+              <button className="icon-button" type="button" aria-label={`Remove ${repo}`} title="Remove" disabled={draftRepos.length <= 1} onClick={() => removeDraftRepo(repo)}><Icon icon={X} /></button>
+            </li>
           ))}
+        </ul>
+        <div className="agent-repo-add">
+          <input list="agent-repo-options" aria-label="Add repository" placeholder="owner/repo" value={repoInput}
+            onChange={event => { setRepoError(''); setRepoInput(event.target.value); }}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addDraftRepo(repoInput); } }} />
+          <datalist id="agent-repo-options">{repos.map(repo => <option key={repo.id} value={repo.fullName} />)}</datalist>
+          <button className="button secondary" type="button" disabled={!repoInput.trim()} onClick={() => addDraftRepo(repoInput)}>Add</button>
         </div>
-      )}
-      {reposLoading && <p className="agent-workspace-hint"><Icon icon={LoaderCircle} className="spin" /> Loading repositories…</p>}
-      {!github?.connected && <p className="agent-workspace-hint">Connect GitHub to clone a repository.</p>}
-      {(workspaceError || repoValidation()) && <p className="form-error" role="alert">{workspaceError || repoValidation()}</p>}
-      <div className="agent-workspace-actions">
-        {workspaceDialog && <button className="button secondary" type="button" disabled={creating} onClick={() => setWorkspaceDialog(false)}>Cancel</button>}
-        <button className="button primary" type="button" disabled={creating || Boolean(repoValidation()) || !github?.connected} onClick={() => void createWorkspace()}>
-          {creating ? <><Icon icon={LoaderCircle} className="spin" /> Creating…</> : 'Create workspace'}
+        {reposLoading && <p className="agent-task-hint"><Icon icon={LoaderCircle} className="spin" /> Loading repositories…</p>}
+        {repoError && <p className="form-error" role="alert">{repoError}</p>}
+        <p className="agent-task-hint">Branches are created automatically when you send the first message.</p>
+      </div>
+    </div>
+  ) : (
+    <div className="agent-task-existing">
+      <div className="agent-task-field"><span>Task ID</span><code>{selected.taskId}</code></div>
+      <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
+      <div className="agent-task-field">
+        <span>Repositories & branches</span>
+        <ul className="agent-task-repos">
+          {selectedRepos.map(repo => (
+            <li key={repo.fullName}>
+              <span className="agent-repo-chip"><Icon icon={GitBranch} /><span className="agent-repo-name">{repo.fullName}</span><code className="agent-task-branch">{repo.branch || '—'}</code></span>
+            </li>
+          ))}
+          {selectedRepos.length === 0 && <li className="agent-task-hint">No repositories recorded.</li>}
+        </ul>
+      </div>
+      <div className="agent-task-actions">
+        <button className="button secondary" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
+          <Icon icon={GitBranch} /> Merge / clean up
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className={`agent-workspaces${selected && listCollapsed ? ' list-collapsed' : ''}`}>
+    <div className={`agent-workspaces${selected && listCollapsed ? ' list-collapsed' : ''}${previewOpen ? ' preview-open' : ''}`}>
       <aside className="agent-list" aria-label="Chats">
         <div className="agent-list-head">
           <span className="agent-list-title"><Icon icon={MessageSquare} /><span>Chats</span></span>
           {selected && <button ref={listCollapsed ? undefined : listToggleRef} className="icon-button" type="button" aria-label="Hide chat list" title="Hide list" onClick={() => toggleList(true)}><Icon icon={PanelLeftClose} /></button>}
         </div>
         <div className="agent-list-actions">
-          <button className="button primary" type="button" disabled={creatingChat || creating || (!!selected && !running) || !agentHost.ok} onClick={() => void newChat()}><Icon icon={creatingChat || creating ? LoaderCircle : Plus} className={creatingChat || creating ? 'spin' : ''} /> New chat</button>
-          <button className="icon-button" type="button" aria-label="New workspace" title="New workspace" disabled={creating || !agentHost.ok} onClick={openWorkspaceDialog}><Icon icon={FolderPlus} /></button>
+          <button className="button primary" type="button" disabled={creatingChat || creating || !agentHost.ok} onClick={newChat}><Icon icon={creatingChat || creating ? LoaderCircle : Plus} className={creatingChat || creating ? 'spin' : ''} /> New chat</button>
           <button className="icon-button" type="button" aria-label="Refresh chats" title="Refresh" onClick={() => void load()}><Icon icon={RefreshCw} className={loading ? 'spin' : ''} /></button>
         </div>
         {!agentHost.ok && <div className="agent-host-offline" role="alert"><Icon icon={CircleAlert} /><span>{agentHost.error || 'The agent host is unavailable.'}</span></div>}
-        <div className="agent-workspace-picker" ref={workspaceMenuRef}
-          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setWorkspaceMenuOpen(false); }}>
-          <span className="agent-workspace-label" id="agent-workspace-label">Agent workspace</span>
-          <button ref={workspaceButtonRef} className="agent-workspace-trigger" type="button"
-            aria-haspopup="listbox" aria-expanded={workspaceMenuOpen}
-            aria-label={selected ? `Agent workspace: ${selected.name} (${selected.status})` : 'Agent workspace: no workspace'}
-            disabled={workspacePickerDisabled}
-            onClick={() => setWorkspaceMenuOpen(open => !open)}
-            onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setWorkspaceMenuOpen(true); } }}>
-            <span className="agent-workspace-trigger-name">{selected?.name ?? 'No workspace'}</span>
-            {selected && <span className={`agent-status ${selected.status}`}>{selected.status}</span>}
-            {!workspacePickerDisabled && <Icon icon={ChevronDown} className={workspaceMenuOpen ? 'open' : ''} />}
-          </button>
-          {workspaceMenuOpen && (
-            <div className="agent-workspace-menu" role="listbox" aria-labelledby="agent-workspace-label" onKeyDown={onWorkspaceMenuKeyDown}>
-              {workspaces.map((workspace, index) => (
-                <button key={workspace.id} ref={element => { workspaceOptionRefs.current[index] = element; }} type="button" role="option"
-                  aria-selected={workspace.id === selectedId}
-                  className={`agent-workspace-option${workspace.id === selectedId ? ' active' : ''}`}
-                  onClick={() => { setSelectedId(workspace.id); setWorkspaceMenuOpen(false); workspaceButtonRef.current?.focus(); }}>
-                  <span className="agent-workspace-option-copy">
-                    <span className="agent-workspace-option-name">{workspace.name}</span>
-                    {repoSummary(workspace) && <span className="agent-workspace-option-repo">{repoSummary(workspace)}</span>}
-                  </span>
-                  <span className={`agent-status ${workspace.status}`}>{workspace.status}</span>
-                  {workspace.id === selectedId && <Icon icon={Check} />}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
         <div className="agent-list-items">
           {loading ? <div className="agent-list-loading"><Icon icon={LoaderCircle} className="spin" /> Loading</div>
-            : chatIndex.length === 0 ? <div className="agent-list-empty">No chats yet.</div>
-              : chatIndex.map(({ workspaceId, session: chat }) => {
-                const workspace = workspaces.find(item => item.id === workspaceId);
+            : visibleChats.length === 0 ? <div className="agent-list-empty">No chats yet.</div>
+              : visibleChats.map(({ workspaceId, session: chat }) => {
+                const workspace = tasks.find(item => item.id === workspaceId);
                 const isActive = workspaceId === selectedId && chat.id === sessionId;
                 return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} active={isActive}
                   disabled={!!busy || creatingChat || chatLoading || (isActive && (sending || streaming || questions.length > 0))}
@@ -1201,140 +1118,116 @@ export function AgentWorkspaces() {
       <section className="agent-main">
         {error && <div className="error-banner" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>Try again</button></div>}
         {actionError && <div className="error-banner" role="alert"><p>{actionError}</p><button className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
-        {!selected ? (
-          <>
-            <div className="agent-github-anchor">{githubCard}</div>
-            <div className="state-panel agent-empty">
-              <span className="state-symbol" aria-hidden="true"><Icon icon={FolderPlus} /></span>
-              <h2>No workspace yet</h2>
-              <p>Choose a repository to start an agent workspace.</p>
-              {!workspaceDialog && workspaceForm}
+        <header className="agent-main-head">
+          {listCollapsed && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
+          <div className="agent-main-title">
+            <h2>{draft ? 'New chat' : currentTitle || 'New chat'}</h2>
+            {draft ? <span className="agent-status draft">New task</span> : selected && <span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span>}
+          </div>
+          <div className="agent-main-actions">
+            <label className="agent-task-switch">
+              <span>Task</span>
+              <select aria-label="Task" value={draft || !selectedId ? '__new__' : selectedId} onChange={event => chooseTask(event.target.value)}>
+                <option value="__new__">New task</option>
+                {orderedTasks.map(task => <option key={task.id} value={task.id}>{taskLabel(task)}</option>)}
+              </select>
+            </label>
+            <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} onClick={() => setTaskDrawerOpen(open => !open)}><Icon icon={GitBranch} /> Task details</button>
+            <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} onClick={() => { setDeveloper(value => !value); setTerminalKey(key => key + 1); }}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-pressed={previewOpen} onClick={() => setPreviewOpen(open => !open)}><Icon icon={Eye} /> {previewOpen ? 'Hide preview' : 'Preview'}</button>
+          </div>
+        </header>
+        {taskDrawerOpen && (
+          <section className="agent-task-drawer" aria-label="Task context">
+            <div className="agent-task-drawer-head">
+              <strong>Task context</strong>
+              <button className="icon-button" type="button" aria-label="Close task details" onClick={() => setTaskDrawerOpen(false)}><Icon icon={X} /></button>
             </div>
-          </>
-        ) : (
-          <>
-            <header className="agent-main-head">
-              {listCollapsed && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
-              <div className="agent-main-title">
-                <h2>{currentTitle || 'New chat'}</h2>
-                {!running && <span className={`agent-status ${selected.status}`}>{selected.status}</span>}
-              </div>
-              {selected.taskId && (
-                <button className="text-button" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
-                  Clean up
-                </button>
+            {taskContext}
+          </section>
+        )}
+        <div className="agent-github-anchor">{githubCard}</div>
+        <div className="agent-workbench">
+          <div className="agent-chat">
+            {!draft && selected && !running && <div className="agent-notice">{selected.status === 'stopped' ? 'Starting task…' : 'Task is unavailable.'}</div>}
+            {chatError && <div className="error-banner" role="alert"><p>{chatError}</p><button className="text-button" onClick={() => { setChatError(''); setChatKey(key => key + 1); }}>Try again</button></div>}
+            <div className="agent-messages" ref={messagesRef} onScroll={e => { const el = e.currentTarget; followMessages.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140; }}>
+              {chatLoading && messages.length === 0 && (
+                <div className="agent-chat-loading"><Icon icon={LoaderCircle} className="spin" /><span>Loading conversation</span></div>
               )}
-            </header>
-            {selectedRepos.length > 0 && (
-              <div className="agent-repo-bar" aria-label="Repositories">
-                {selectedRepos.map(repo => {
-                  const harness = repo.fullName === harnessFullName(selected);
-                  return (
-                    <span key={repo.fullName} className={`agent-repo-chip${harness ? ' harness' : ''}`}>
-                      <Icon icon={GitBranch} />
-                      <span className="agent-repo-name">{repo.fullName}{repo.branch ? ` · ${repo.branch}` : ''}</span>
-                      {harness && <span className="agent-repo-tag">harness</span>}
-                    </span>
-                  );
-                })}
+              {!chatLoading && !chatError && messages.length === 0 && !pendingMessage && (draft || running) && (
+                <div className="agent-welcome">
+                  <span className="agent-welcome-icon" aria-hidden="true"><Icon icon={Bot} /></span>
+                  <h2>What should we work on?</h2>
+                  <p>{draft ? 'Send a message to start a task.' : sessionId ? 'Ask the agent to continue this task.' : 'Send a message to start a chat.'}</p>
+                </div>
+              )}
+              {messages.map(entry => <ChatMessage key={entry.info.id} entry={entry} questionPending={questions.some(q => q.sessionID === sessionId)} streaming={!questions.length && streaming && entry.info.id === lastAssistantId} />)}
+              {pendingMessage && <ChatMessage key={pendingMessage.info.id} entry={pendingMessage} questionPending={false} streaming={false} />}
+              {streaming && !questions.length && (
+                <div className="agent-streaming-row"><Icon icon={LoaderCircle} className="spin" /><span>Agent is working</span></div>
+              )}
+            </div>
+            {questionError && <p className="form-error" role="alert">{questionError}</p>}
+            {questions[0]?.sessionID === sessionId && <AgentQuestionForm key={questions[0].id} request={questions[0]} respond={async answers => {
+              const q = questions[0]!;
+              try { if (!await agentApi.answer(selected!.id, q.id, answers, chatDirectory)) throw new Error('Answer not accepted. Try again.'); }
+              catch (cause) { if (!(cause instanceof AgentWorkspacesApiError && cause.status === 404)) throw cause; }
+              setQuestions(old => old.filter(item => item.id !== q.id));
+            }} />}
+            <div className="agent-composer">
+              <textarea ref={textareaRef} aria-label="Message the agent" placeholder="Message the agent" rows={1} value={prompt} onChange={event => editPrompt(event.target.value)} onKeyDown={onPromptKeyDown} disabled={!composerReady} />
+              {streaming
+                ? <button className="agent-send" type="button" aria-label="Stop" title="Stop" onClick={() => void stopAgent()}><Icon icon={Square} /></button>
+                : <button className="agent-send" type="button" aria-label="Send" title="Send" disabled={!composerReady || !prompt.trim() || sending || chatLoading || questions.length > 0} onClick={() => void send()}><Icon icon={sending ? LoaderCircle : Send} className={sending ? 'spin' : ''} /></button>}
+            </div>
+          </div>
+          <aside className={`agent-preview-panel${previewOpen ? ' open' : ''}`} aria-label="Preview">
+            <div className="agent-preview-bar">
+              <span className="agent-preview-label"><Icon icon={Eye} /> Preview</span>
+              {selected && <span className="agent-preview-path">/preview/{selected.id}/</span>}
+              <span className="agent-preview-spacer" />
+              <button className="button secondary" type="button" disabled={!selected || !running} onClick={() => setPreviewKey(key => key + 1)}><Icon icon={RefreshCw} /> Reload</button>
+              {previewAvailable === true && selected && <a className="button secondary" href={`/preview/${selected.id}/`} target="_blank" rel="noreferrer"><Icon icon={ExternalLink} /> Open</a>}
+            </div>
+            {!selected ? (
+              <div className="state-panel agent-empty"><span className="state-symbol" aria-hidden="true"><Icon icon={EyeOff} /></span><h2>No preview yet</h2><p>Preview appears when the task is running.</p></div>
+            ) : !running ? (
+              <div className="state-panel agent-empty"><h2>Preview unavailable</h2><p>Start the task to use the preview.</p></div>
+            ) : previewAvailable === null ? (
+              <div className="state-panel agent-empty"><Icon icon={LoaderCircle} className="spin" /><p>Checking preview…</p></div>
+            ) : previewAvailable ? (
+              <iframe key={previewKey} title="Agent preview" src={`/preview/${selected.id}/`} />
+            ) : (
+              <div className="state-panel agent-empty">
+                <span className="state-symbol" aria-hidden="true"><Icon icon={EyeOff} /></span>
+                <h2>No preview server</h2>
+                <p>Start a dev server in the terminal, then reload.</p>
+                <button className="button secondary" type="button" onClick={() => setPreviewKey(key => key + 1)}><Icon icon={RefreshCw} /> Reload preview</button>
               </div>
             )}
-            <nav className="agent-tabs" aria-label="Agent views">
-              <button type="button" aria-current={tab === 'chat' ? 'page' : undefined} className={tab === 'chat' ? 'active' : ''} onClick={() => setTab('chat')}><Icon icon={MessageSquare} /> Chat</button>
-              <button type="button" aria-current={tab === 'preview' ? 'page' : undefined} className={tab === 'preview' ? 'active' : ''} onClick={() => setTab('preview')}><Icon icon={Eye} /> Preview</button>
-              <button type="button" aria-current={tab === 'terminal' ? 'page' : undefined} className={tab === 'terminal' ? 'active' : ''} onClick={() => setTab('terminal')}><Icon icon={TerminalIcon} /> Terminal</button>
-            </nav>
-            <div className="agent-github-anchor">{githubCard}</div>
-            <div className="agent-panel">
-              {tab === 'chat' && (
-                <div className="agent-chat">
-                  {!running && <div className="agent-notice">{selected.status === 'stopped' ? 'Starting workspace…' : 'Workspace is unavailable.'}</div>}
-                  {chatError && <div className="error-banner" role="alert"><p>{chatError}</p><button className="text-button" onClick={() => { setChatError(''); setChatKey(key => key + 1); }}>Try again</button></div>}
-                  <div className="agent-messages" ref={messagesRef} onScroll={e => { const el = e.currentTarget; followMessages.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140; }}>
-                    {chatLoading && messages.length === 0 && (
-                      <div className="agent-chat-loading"><Icon icon={LoaderCircle} className="spin" /><span>Loading conversation</span></div>
-                    )}
-                    {!chatLoading && !chatError && messages.length === 0 && !pendingMessage && running && (
-                      <div className="agent-welcome">
-                        <span className="agent-welcome-icon" aria-hidden="true"><Icon icon={Bot} /></span>
-                        <h2>What should we work on?</h2>
-                        <p>{sessionId ? selected.name : 'Send a message to start a chat.'}</p>
-                      </div>
-                    )}
-                    {messages.map(entry => <ChatMessage key={entry.info.id} entry={entry} questionPending={questions.some(q => q.sessionID === sessionId)} streaming={!questions.length && streaming && entry.info.id === lastAssistantId} />)}
-                    {pendingMessage && <ChatMessage key={pendingMessage.info.id} entry={pendingMessage} questionPending={false} streaming={false} />}
-                    {streaming && !questions.length && (
-                      <div className="agent-streaming-row"><Icon icon={LoaderCircle} className="spin" /><span>Agent is working</span></div>
-                    )}
-                  </div>
-                  {questionError && <p className="form-error" role="alert">{questionError}</p>}
-                  {questions[0]?.sessionID === sessionId && <AgentQuestionForm key={questions[0].id} request={questions[0]} respond={async answers => {
-                    const q = questions[0]!;
-                    try { if (!await agentApi.answer(selected.id, q.id, answers, chatDirectory)) throw new Error('Answer not accepted. Try again.'); }
-                    catch (cause) { if (!(cause instanceof AgentWorkspacesApiError && cause.status === 404)) throw cause; }
-                    setQuestions(old => old.filter(item => item.id !== q.id));
-                  }} />}
-                  <div className="agent-composer">
-                    <textarea ref={textareaRef} aria-label="Message the agent" placeholder="Message the agent" rows={1} value={prompt} onChange={event => editPrompt(event.target.value)} onKeyDown={onPromptKeyDown} disabled={!running} />
-                    {streaming
-                      ? <button className="agent-send" type="button" aria-label="Stop" title="Stop" onClick={() => void stopAgent()}><Icon icon={Square} /></button>
-                      : <button className="agent-send" type="button" aria-label="Send" title="Send" disabled={!running || !prompt.trim() || sending || chatLoading || questions.length > 0} onClick={() => void send()}><Icon icon={sending ? LoaderCircle : Send} className={sending ? 'spin' : ''} /></button>}
-                  </div>
-                </div>
-              )}
-              {tab === 'preview' && (
-                <div className="agent-preview">
-                  {!running ? <div className="state-panel agent-empty"><h2>Preview unavailable</h2><p>Start the agent to use the preview.</p></div> : (
-                    <div className="agent-preview-frame">
-                      <div className="agent-preview-bar">
-                        <span className="agent-preview-path">/preview/{selected.id}/</span>
-                        <span className="agent-preview-spacer" />
-                        <button className="button secondary" type="button" onClick={() => setPreviewKey(key => key + 1)}><Icon icon={RefreshCw} /> Reload</button>
-                        {previewAvailable === true && <a className="button secondary" href={`/preview/${selected.id}/`} target="_blank" rel="noreferrer"><Icon icon={ExternalLink} /> Open</a>}
-                      </div>
-                      {previewAvailable === null ? (
-                        <div className="state-panel agent-empty"><Icon icon={LoaderCircle} className="spin" /><p>Checking preview…</p></div>
-                      ) : previewAvailable ? (
-                        <iframe key={previewKey} title="Agent preview" src={`/preview/${selected.id}/`} />
-                      ) : (
-                        <div className="state-panel agent-empty">
-                          <span className="state-symbol" aria-hidden="true"><Icon icon={EyeOff} /></span>
-                          <h2>No preview server</h2>
-                          <p>Start a dev server in the Terminal, then reload.</p>
-                          <button className="button secondary" type="button" onClick={() => setPreviewKey(key => key + 1)}><Icon icon={RefreshCw} /> Reload preview</button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-              {tab === 'terminal' && (
-                <div className="agent-terminal">
-                  {!running ? <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the agent to open a terminal.</p></div> : (
-                    <>
-                      {terminalError && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
-                      <div className="agent-terminal-body" ref={terminalRef} />
-                    </>
-                  )}
-                </div>
-              )}
+          </aside>
+        </div>
+        {developer && (
+          <section className="agent-terminal-drawer" aria-label="Terminal">
+            <div className="agent-terminal-head">
+              <strong><Icon icon={TerminalIcon} /> Terminal</strong>
+              <button className="icon-button" type="button" aria-label="Close terminal" title="Close" onClick={() => setDeveloper(false)}><Icon icon={X} /></button>
             </div>
-          </>
+            {terminalError && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
+            {!selected || !running ? <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div> : <div className="agent-terminal-body" ref={terminalRef} />}
+          </section>
         )}
       </section>
-      {workspaceDialog && (
-        <Dialog title="New workspace" busy={creating} onClose={() => setWorkspaceDialog(false)}>
-          {workspaceForm}
-        </Dialog>
-      )}
       {cleanupOpen && selected && (
-        <Dialog title="Clean up workspace" busy={cleaning} onClose={() => setCleanupOpen(false)}>
+        <Dialog title="Clean up task" busy={cleaning} onClose={() => setCleanupOpen(false)}>
           <p>{selected.taskId} · {selected.taskSlug}</p>
+          <p className="agent-confirm">Remove the task branches after a merge, or abandon them explicitly.</p>
           {cleanupError && <p className="form-error" role="alert">{cleanupError}</p>}
           <div className="agent-workspace-actions">
             <button className="button secondary" type="button" disabled={cleaning} onClick={() => setCleanupOpen(false)}>Cancel</button>
-            <button className="button secondary" type="button" disabled={cleaning} onClick={() => void cleanupWorkspace('abandon')}>Abandon</button>
-            <button className="button primary" type="button" disabled={cleaning} onClick={() => void cleanupWorkspace('merged')}>Merged</button>
+            <button className="button secondary" type="button" disabled={cleaning} onClick={() => void cleanupTask('abandon')}>Abandon</button>
+            <button className="button primary" type="button" disabled={cleaning} onClick={() => void cleanupTask('merged')}>Merged</button>
           </div>
         </Dialog>
       )}

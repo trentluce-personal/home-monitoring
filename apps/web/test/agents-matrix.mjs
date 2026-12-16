@@ -17,10 +17,11 @@ for (const [screen, viewport] of Object.entries(screens)) {
         const form = page.getByRole('form', { name: 'Agent question' });
         const alert = page.getByRole('alert').filter({ hasText: 'Fixture list unavailable' });
         const message = page.getByText('let n = 1;', { exact: true });
-        const ready = { normal: message, empty: page.getByRole('heading', { name: 'No workspace yet' }), question: form, error: alert };
+        const ready = { normal: message, empty: page.getByRole('heading', { name: 'What should we work on?' }), question: form, error: alert };
         await ready[scene].waitFor();
         assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+        assert.equal(await page.getByRole('button', { name: 'New workspace' }).count(), 0);
         const nav = page.getByRole('complementary', { name: 'Workspace navigation' });
         if (screen === 'mobile') {
           await nav.waitFor({ state: 'hidden' });
@@ -31,7 +32,15 @@ for (const [screen, viewport] of Object.entries(screens)) {
         }
 
         if (scene === 'normal') {
-          assert.equal(await b('Chat').getAttribute('aria-current'), 'page');
+          const preview = page.locator('.agent-preview-panel');
+          if (screen === 'desktop') await preview.waitFor();
+          else {
+            await preview.waitFor({ state: 'hidden' });
+            await b('Preview').click();
+            await preview.waitFor();
+            await b('Hide preview').click();
+            await preview.waitFor({ state: 'hidden' });
+          }
           if (screen === 'mobile') {
             await b('Show chat list').press('Enter');
             await page.locator(':focus[aria-label="Hide chat list"]').waitFor();
@@ -45,9 +54,8 @@ for (const [screen, viewport] of Object.entries(screens)) {
           }
         } else if (scene === 'empty') {
           assert.equal(state.workspaces.length, 0);
-          assert.equal(await page.getByLabel('Repository').inputValue(), 'trentluce-personal/application-workbench');
-          assert.equal(await page.getByLabel('Branch').inputValue(), 'main');
-          assert.equal(await page.getByRole('button', { name: 'Agent workspace: no workspace' }).isDisabled(), true);
+          assert.equal(await page.getByRole('combobox', { name: 'Task' }).inputValue(), '__new__');
+          assert.equal(await page.getByRole('textbox', { name: 'Message the agent' }).isEnabled(), true);
         } else if (scene === 'question') {
           assert.ok(await b('Next', form).isDisabled());
           await form.getByRole('radio', { name: /Small/ }).press('Space');

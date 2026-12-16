@@ -277,7 +277,7 @@ export function SessionLedger() {
                   <div>
                     <p className="session-detail-eyebrow">Session</p>
                     <h2>{selectedSession.title}</h2>
-                    <p className="session-detail-id"><code>{selectedSession.id}</code>{selectedSession.workspaceId ? ` · workspace ${selectedSession.workspaceId}` : ''}{selectedSession.agent ? ` · ${selectedSession.agent}` : ''}</p>
+                    <p className="session-detail-id"><code>{selectedSession.id}</code>{selectedSession.agent ? ` · ${selectedSession.agent}` : ''}</p>
                   </div>
                   <span className={`ledger-status ${selectedSession.status}`}>{statusLabels[selectedSession.status]}</span>
                 </header>
