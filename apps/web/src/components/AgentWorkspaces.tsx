@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Bot, Check, ChevronDown, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -42,6 +42,233 @@ function taskStatusLabel(status: AgentStatus): string {
   if (status === 'stopped') return 'Stopped';
   if (status === 'missing') return 'Unavailable';
   return 'Unknown';
+}
+
+function repoContext(workspace: AgentWorkspace): { fullName: string; branch: string; extra: number } | null {
+  const repos = workspaceRepos(workspace);
+  const repo = repos[0];
+  return repo ? { fullName: repo.fullName, branch: repo.branch, extra: repos.length - 1 } : null;
+}
+
+function shortRepoName(fullName: string): string {
+  return fullName.split('/').pop() || fullName;
+}
+
+function taskActivityLabel(workspace: AgentWorkspace): string | null {
+  const raw = workspace.lastOpenedAt ?? workspace.updatedAt;
+  const time = Date.parse(raw);
+  if (!Number.isFinite(time)) return null;
+  const minutes = Math.floor(Math.max(0, Date.now() - time) / 60_000);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisabled, chooseTask, newChat, retry }: {
+  tasks: AgentWorkspace[];
+  selected: AgentWorkspace | null;
+  draft: boolean;
+  loading: boolean;
+  error: string;
+  newChatDisabled: boolean;
+  chooseTask: (id: string) => void;
+  newChat: () => void;
+  retry: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const newChatRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef(new Map<string, HTMLLIElement>());
+  const listId = useId();
+  const current = draft ? null : selected;
+  const currentRepo = current ? repoContext(current) : null;
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return tasks;
+    return tasks.filter(task => [taskLabel(task), taskStatusLabel(task.status), ...workspaceRepos(task).flatMap(repo => [repo.fullName, repo.branch])]
+      .some(value => value.toLowerCase().includes(needle)));
+  }, [tasks, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open && !filtered.some(task => task.id === activeId)) setActiveId(filtered[0]?.id ?? null);
+  }, [open, filtered, activeId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      if (activeId) optionRefs.current.get(activeId)?.focus();
+      else newChatRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+    // Only move focus when the popover opens; navigation focuses explicitly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  function openMenu() {
+    setQuery('');
+    setActiveId(selected?.id ?? tasks[0]?.id ?? null);
+    setOpen(true);
+  }
+
+  function closeMenu(returnFocus = false) {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus();
+  }
+
+  function choose(id: string) {
+    setOpen(false);
+    chooseTask(id);
+    triggerRef.current?.focus();
+  }
+
+  function startNew() {
+    setOpen(false);
+    newChat();
+  }
+
+  function moveActive(direction: 1 | -1 | 'home' | 'end') {
+    if (!filtered.length) return;
+    const index = filtered.findIndex(task => task.id === activeId);
+    let next: number;
+    if (direction === 'home') next = 0;
+    else if (direction === 'end') next = filtered.length - 1;
+    else if (index < 0) next = direction > 0 ? 0 : filtered.length - 1;
+    else next = (index + direction + filtered.length) % filtered.length;
+    const task = filtered[next]!;
+    setActiveId(task.id);
+    optionRefs.current.get(task.id)?.focus();
+  }
+
+  function onPopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const tag = target.tagName;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveActive(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (tag !== 'INPUT' && event.key === 'Home') { event.preventDefault(); moveActive('home'); return; }
+    if (tag !== 'INPUT' && event.key === 'End') { event.preventDefault(); moveActive('end'); return; }
+    if (event.key === 'Enter' || (event.key === ' ' && tag !== 'INPUT')) {
+      if (tag === 'BUTTON') return;
+      event.preventDefault();
+      if (activeId) choose(activeId);
+    }
+  }
+
+  function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      openMenu();
+    }
+  }
+
+  const triggerName = current ? `Switch task, current ${taskLabel(current)}` : 'Switch task, no task selected';
+
+  return (
+    <div className="agent-task-switcher" ref={containerRef}>
+      <button ref={triggerRef} className="agent-task-trigger" type="button" aria-haspopup="listbox" aria-expanded={open}
+        aria-controls={open && filtered.length > 0 ? listId : undefined} aria-label={triggerName}
+        onClick={() => { if (open) closeMenu(); else openMenu(); }} onKeyDown={onTriggerKeyDown}>
+        <span className="agent-task-trigger-copy">
+          <span className="agent-task-trigger-label">{current ? taskLabel(current) : 'New chat'}</span>
+          <span className="agent-task-trigger-meta">
+            {current ? <>
+              <span className={`agent-status ${current.status}`}>{taskStatusLabel(current.status)}</span>
+              {currentRepo && <>
+                <span className="agent-task-trigger-repo" title={currentRepo.fullName}>{shortRepoName(currentRepo.fullName)}</span>
+                {currentRepo.branch && <code className="agent-task-trigger-branch" title={currentRepo.branch}>{currentRepo.branch}</code>}
+              </>}
+            </> : <span className="agent-task-trigger-hint">Start a new task</span>}
+          </span>
+        </span>
+        <Icon icon={ChevronDown} className={`agent-task-chevron${open ? ' open' : ''}`} />
+      </button>
+      {open && (
+        <div className="agent-task-popover" role="dialog" aria-label="Task switcher" onKeyDown={onPopoverKeyDown}>
+          <button ref={newChatRef} className="agent-task-new" type="button" disabled={newChatDisabled} onClick={startNew}>
+            <Icon icon={Plus} /><span><strong>New chat</strong><small>Start a task with a new branch</small></span>
+          </button>
+          {tasks.length > 1 && (
+            <label className="agent-task-search">
+              <Icon icon={Search} />
+              <input aria-label="Filter tasks" placeholder="Filter tasks" value={query} onChange={event => setQuery(event.target.value)} />
+            </label>
+          )}
+          {loading && tasks.length === 0
+            ? <p className="agent-task-state"><Icon icon={LoaderCircle} className="spin" /> Loading tasks…</p>
+            : error
+              ? <div className="agent-task-state error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={retry}>Try again</button></div>
+              : tasks.length === 0
+                ? <p className="agent-task-state">No tasks yet. Start a new chat to create one.</p>
+                : filtered.length === 0
+                  ? <p className="agent-task-state">No tasks match “{query.trim()}”.</p>
+                  : (
+                    <ul className="agent-task-list" id={listId} role="listbox" aria-label="Tasks">
+                      {filtered.map(task => {
+                        const repo = repoContext(task);
+                        const activity = taskActivityLabel(task);
+                        const isCurrent = !draft && task.id === selected?.id;
+                        return (
+                          <li key={task.id} id={`${listId}-${task.id}`} ref={element => { if (element) optionRefs.current.set(task.id, element); else optionRefs.current.delete(task.id); }}
+                            role="option" aria-selected={isCurrent} tabIndex={-1}
+                            className={`agent-task-option${isCurrent ? ' current' : ''}${task.id === activeId ? ' active' : ''}`}
+                            onClick={() => choose(task.id)} onMouseEnter={() => setActiveId(task.id)}>
+                            <span className="agent-task-option-head">
+                              <span className="agent-task-option-label">{taskLabel(task)}</span>
+                              <span className={`agent-status ${task.status}`}>{taskStatusLabel(task.status)}</span>
+                            </span>
+                            <span className="agent-task-option-meta">
+                              {repo ? <>
+                                <span className="agent-task-option-repo" title={repo.fullName}>{repo.fullName}</span>
+                                {repo.branch && <code title={repo.branch}>{repo.branch}</code>}
+                                {repo.extra > 0 && <span className="agent-task-option-more">+{repo.extra}</span>}
+                              </> : <span className="agent-task-option-repo">No repository</span>}
+                            </span>
+                            <span className="agent-task-option-activity">{activity ? `Last active ${activity}` : 'No recent activity'}</span>
+                            {isCurrent && <Icon icon={Check} className="agent-task-option-check" />}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function slugFromPrompt(text: string): string {
@@ -789,9 +1016,8 @@ export function AgentWorkspaces() {
     focusComposer.current = true;
   }
 
-  function chooseTask(value: string) {
-    if (value === '__new__') { newChat(); return; }
-    const task = tasks.find(item => item.id === value);
+  function chooseTask(id: string) {
+    const task = tasks.find(item => item.id === id);
     if (!task) return;
     manualDraft.current = false;
     setDraft(false);
@@ -1125,13 +1351,8 @@ export function AgentWorkspaces() {
             {draft ? <span className="agent-status draft">New task</span> : selected && <span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span>}
           </div>
           <div className="agent-main-actions">
-            <label className="agent-task-switch">
-              <span>Task</span>
-              <select aria-label="Task" value={draft || !selectedId ? '__new__' : selectedId} onChange={event => chooseTask(event.target.value)}>
-                <option value="__new__">New task</option>
-                {orderedTasks.map(task => <option key={task.id} value={task.id}>{taskLabel(task)}</option>)}
-              </select>
-            </label>
+            <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
+              newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
             <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} onClick={() => setTaskDrawerOpen(open => !open)}><Icon icon={GitBranch} /> Task details</button>
             <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} onClick={() => { setDeveloper(value => !value); setTerminalKey(key => key + 1); }}><Icon icon={TerminalIcon} /> Developer</button>
             <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-pressed={previewOpen} onClick={() => setPreviewOpen(open => !open)}><Icon icon={Eye} /> {previewOpen ? 'Hide preview' : 'Preview'}</button>
