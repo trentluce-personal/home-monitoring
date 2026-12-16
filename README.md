@@ -59,7 +59,6 @@ resolved volume mapping.
 | `mise run docker:up` | `docker compose up --build -d --wait` |
 | `mise run docker:down` | `docker compose down` |
 | `mise run docker:logs` | `docker compose logs --follow --tail 100` |
-| `mise run ide:build` | `docker build -f ide/Dockerfile -t forge-ide-ide:latest .` |
 | `mise run agent:build` | `docker build -f agent/Dockerfile -t forge-agent-runtime:latest .` |
 | `mise run agent-host:build` | `npm run build --workspace apps/agent-host` |
 | `mise run agent-host:test` | `npm run test --workspace apps/agent-host` |
@@ -177,13 +176,13 @@ selected.
 
 User management requires the Neo4j store. On the first start with no users, the
 app shows a setup screen that creates the single owner account. After that,
-every API request and Codespaces proxy request requires a signed-in session;
+every API request requires a signed-in session;
 agent bearer tokens keep their existing scoped access.
 
 | Role | Access |
 | --- | --- |
 | `viewer` | Read the backlog, models, monitoring, and graph views |
-| `member` | Viewer access plus backlog, model, Codespaces, and GitHub mutations |
+| `member` | Viewer access plus backlog, model, and GitHub mutations |
 | `admin` | Member access plus secrets, vault, agent tokens, and user management |
 | `owner` | Everything, including admin management and owner password reset |
 
@@ -232,26 +231,9 @@ data in the offline volume is preserved. The local default password is
 | `mise run offline:logs` | Follow local Neo4j logs |
 
 The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
-home tunnel or the dev instance. Codespaces use the same local Docker daemon
-and offline Neo4j; build the image with `mise run ide:build` before creating one.
+home tunnel or the dev instance.
 
-## Codespaces (backend)
-
-> Codespaces is retired in favor of the Agents workspace. The Codespaces tab has
-> been removed from the web UI. The backend API and `/codespaces/<id>/` proxy
-> remain for compatibility; use Agents for workspace, preview, and terminal. Do
-> not add new Codespaces features.
-
-The Codespaces backend manages isolated VS Code environments. Each
-codespace is a separate code-server container with its own workspace,
-code-server, and OpenCode volumes. The image includes OpenCode and the
-`sst-dev.opencode` extension.
-
-Build the image once:
-
-```sh
-mise run ide:build
-```
+## GitHub sign-in
 
 Connect GitHub from the Agents workspace (or call the GitHub API directly).
 With `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` set from a GitHub OAuth App,
@@ -261,36 +243,8 @@ Forge, and signs in with one click. Register the app callback URL
 `GITHUB_OAUTH_REDIRECT_URI`). Without the secret, the same flow uses GitHub's
 device flow (set the ID and enable Device Flow); a personal access token remains
 available as a fallback. The token is stored encrypted in Neo4j; the browser
-never receives it. The codespace API lists repositories the
-account can access; pass a repo and branch, or create an empty workspace. The
-Forge clones the repo into the new volume and opens it. `GITHUB_TOKEN` remains
-available as a server-side fallback for automation and is labeled as the server
-account.
-
-Each codespace supports:
-
-- Open, start, and stop
-- Rename and description edits
-- Delete, which removes the container and its workspace, code-server, and
-  OpenCode volumes
-- Repository and branch metadata
-
-New codespaces start with the dark high contrast theme, a visible
-File/Edit/View/Terminal menu bar, the default terminal font, and 100% zoom.
-Terminal GPU acceleration is disabled so the web terminal uses the DOM renderer
-and honors the font size instead of falling back to a tiny canvas font.
-
-The Forge API manages containers with the host Docker CLI. It assigns a random
-loopback port per codespace and proxies it same-origin at
-`/codespaces/<id>/`; the workspace iframe uses that relative path. Containers
-and volumes are named `forge-cs-<id>-*` and labeled `forge.codespace=<id>`.
-Metadata is stored in Neo4j as `(:IdeWorkspace)` with the volume names, port,
-repo, and timestamps; only the reference is stored, not the workspace contents.
-
-One codespace may run at a time by default. Creating, starting, or opening
-another returns a conflict until the running one is stopped. Each container is
-started with `--memory 3g --cpus 2 --pids-limit 512` so a build cannot starve
-the Forge host.
+never receives it. `GITHUB_TOKEN` remains available as a server-side fallback
+for automation and is labeled as the server account.
 
 | Variable | Meaning |
 | --- | --- |
@@ -299,11 +253,6 @@ the Forge host.
 | `GITHUB_OAUTH_REDIRECT_URI` | OAuth callback; defaults to `http://127.0.0.1:3001/api/github/oauth/callback` |
 | `GITHUB_OAUTH_SCOPES` | Scopes requested by OAuth and device flow; defaults to `repo read:org` |
 | `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account takes precedence |
-| `IDE_IMAGE` | Codespace image; defaults to `forge-ide-ide:latest` |
-| `IDE_MAX_RUNNING` | Maximum running codespaces; defaults to `1` |
-| `IDE_MEMORY_LIMIT` | Per-container memory limit; defaults to `3g` |
-| `IDE_CPU_LIMIT` | Per-container CPU limit; defaults to `2` |
-| `IDE_PIDS_LIMIT` | Per-container PID limit; defaults to `512` |
 
 To enable one-click sign-in, create a GitHub OAuth App (Settings → Developer
 settings → OAuth Apps → New OAuth App), set its authorization callback URL to
@@ -317,25 +266,6 @@ lives in `data/github-auth.key` (mode `0600`) and is created on first sign-in.
 Back up the data volume together with that key, or sign in again after restoring
 the database. The account dialog shows whether GitHub is using a signed-in
 account or the server `GITHUB_TOKEN`.
-
-Codespaces require the native Forge API (host Docker CLI) and the Neo4j store.
-They do not work when the Forge API runs inside the app container without Docker
-access. The containers bind only to `127.0.0.1` and use `--auth none`; the Forge
-proxies them same-origin at `/codespaces/<id>/`, so they inherit the Forge's
-authentication gate (for example Cloudflare Access). Treat a codespace terminal
-as a shell in that workspace. OpenCode authentication and sessions persist in each
-codespace's OpenCode volume; run `opencode auth login` in the IDE terminal on
-first use.
-
-To build the image manually:
-
-```sh
-docker build -f ide/Dockerfile -t forge-ide-ide:latest .
-```
-
-The old single-IDE `compose.ide.yaml` and `forge-ide_*` volumes are no longer
-used by Codespaces; remove them with Docker if you no longer need
-them.
 
 ## Agent host
 
@@ -384,8 +314,8 @@ Tests: `mise run agent-host:test` (unit). Run the Docker integration test with
 `AGENT_HOST_TEST_DOCKER=1 mise run agent-host:test`.
 
 Forge integration (M3): set `AGENT_HOST_URL=http://192.168.1.12:3003`,
-`AGENT_HOST_TOKEN`, and `AGENT_WORKSPACES_ENABLED=true` in the Forge env;
-`CODESPACES_ENABLED` defaults to on. `AGENT_DEFAULT_REPO` optionally overrides
+`AGENT_HOST_TOKEN`, and `AGENT_WORKSPACES_ENABLED=true` in the Forge env.
+`AGENT_DEFAULT_REPO` optionally overrides
 the default clone target (`trentluce-personal/application-workbench`). Forge
 also writes the Workbench MCP `.secrets` from the `Forge` environment into the
 cloned repo, stores `(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*`
@@ -849,11 +779,6 @@ Optional environment variables for the API:
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://127.0.0.1:3001/api/github/oauth/callback` | OAuth callback registered on the GitHub OAuth App |
 | `GITHUB_OAUTH_SCOPES` | `repo read:org` | Scopes requested during OAuth or device-flow sign-in |
 | `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories |
-| `IDE_IMAGE` | `forge-ide-ide:latest` | Codespace image used by Docker |
-| `IDE_MAX_RUNNING` | `1` | Maximum running codespaces |
-| `IDE_MEMORY_LIMIT` | `3g` | Per-container memory limit |
-| `IDE_CPU_LIMIT` | `2` | Per-container CPU limit |
-| `IDE_PIDS_LIMIT` | `512` | Per-container PID limit |
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
 | `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |

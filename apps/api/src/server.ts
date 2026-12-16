@@ -13,7 +13,6 @@ import { resolveBacklogEnvironment, type EventSink } from './backlog-events.ts';
 import type { BacklogStore } from './backlog-store.ts';
 import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
-import { createCodespaceService } from './codespaces.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
@@ -54,7 +53,7 @@ const mime: Record<string, string> = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
-type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'hostops' | 'browser' | 'vault' | 'codespaces' | 'graph' | 'github';
+type LiveDomain = 'backlog' | 'models' | 'secrets' | 'release' | 'hostops' | 'browser' | 'vault' | 'graph' | 'github';
 function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
@@ -69,7 +68,6 @@ function liveDomains(path: string): LiveDomain[] {
   }
   if (/^\/api\/(agent\/)?secrets(\/|$)/.test(path)) return ['secrets'];
   if (/^\/api\/vault(\/|$)/.test(path)) return ['vault'];
-  if (/^\/api\/codespaces(\/|$)/.test(path)) return ['codespaces'];
   if (/^\/api\/github(\/|$)/.test(path)) return ['github'];
   return [];
 }
@@ -405,59 +403,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     auth: backlog.githubAuth,
     keyPath: resolve(dirname(options.dbPath), 'github-auth.key'),
   });
-  const codespaces = createCodespaceService(backlog.codespaces, env, () => github.token());
-  function codespacePath(pathname: string): { id: string; rest: string } | null {
-    const match = /^\/codespaces\/([0-9a-f-]{36})(\/.*)?$/.exec(pathname);
-    if (!match) return null;
-    return { id: match[1]!, rest: match[2] ?? '/' };
-  }
-  async function proxyCodespaceHttp(request: IncomingMessage, response: ServerResponse, id: string, rest: string, search: string): Promise<void> {
-    const port = await codespaces.proxyTarget(id);
-    const proxy = httpRequest({
-      hostname: '127.0.0.1',
-      port,
-      path: `${rest}${search}`,
-      method: request.method,
-      headers: request.headers,
-    });
-    proxy.setTimeout(120_000, () => proxy.destroy(new Error('Codespace proxy timed out.')));
-    proxy.on('response', (upstream) => {
-      response.writeHead(upstream.statusCode ?? 502, upstream.headers);
-      upstream.pipe(response);
-    });
-    proxy.on('error', (error) => {
-      if (response.headersSent) response.destroy(error);
-      else json(response, 502, { error: 'The codespace is not reachable.' });
-    });
-    request.on('aborted', () => proxy.destroy());
-    request.pipe(proxy);
-  }
-  function proxyCodespaceUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, id: string, rest: string, search: string): void {
-    void (async () => {
-      let port: number;
-      try {
-        port = await codespaces.proxyTarget(id);
-      } catch {
-        socket.destroy();
-        return;
-      }
-      const target = netConnect(port, '127.0.0.1');
-      target.setTimeout(120_000, () => target.destroy());
-      target.on('connect', () => {
-        target.write(`${request.method} ${rest}${search} HTTP/${request.httpVersion}\r\n`);
-        for (let index = 0; index < request.rawHeaders.length; index += 2) {
-          target.write(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}\r\n`);
-        }
-        target.write('\r\n');
-        if (head.length) target.write(head);
-        target.pipe(socket);
-        socket.pipe(target);
-      });
-      target.on('error', () => socket.destroy());
-      socket.on('error', () => target.destroy());
-      socket.on('close', () => target.destroy());
-    })();
-  }
   const secrets = backlog.secrets
     ? new SecretsService(backlog.secrets, {
         keyPath: secretsKeyPath,
@@ -541,7 +486,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const agentHostToken = env.AGENT_HOST_TOKEN?.trim() ?? '';
   const agentHostClient = agentHostUrl && agentHostToken ? new AgentHostClient(agentHostUrl, agentHostToken) : undefined;
   const agentWorkspacesEnabled = env.AGENT_WORKSPACES_ENABLED === 'true';
-  const codespacesEnabled = env.CODESPACES_ENABLED !== 'false';
   const agentDefaultRepo = env.AGENT_DEFAULT_REPO === undefined
     ? undefined
     : env.AGENT_DEFAULT_REPO.trim() || null;
@@ -810,14 +754,13 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         return json(response, 200, { user });
       }
       const isApiPath = url.pathname === '/api' || url.pathname.startsWith('/api/');
-      const codespaceProxy = codespacesEnabled ? codespacePath(url.pathname) : null;
-      const protectedPath = Boolean(codespaceProxy) || url.pathname.startsWith('/preview/') || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
+      const protectedPath = url.pathname.startsWith('/preview/') || (isApiPath && !url.pathname.startsWith('/api/agent/') && !authPublicPath(url.pathname));
       let currentUser: ForgeUserRecord | null = null;
       if (authEnabled && protectedPath) {
         currentUser = await requireAuth().authenticate(sessionToken(request));
         if (!currentUser) throw new HttpError(401, 'Sign in to continue.');
         if (currentUser.mustChangePassword) throw new HttpError(403, 'Change your password to continue.');
-        requireAuth().requireCapability(currentUser, codespaceProxy ? 'write' : requiredCapability(method, url.pathname));
+        requireAuth().requireCapability(currentUser, requiredCapability(method, url.pathname));
       }
       if (url.pathname === '/api/admin/users' && (method === 'GET' || method === 'POST')) {
         const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
@@ -854,15 +797,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         requireAuth().requireCapability(actor, 'admin');
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
         return json(response, 200, { audit: await requireAuth().audits(limit) });
-      }
-      if (codespaceProxy) {
-        if (url.pathname === `/codespaces/${codespaceProxy.id}`) {
-          response.writeHead(302, { Location: `/codespaces/${codespaceProxy.id}/${url.search}`, 'Cache-Control': 'no-store' });
-          response.end();
-          return;
-        }
-        await proxyCodespaceHttp(request, response, codespaceProxy.id, codespaceProxy.rest, url.search);
-        return;
       }
       if (url.pathname === '/api/events' && method === 'GET') {
         response.writeHead(200, {
@@ -925,69 +859,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           errorRedirect(response, request, github.abortWebFlow(state), cause instanceof HttpError ? cause.message : 'GitHub sign-in failed.');
         }
         return;
-      }
-      if (codespacesEnabled && url.pathname === '/api/codespaces' && method === 'GET') {
-        json(response, 200, { codespaces: await codespaces.list() });
-        return;
-      }
-      if (codespacesEnabled && url.pathname === '/api/codespaces' && method === 'POST') {
-        const input = await body(request) as {
-          name?: unknown;
-          description?: unknown;
-          repo?: { fullName?: unknown; branch?: unknown; defaultBranch?: unknown };
-        };
-        json(response, 201, {
-          codespace: await codespaces.create({
-            name: typeof input.name === 'string' ? input.name : '',
-            ...(typeof input.description === 'string' ? { description: input.description } : {}),
-            ...(input.repo && typeof input.repo.fullName === 'string' ? {
-              repo: {
-                fullName: input.repo.fullName,
-                ...(typeof input.repo.branch === 'string' ? { branch: input.repo.branch } : {}),
-                ...(typeof input.repo.defaultBranch === 'string' ? { defaultBranch: input.repo.defaultBranch } : {}),
-              },
-            } : {}),
-          }),
-        });
-        return;
-      }
-      const codespaceMatch = codespacesEnabled
-        ? /^\/api\/codespaces\/([0-9a-f-]{36})(?:\/(start|stop|open))?$/.exec(url.pathname)
-        : null;
-      if (codespaceMatch) {
-        const codespaceId = codespaceMatch[1]!;
-        const action = codespaceMatch[2];
-        if (!action && method === 'GET') {
-          json(response, 200, { codespace: await codespaces.get(codespaceId) });
-          return;
-        }
-        if (!action && method === 'PATCH') {
-          const input = await body(request) as { name?: unknown; description?: unknown };
-          json(response, 200, {
-            codespace: await codespaces.update(codespaceId, {
-              ...(typeof input.name === 'string' ? { name: input.name } : {}),
-              ...(typeof input.description === 'string' ? { description: input.description } : {}),
-            }),
-          });
-          return;
-        }
-        if (!action && method === 'DELETE') {
-          await codespaces.remove(codespaceId);
-          json(response, 204);
-          return;
-        }
-        if (action === 'start' && method === 'POST') {
-          json(response, 200, { codespace: await codespaces.start(codespaceId) });
-          return;
-        }
-        if (action === 'stop' && method === 'POST') {
-          json(response, 200, { codespace: await codespaces.stop(codespaceId) });
-          return;
-        }
-        if (action === 'open' && method === 'POST') {
-          json(response, 200, { codespace: await codespaces.open(codespaceId) });
-          return;
-        }
       }
       if (url.pathname === '/api/ledger/sessions' && method === 'GET') {
         json(response, 200, { sessions: await requireLedger().listSessions(validateLedgerFilter(url.searchParams, 'session')) });
@@ -1957,16 +1828,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const host = requestHost(request);
         if (agentHost && host === agentHost) throw new Error('Agent host.');
         const url = new URL(request.url || '/', 'http://localhost');
-        const codespace = codespacesEnabled ? codespacePath(url.pathname) : null;
-        if (codespace) {
-          if (authEnabled) {
-            const user = await requireAuth().authenticate(sessionToken(request));
-            if (!user) throw new Error('Sign in required.');
-            requireAuth().requireCapability(user, 'write');
-          }
-          proxyCodespaceUpgrade(request, socket, head, codespace.id, codespace.rest, url.search);
-          return;
-        }
         if (agentWorkspacesEnabled && agentHostClient && agentHostUrl && (url.pathname.startsWith('/api/agents/') || url.pathname.startsWith('/preview/'))) {
           if (authEnabled) {
             const user = await requireAuth().authenticate(sessionToken(request));

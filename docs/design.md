@@ -30,8 +30,7 @@ The broad workspace types still differ:
 - **Graph monitoring** is a read-only, viewport-bound dashboard: a compact toolbar,
   summary cards, status pills, and count breakdown bars.
 - **Secrets, Agents, and Admin** reuse the same shell, palette, controls, and
-  motion language. Codespaces is retired in favor of Agents; its tab has been
-  removed from the web UI.
+  motion language.
 
 Extend the nearest existing pattern. New surfaces should reuse the semantic
 tokens below rather than adding one-off hex values.

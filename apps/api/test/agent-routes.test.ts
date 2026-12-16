@@ -10,7 +10,7 @@ import { openStore } from '../src/store.ts';
 import type { BacklogStore } from '../src/backlog-store.ts';
 import { close, fakeAgentHost, FakeAgentStore, listen } from './helpers.ts';
 
-test('manages and proxies agent workspaces with Codespaces disabled', async (t) => {
+test('manages and proxies agent workspaces', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-routes-'));
   const dbPath = join(directory, 'test.sqlite');
   const modelPath = join(directory, 'model.json');
@@ -19,7 +19,6 @@ test('manages and proxies agent workspaces with Codespaces disabled', async (t) 
   const agentPort = await listen(agentHost);
   const env = {
     AGENT_WORKSPACES_ENABLED: 'true',
-    CODESPACES_ENABLED: 'false',
     AGENT_HOST_URL: `http://127.0.0.1:${agentPort}`,
     AGENT_HOST_TOKEN: 'secret',
     GITHUB_TOKEN: 'test-token',
@@ -53,8 +52,6 @@ test('manages and proxies agent workspaces with Codespaces disabled', async (t) 
     close(agentHost);
     await rm(directory, { recursive: true, force: true });
   });
-
-  assert.equal((await request('/api/codespaces')).status, 404);
 
   const created = await request('/api/agents', 'POST', { name: 'demo' });
   assert.equal(created.status, 201);
@@ -97,7 +94,6 @@ test('accepts multi-repository agents and validates repository input', async (t)
   const agentPort = await listen(agentHost);
   const env = {
     AGENT_WORKSPACES_ENABLED: 'true',
-    CODESPACES_ENABLED: 'false',
     AGENT_HOST_URL: `http://127.0.0.1:${agentPort}`,
     AGENT_HOST_TOKEN: 'secret',
     GITHUB_TOKEN: 'test-token',

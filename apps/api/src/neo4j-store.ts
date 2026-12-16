@@ -12,7 +12,7 @@ import {
   type BacklogEventType,
 } from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
-import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore, BacklogStore, Codespace, CodespaceCreate, CodespacePatch, CodespaceStore, SchemaApplyResult } from './backlog-store.ts';
+import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore, BacklogStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
@@ -38,7 +38,6 @@ export interface Neo4jConfig {
 
 export interface Neo4jBacklogStore extends BacklogStore {
   ready(): Promise<void>;
-  codespaces: CodespaceStore;
   agentWorkspaces: AgentWorkspaceStore;
   agentSessions: AgentSessionStore;
   ledger: SessionLedgerStore;
@@ -171,33 +170,6 @@ function constraintFailure(error: unknown): { code: string; message: string } {
 function tagNameConflict(error: unknown): boolean {
   const { code, message } = constraintFailure(error);
   return code.includes('ConstraintValidationFailed') && message.includes('BacklogTag') && message.includes('nameKey');
-}
-
-function codespaceFrom(value: unknown): Codespace {
-  const p = properties(value);
-  return {
-    id: String(p.id),
-    name: String(p.name),
-    description: p.description == null ? '' : String(p.description),
-    containerName: String(p.containerName),
-    workspaceVolume: String(p.workspaceVolume),
-    codeVolume: String(p.codeVolume),
-    opencodeVolume: String(p.opencodeVolume),
-    port: Number(p.port ?? 0),
-    folder: String(p.folder ?? '/workspace'),
-    repoFullName: p.repoFullName == null ? null : String(p.repoFullName),
-    repoUrl: p.repoUrl == null ? null : String(p.repoUrl),
-    repoBranch: p.repoBranch == null ? null : String(p.repoBranch),
-    createdAt: String(p.createdAt),
-    updatedAt: String(p.updatedAt),
-    lastOpenedAt: p.lastOpenedAt == null ? null : String(p.lastOpenedAt),
-  };
-}
-
-function codespaceConflict(error: unknown): boolean {
-  const { code, message } = constraintFailure(error);
-  return code.includes('ConstraintValidationFailed') && message.includes('IdeWorkspace')
-    && (message.includes('nameKey') || message.includes('id') || message.includes('containerName') || message.includes('volume'));
 }
 
 function parseAgentWorkspaceRepos(p: Record<string, unknown>): AgentWorkspaceRepo[] {
@@ -798,7 +770,6 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
     try { return await work(); }
     catch (error) {
       if (tagNameConflict(error)) throw new HttpError(400, 'A tag with that name already exists.');
-      if (codespaceConflict(error)) throw new HttpError(400, 'A codespace with that name already exists.');
       if (agentWorkspaceConflict(error)) throw new HttpError(400, 'An agent workspace with that name already exists.');
       if (vaultConfigConflict(error)) throw new HttpError(409, 'A master password is already set.');
       if (secretEnvironmentConflict(error)) throw new HttpError(400, 'An environment with that name already exists.');
@@ -870,20 +841,6 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         `, { id }));
         if (!result.records.length) throw new HttpError(404, 'Task not found.');
         return taskFrom(result.records[0]!.get('t'), result.records[0]!.get('tagIds'), result.records[0]!.get('todos'), result.records[0]!.get('blockedBy'));
-      } finally { await current.close(); }
-    });
-  }
-
-  async function readCodespace(id: string): Promise<Codespace> {
-    return run(async () => {
-      const current = session();
-      try {
-        const result = await current.executeRead(tx => tx.run(
-          'MATCH (w:IdeWorkspace {id:$id}) WHERE w.deletedAt IS NULL AND w.containerName IS NOT NULL RETURN w LIMIT 1',
-          { id },
-        ));
-        if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
-        return codespaceFrom(result.records[0]!.get('w'));
       } finally { await current.close(); }
     });
   }
@@ -1595,105 +1552,6 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           });
         } finally { await current.close(); }
       });
-    },
-
-    codespaces: {
-      list() {
-        return run(async () => {
-          const current = session();
-          try {
-            const result = await current.executeRead(tx => tx.run(
-              'MATCH (w:IdeWorkspace) WHERE w.deletedAt IS NULL AND w.containerName IS NOT NULL RETURN w ORDER BY w.nameKey',
-            ));
-            return result.records.map(record => codespaceFrom(record.get('w')));
-          } finally { await current.close(); }
-        });
-      },
-
-      get(id: string) {
-        return readCodespace(id);
-      },
-
-      create(input: CodespaceCreate) {
-        return run(async () => {
-          const current = session();
-          try {
-            const now = new Date().toISOString();
-            const result = await current.executeWrite(tx => tx.run(`
-              CREATE (w:IdeWorkspace {
-                id:$id, name:$name, nameKey:$nameKey, description:$description,
-                containerName:$containerName, workspaceVolume:$workspaceVolume,
-                codeVolume:$codeVolume, opencodeVolume:$opencodeVolume,
-                port:$port, folder:$folder,
-                repoFullName:$repoFullName, repoUrl:$repoUrl, repoBranch:$repoBranch,
-                createdAt:$now, updatedAt:$now, lastOpenedAt:$now
-              })
-              RETURN w
-            `, {
-              id: input.id,
-              name: input.name,
-              nameKey: input.name.toLowerCase(),
-              description: input.description,
-              containerName: input.containerName,
-              workspaceVolume: input.workspaceVolume,
-              codeVolume: input.codeVolume,
-              opencodeVolume: input.opencodeVolume,
-              port: input.port,
-              folder: input.folder,
-              repoFullName: input.repoFullName,
-              repoUrl: input.repoUrl,
-              repoBranch: input.repoBranch,
-              now,
-            }));
-            return codespaceFrom(result.records[0]!.get('w'));
-          } finally { await current.close(); }
-        });
-      },
-
-      update(id: string, patch: CodespacePatch) {
-        return run(async () => {
-          const previous = await readCodespace(id);
-          const name = patch.name ?? previous.name;
-          const nameKey = name.toLowerCase();
-          const description = patch.description ?? previous.description;
-          const port = patch.port ?? previous.port;
-          const folder = patch.folder ?? previous.folder;
-          const lastOpenedAt = patch.lastOpenedAt ?? previous.lastOpenedAt;
-          const current = session();
-          try {
-            const result = await current.executeWrite(async (tx) => {
-              const collision = await tx.run(
-                'MATCH (w:IdeWorkspace {nameKey:$nameKey}) WHERE w.id <> $id AND w.deletedAt IS NULL RETURN w LIMIT 1',
-                { nameKey, id },
-              );
-              if (collision.records.length) throw new HttpError(400, 'A codespace with that name already exists.');
-              return tx.run(`
-                MATCH (w:IdeWorkspace {id:$id})
-                SET w.name=$name, w.nameKey=$nameKey, w.description=$description,
-                    w.port=$port, w.folder=$folder, w.lastOpenedAt=$lastOpenedAt,
-                    w.updatedAt=$now
-                RETURN w
-              `, { id, name, nameKey, description, port, folder, lastOpenedAt, now: new Date().toISOString() });
-            });
-            return codespaceFrom(result.records[0]!.get('w'));
-          } finally { await current.close(); }
-        });
-      },
-
-      remove(id: string) {
-        return run(async () => {
-          const current = session();
-          try {
-            const now = new Date().toISOString();
-            const result = await current.executeWrite(tx => tx.run(`
-              MATCH (w:IdeWorkspace {id:$id}) WHERE w.deletedAt IS NULL
-              SET w.deletedAt=$now, w.updatedAt=$now, w.nameKey=$nameKey
-              RETURN w
-            `, { id, now, nameKey: `deleted:${id}` }));
-            if (!result.records.length) throw new HttpError(404, 'Codespace not found.');
-          } finally { await current.close(); }
-        });
-      },
     },
 
     agentWorkspaces: {

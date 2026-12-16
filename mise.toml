@@ -65,10 +65,6 @@ run = "docker compose down"
 description = "Follow container logs"
 run = "docker compose logs --follow --tail 100"
 
-[tasks."ide:build"]
-description = "Build the VS Code codespace image"
-run = "docker build -f ide/Dockerfile -t forge-ide-ide:latest ."
-
 [tasks."agent:build"]
 description = "Build the agent workspace runtime image"
 run = "docker build -f agent/Dockerfile -t forge-agent-runtime:latest ."

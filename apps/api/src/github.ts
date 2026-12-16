@@ -247,7 +247,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     if (stored) return stored.token;
     const envToken = env.GITHUB_TOKEN?.trim() ?? '';
     if (envToken) return envToken;
-    throw new HttpError(503, 'GitHub is not connected. Connect a GitHub account in Codespaces.');
+    throw new HttpError(503, 'GitHub is not connected. Connect a GitHub account in Agents.');
   }
 
   async function repos(page = 1, perPage = 100): Promise<GitHubRepo[]> {
