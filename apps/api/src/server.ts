@@ -46,6 +46,7 @@ import { exportModel, modelSchemaStatements } from './model-export.ts';
 import { calendarEventInput, calendarTodoInput } from './calendar-input.ts';
 import type { CalendarEventInput, CalendarTodoInput } from './calendar-store.ts';
 import { HttpError, id, projectInput, tagInput, type TagInput, taskInput } from './validation.ts';
+import { validateLedgerFilter, validateLedgerSessionInput, validateLedgerTaskInput, validateLedgerTaskPatch } from './session-ledger.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const mime: Record<string, string> = {
@@ -280,6 +281,11 @@ function bearerToken(request: IncomingMessage): string {
   const token = header.slice('Bearer '.length).trim();
   if (!token) throw new HttpError(401, 'Agent token is required.');
   return token;
+}
+
+function pathParam(value: string): string {
+  try { return decodeURIComponent(value); }
+  catch { throw new HttpError(400, 'Invalid path parameter.'); }
 }
 
 function sessionToken(request: IncomingMessage): string | null {
@@ -548,6 +554,10 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function requireAgentWorkspaces(): AgentWorkspaceService {
     if (!agentWorkspaces) throw new HttpError(503, 'Agent workspaces are not configured.');
     return agentWorkspaces;
+  }
+  function requireLedger() {
+    if (!backlog.ledger) throw new HttpError(503, 'The session ledger requires the Neo4j store.');
+    return backlog.ledger;
   }
   const vault = backlog.vault ? new VaultService(backlog.vault) : undefined;
   const authPersistence = options.authStore ?? backlog.auth;
@@ -979,6 +989,24 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
           return;
         }
       }
+      if (url.pathname === '/api/ledger/sessions' && method === 'GET') {
+        json(response, 200, { sessions: await requireLedger().listSessions(validateLedgerFilter(url.searchParams, 'session')) });
+        return;
+      }
+      const ledgerSessionMatch = /^\/api\/ledger\/sessions\/([^/]+)$/.exec(url.pathname);
+      if (ledgerSessionMatch && method === 'GET') {
+        json(response, 200, { session: await requireLedger().getSession(pathParam(ledgerSessionMatch[1]!)) });
+        return;
+      }
+      if (url.pathname === '/api/ledger/tasks' && method === 'GET') {
+        json(response, 200, { tasks: await requireLedger().listTasks(validateLedgerFilter(url.searchParams, 'task')) });
+        return;
+      }
+      const ledgerTaskMatch = /^\/api\/ledger\/tasks\/([^/]+)$/.exec(url.pathname);
+      if (ledgerTaskMatch && method === 'GET') {
+        json(response, 200, { task: await requireLedger().getTask(pathParam(ledgerTaskMatch[1]!)) });
+        return;
+      }
       if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'GET') {
         json(response, 200, await requireAgentWorkspaces().list());
         return;
@@ -1337,6 +1365,72 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const { id: taskId } = await resolveAgentTask(agentTaskMatch[1]!);
         const task = await backlog.updateTask(taskId, taskInput(await body(request), true));
         await agentAudit(record, request, 'backlog.task.update', null, 1);
+        return json(response, 200, { task });
+      }
+      if (url.pathname === '/api/agent/ledger/sessions' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
+        const sessions = await requireLedger().listSessions(validateLedgerFilter(url.searchParams, 'session'));
+        await agentAudit(record, request, 'ledger.sessions.list', null, sessions.length);
+        return json(response, 200, { sessions });
+      }
+      const agentLedgerSessionMatch = /^\/api\/agent\/ledger\/sessions\/([^/]+)$/.exec(url.pathname);
+      if (agentLedgerSessionMatch && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
+        const session = await requireLedger().getSession(pathParam(agentLedgerSessionMatch[1]!));
+        await agentAudit(record, request, 'ledger.session.get', null, 1);
+        return json(response, 200, { session });
+      }
+      if (url.pathname === '/api/agent/ledger/sessions' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const session = await requireLedger().upsertSession(validateLedgerSessionInput(await body(request)));
+        await agentAudit(record, request, 'ledger.session.write', null, 1);
+        return json(response, 201, { session });
+      }
+      if (agentLedgerSessionMatch && method === 'PATCH') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const current = await requireLedger().getSession(pathParam(agentLedgerSessionMatch[1]!));
+        const session = await requireLedger().upsertSession(validateLedgerSessionInput({
+          ...current,
+          ...(await body(request) as Record<string, unknown>),
+          id: current.id,
+        }));
+        await agentAudit(record, request, 'ledger.session.update', null, 1);
+        return json(response, 200, { session });
+      }
+      if (url.pathname === '/api/agent/ledger/tasks' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
+        const tasks = await requireLedger().listTasks(validateLedgerFilter(url.searchParams, 'task'));
+        await agentAudit(record, request, 'ledger.tasks.list', null, tasks.length);
+        return json(response, 200, { tasks });
+      }
+      const agentLedgerTaskMatch = /^\/api\/agent\/ledger\/tasks\/([^/]+)(?:\/(summary))?$/.exec(url.pathname);
+      if (agentLedgerTaskMatch && method === 'GET' && !agentLedgerTaskMatch[2]) {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
+        const task = await requireLedger().getTask(pathParam(agentLedgerTaskMatch[1]!));
+        await agentAudit(record, request, 'ledger.task.get', null, 1);
+        return json(response, 200, { task });
+      }
+      if (url.pathname === '/api/agent/ledger/tasks' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const task = await requireLedger().upsertTask(validateLedgerTaskInput(await body(request)));
+        await agentAudit(record, request, 'ledger.task.write', null, 1);
+        return json(response, 201, { task });
+      }
+      if (agentLedgerTaskMatch && method === 'PATCH' && !agentLedgerTaskMatch[2]) {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const task = await requireLedger().updateTask(
+          pathParam(agentLedgerTaskMatch[1]!),
+          validateLedgerTaskPatch(await body(request)),
+        );
+        await agentAudit(record, request, 'ledger.task.update', null, 1);
+        return json(response, 200, { task });
+      }
+      if (agentLedgerTaskMatch && method === 'PATCH' && agentLedgerTaskMatch[2] === 'summary') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const patch = validateLedgerTaskPatch(await body(request));
+        if (!('summary' in patch)) throw new HttpError(400, 'Summary is required.');
+        const task = await requireLedger().updateTask(pathParam(agentLedgerTaskMatch[1]!), patch);
+        await agentAudit(record, request, 'ledger.task.summary', null, 1);
         return json(response, 200, { task });
       }
       if (url.pathname === '/api/agent/models' && method === 'GET') {

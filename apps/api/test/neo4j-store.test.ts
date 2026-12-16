@@ -6,7 +6,8 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import neo4j from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
-import { agentWorkspaceFrom, hostAuditFrom, hostAuditParams, openNeo4jBacklogStore, releaseAuditFrom, releaseAuditParams } from '../src/neo4j-store.ts';
+import { agentWorkspaceFrom, hostAuditFrom, hostAuditParams, ledgerSessionFrom, ledgerTaskFrom, openNeo4jBacklogStore, releaseAuditFrom, releaseAuditParams } from '../src/neo4j-store.ts';
+import { backlogSchemaStatements } from '../src/backlog-schema.ts';
 import { assert } from './expected-v3.ts';
 
 const uri = process.env.NEO4J_TEST_URI;
@@ -63,6 +64,127 @@ test('parses multi-repository agent workspace properties and legacy rows', () =>
   assert.equal(legacy.harnessRepoFullName, 'trentluce-personal/home-monitoring');
   assert.equal(legacy.harnessRepoBranch, 'dev');
   assert.equal(legacy.repoFullName, 'trentluce-personal/home-monitoring');
+});
+
+test('parses ledger properties and declares ledger schema', () => {
+  const task = ledgerTaskFrom({ properties: {
+    id: 'task-1',
+    key: 'session-1:ledger',
+    sessionId: 'session-1',
+    slug: 'ledger',
+    title: 'Build the ledger',
+    status: 'blocked',
+    summary: 'Waiting on review.',
+    backlogTaskId: '3a0d48b8-0c69-4111-9fab-223810caf144',
+    workspaceId: 'workspace-1',
+    blockersJson: JSON.stringify(['Review pending']),
+    reposJson: JSON.stringify([{ fullName: 'trentluce-personal/home-monitoring', branch: 'agent/task' }]),
+    branchesJson: JSON.stringify([{ repo: 'trentluce-personal/home-monitoring', name: 'agent/task' }]),
+    pullRequestsJson: JSON.stringify([{ repo: 'trentluce-personal/home-monitoring', number: 42, state: 'open' }]),
+    artifactsJson: JSON.stringify([{ kind: 'doc', ref: 'docs/session-ledger.md' }]),
+    createdAt: 'now',
+    updatedAt: 'later',
+  } });
+  assert.equal(task.id, 'task-1');
+  assert.equal(task.status, 'blocked');
+  assert.deepEqual(task.blockers, ['Review pending']);
+  assert.equal(task.repos[0]?.fullName, 'trentluce-personal/home-monitoring');
+  assert.equal(task.branches[0]?.name, 'agent/task');
+  assert.equal(task.pullRequests[0]?.number, 42);
+  assert.equal(task.artifacts[0]?.kind, 'doc');
+
+  const session = ledgerSessionFrom({ properties: {
+    id: 'session-1',
+    title: 'Ledger session',
+    status: 'active',
+    summary: 'Building the ledger.',
+    workspaceId: 'workspace-1',
+    agent: 'feature-implementer',
+    startedAt: 'start',
+    createdAt: 'start',
+    updatedAt: 'later',
+  } }, [task]);
+  assert.equal(session.tasks?.[0]?.id, 'task-1');
+  assert.equal(session.workspaceId, 'workspace-1');
+
+  const schema = backlogSchemaStatements.join('\n');
+  for (const label of ['LedgerSession', 'LedgerTask', 'LedgerRepo', 'LedgerBranch', 'LedgerPullRequest', 'LedgerArtifact']) {
+    assert.match(schema, new RegExp(label));
+  }
+});
+
+test('Neo4j ledger store links sessions, tasks, repos, branches, pull requests, and artifacts', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {
+  const store = openNeo4jBacklogStore({
+    uri: uri!,
+    user: process.env.NEO4J_TEST_USER ?? 'neo4j',
+    password: password!,
+    database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j',
+  });
+  await store.ready();
+  const suffix = randomUUID();
+  const sessionId = `ledger-session-${suffix}`;
+  const taskId = randomUUID();
+  const driver = neo4j.driver(
+    uri!,
+    neo4j.auth.basic(process.env.NEO4J_TEST_USER ?? 'neo4j', password!),
+    { disableLosslessIntegers: true },
+  );
+  t.after(async () => {
+    const session = driver.session({ database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j' });
+    try {
+      await session.run('MATCH (s:LedgerSession {id:$id}) OPTIONAL MATCH (s)-[:HAS_TASK]->(t:LedgerTask) DETACH DELETE s, t', { id: sessionId });
+    } finally {
+      await session.close();
+    }
+    await driver.close();
+    await store.close();
+  });
+
+  await store.ledger.upsertSession({
+    id: sessionId,
+    title: 'Ledger integration',
+    status: 'active',
+    summary: 'Integration check.',
+    workspaceId: null,
+    agent: 'test',
+    startedAt: null,
+    endedAt: null,
+  });
+  const task = await store.ledger.upsertTask({
+    id: taskId,
+    sessionId,
+    slug: 'ledger-integration',
+    title: 'Ledger integration',
+    status: 'active',
+    summary: 'Linked model check.',
+    backlogTaskId: null,
+    workspaceId: null,
+    blockers: [],
+    repos: [{ fullName: 'trentluce-personal/home-monitoring', branch: 'agent/task' }],
+    branches: [{ repo: 'trentluce-personal/home-monitoring', name: 'agent/task' }],
+    pullRequests: [{ repo: 'trentluce-personal/home-monitoring', number: 42, state: 'open' }],
+    artifacts: [{ kind: 'doc', ref: 'docs/session-ledger.md' }],
+  });
+  assert.equal(task.id, taskId);
+  const read = driver.session({ database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j' });
+  try {
+    const result = await read.run(`
+      MATCH (s:LedgerSession {id:$sessionId})-[:HAS_TASK]->(t:LedgerTask {id:$taskId})
+      OPTIONAL MATCH (t)-[:TOUCHES_REPO]->(r:LedgerRepo)
+      OPTIONAL MATCH (t)-[:USES_BRANCH]->(b:LedgerBranch)
+      OPTIONAL MATCH (t)-[:HAS_PULL_REQUEST]->(p:LedgerPullRequest)
+      OPTIONAL MATCH (t)-[:HAS_ARTIFACT]->(a:LedgerArtifact)
+      RETURN count(DISTINCT r) AS repos, count(DISTINCT b) AS branches,
+             count(DISTINCT p) AS pulls, count(DISTINCT a) AS artifacts
+    `, { sessionId, taskId });
+    const row = result.records[0]!;
+    assert.equal(Number(row.get('repos')), 1);
+    assert.equal(Number(row.get('branches')), 1);
+    assert.equal(Number(row.get('pulls')), 1);
+    assert.equal(Number(row.get('artifacts')), 1);
+  } finally {
+    await read.close();
+  }
 });
 
 test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {

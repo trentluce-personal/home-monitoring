@@ -8,6 +8,7 @@ import type { HostPersistence } from './hostops-store.ts';
 import type { BrowserProdPersistence } from './browser-prod-store.ts';
 import type { VaultPersistence } from './vault-store.ts';
 import type { CalendarStore } from './calendar-store.ts';
+import type { SessionLedgerStore } from './session-ledger.ts';
 import type { TagInput, TaskInput } from './validation.ts';
 
 export interface Codespace {
@@ -175,6 +176,7 @@ export interface BacklogStore {
   codespaces?: CodespaceStore;
   agentWorkspaces?: AgentWorkspaceStore;
   agentSessions?: AgentSessionStore;
+  ledger?: SessionLedgerStore;
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
   release?: ReleasePersistence;
