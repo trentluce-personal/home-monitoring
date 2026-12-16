@@ -9,6 +9,25 @@ export const asked = { id: 'q1', sessionID: 's1', questions: [
 const history = [{ info: { id: 'm1', role: 'assistant' }, parts: [
   { type: 'text', text: '```js\nlet n = 1;\n```' }, { type: 'reasoning', text: 'Fixture detail', time: { end: 1 } },
 ] }];
+const ledgerTask = {
+  id: 'task-1', key: 'HM-1', sessionId: 'session-1', slug: 'panel-work', title: 'Panel work',
+  status: 'active', summary: 'Making side panels collapsible and resizable.', backlogTaskId: null, workspaceId: 'agent1',
+  blockers: [], repos: [{ fullName: 'trentluce-personal/home-monitoring', branch: 'feature/panels' }],
+  branches: [{ repo: 'trentluce-personal/home-monitoring', name: 'feature/panels' }],
+  pullRequests: [], artifacts: [], createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T01:00:00Z', endedAt: null,
+};
+const ledgerSessions = [
+  {
+    id: 'session-1', title: 'Panel work', status: 'active', summary: 'Working on panel layout.', workspaceId: 'agent1',
+    agent: 'opencode', startedAt: '2026-12-07T00:00:00Z', createdAt: '2026-12-07T00:00:00Z',
+    updatedAt: '2026-12-07T01:00:00Z', endedAt: null, tasks: [ledgerTask],
+  },
+  {
+    id: 'session-2', title: 'Older session', status: 'completed', summary: 'Finished earlier work.', workspaceId: 'agent1',
+    agent: 'opencode', startedAt: '2026-12-06T00:00:00Z', createdAt: '2026-12-06T00:00:00Z',
+    updatedAt: '2026-12-06T02:00:00Z', endedAt: '2026-12-06T02:00:00Z', tasks: [],
+  },
+];
 
 export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dark', viewport = { width: 1280, height: 900 }, github = { connected: true, login: 'fixture' } } = {}) {
   assert.ok(['normal', 'empty', 'question', 'error'].includes(scene));
@@ -87,6 +106,8 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       return json(state.githubPollResult);
     }
     if (method === 'GET' && /^\/api\/(projects|tasks|tags)$/.test(path)) return json({ [path.slice(5)]: [] });
+    if (method === 'GET' && path === '/api/ledger/sessions') return json({ sessions: ledgerSessions });
+    if (method === 'GET' && path === '/api/ledger/tasks') return json({ tasks: [ledgerTask] });
     if (path === '/api/agents' && method === 'GET') {
       const hold = state.heldList;
       state.heldList = null;

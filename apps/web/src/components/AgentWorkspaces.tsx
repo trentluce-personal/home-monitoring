@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -20,6 +20,7 @@ import { AgentQuestionForm } from './AgentQuestionForm';
 import { AgentChatRow } from './AgentChatRow';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
+import { PanelResizeHandle, useMediaQuery, usePersistentCollapse, useResizablePanel } from './useResizablePanel';
 import './AgentWorkspaces.css';
 
 const defaultRepo = 'trentluce-personal/home-monitoring';
@@ -446,12 +447,22 @@ export function AgentWorkspaces() {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState('');
-  const [listCollapsed, setListCollapsed] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
-  const [developer, setDeveloper] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  const isMobile = useMediaQuery('(max-width: 640px)');
+  const [listCollapsed, setListCollapsed] = usePersistentCollapse('agents-list', false);
+  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const listOpen = isMobile ? mobileListOpen : !listCollapsed;
+  const listPanel = useResizablePanel({ id: 'agents-list', label: 'chat list', defaultSize: 264, minSize: 200, maxSize: 420, side: 'left', enabled: !isMobile && !listCollapsed });
+  const [previewCollapsed, setPreviewCollapsed] = usePersistentCollapse('agents-preview', false);
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [previewMaximized, setPreviewMaximized] = useState(false);
+  const previewOpen = narrow ? mobilePreviewOpen : !previewCollapsed;
+  const previewPanel = useResizablePanel({ id: 'agents-preview', label: 'preview', defaultSize: Math.max(300, Math.min(560, Math.round(window.innerWidth * 0.28))), minSize: 300, maxSize: 820, side: 'right', enabled: !narrow && !previewCollapsed && !previewMaximized });
+  const [taskDrawerOpen, setTaskDrawerOpen] = usePersistentCollapse('agents-task-details', false);
+  const [taskMaximized, setTaskMaximized] = useState(false);
+  const taskPanel = useResizablePanel({ id: 'agents-task-details', label: 'task details', defaultSize: 250, minSize: 140, maxSize: 520, axis: 'y', side: 'top', enabled: !isMobile && !taskMaximized });
+  const [creating, setCreating] = useState(false);
+  const [developer, setDeveloper] = useState(false);
   const [draftTaskId, setDraftTaskId] = useState(() => crypto.randomUUID());
   const [draftRepos, setDraftRepos] = useState<string[]>([defaultRepo]);
   const [repoInput, setRepoInput] = useState('');
@@ -525,8 +536,23 @@ export function AgentWorkspaces() {
   }
   useEffect(() => { setPrompt(draftByChat.current.get(draftKey) ?? ''); }, [draftKey]);
   function toggleList(collapsed: boolean) {
-    setListCollapsed(collapsed);
+    if (isMobile) setMobileListOpen(!collapsed);
+    else setListCollapsed(collapsed);
     requestAnimationFrame(() => listToggleRef.current?.focus());
+  }
+  function togglePreview() {
+    setPreviewMaximized(false);
+    if (narrow) setMobilePreviewOpen(open => !open);
+    else setPreviewCollapsed(value => !value);
+  }
+  function closePreview() {
+    setMobilePreviewOpen(false);
+    setPreviewMaximized(false);
+    if (!narrow) setPreviewCollapsed(true);
+  }
+  function toggleTaskDrawer() {
+    setTaskMaximized(false);
+    setTaskDrawerOpen(open => !open);
   }
 
   const tasks = useMemo(() => workspaces.filter(isTaskWorkspace), [workspaces]);
@@ -536,7 +562,7 @@ export function AgentWorkspaces() {
   const selectedFolder = workspaceDirectory(selected);
   const selectedRepos = selected ? workspaceRepos(selected) : [];
   const running = selected?.status === 'running';
-  const previewVisible = !narrow || previewOpen;
+  const previewVisible = previewOpen;
   const githubConfigured = Boolean(github?.webFlowAvailable || github?.deviceFlowAvailable);
   const githubCardState = device ? 'waiting' : connectError ? 'error' : githubConfigured ? 'ready' : 'muted';
   const currentTitle = displayTitle(sessions.find(session => session.id === sessionId)?.title);
@@ -548,19 +574,15 @@ export function AgentWorkspaces() {
   const composerReady = agentHost.ok && !creating && !creatingChat && (draft || running);
 
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 640px)');
-    if (selectedId && selectedId !== prevSelectedId.current && mq.matches) setListCollapsed(true);
+    if (selectedId && selectedId !== prevSelectedId.current && isMobile) setMobileListOpen(false);
     prevSelectedId.current = selectedId;
-    const onViewportChange = () => { if (mq.matches) { if (selectedId) setListCollapsed(true); } else { setListCollapsed(false); } };
-    mq.addEventListener('change', onViewportChange);
-    return () => mq.removeEventListener('change', onViewportChange);
-  }, [selectedId]);
+  }, [selectedId, isMobile]);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 900px)');
     const onChange = () => {
       setNarrow(mq.matches);
-      if (!mq.matches) setPreviewOpen(false);
+      if (!mq.matches) setMobilePreviewOpen(false);
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
@@ -1010,7 +1032,7 @@ export function AgentWorkspaces() {
     setDraftTaskId(crypto.randomUUID());
     setTaskDrawerOpen(false);
     setDeveloper(false);
-    setPreviewOpen(false);
+    setMobilePreviewOpen(false);
     setPreviewAvailable(null);
     followMessages.current = true;
     focusComposer.current = true;
@@ -1023,13 +1045,13 @@ export function AgentWorkspaces() {
     setDraft(false);
     setSelectedId(task.id);
     setTaskDrawerOpen(false);
-    setPreviewOpen(false);
+    setMobilePreviewOpen(false);
   }
 
   function openChat(workspaceId: string, id: string) {
     manualDraft.current = false;
     setDraft(false);
-    setPreviewOpen(false);
+    setMobilePreviewOpen(false);
     if (workspaceId === selectedId) {
       if (id !== sessionId) void selectSession(id);
       return;
@@ -1314,11 +1336,13 @@ export function AgentWorkspaces() {
   );
 
   return (
-    <div className={`agent-workspaces${selected && listCollapsed ? ' list-collapsed' : ''}${previewOpen ? ' preview-open' : ''}`}>
-      <aside className="agent-list" aria-label="Chats">
+    <div className={`agent-workspaces${!listOpen ? ' list-collapsed' : ''}${previewOpen ? ' preview-open' : ''}${!previewOpen ? ' preview-collapsed' : ''}${previewMaximized ? ' preview-maximized' : ''}`}>
+      {isMobile && listOpen && <button className="panel-backdrop" type="button" aria-label="Close chat list" onClick={() => setMobileListOpen(false)} />}
+      <aside className="agent-list" aria-label="Chats" style={!isMobile ? { width: listPanel.size } : undefined}>
+        {!isMobile && listOpen && <PanelResizeHandle side="right" separator={listPanel.separatorProps} />}
         <div className="agent-list-head">
           <span className="agent-list-title"><Icon icon={MessageSquare} /><span>Chats</span></span>
-          {selected && <button ref={listCollapsed ? undefined : listToggleRef} className="icon-button" type="button" aria-label="Hide chat list" title="Hide list" onClick={() => toggleList(true)}><Icon icon={PanelLeftClose} /></button>}
+          {listOpen && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Hide chat list" title="Hide list" onClick={() => toggleList(true)}><Icon icon={PanelLeftClose} /></button>}
         </div>
         <div className="agent-list-actions">
           <button className="button primary" type="button" disabled={creatingChat || creating || !agentHost.ok} onClick={newChat}><Icon icon={creatingChat || creating ? LoaderCircle : Plus} className={creatingChat || creating ? 'spin' : ''} /> New chat</button>
@@ -1345,7 +1369,7 @@ export function AgentWorkspaces() {
         {error && <div className="error-banner" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>Try again</button></div>}
         {actionError && <div className="error-banner" role="alert"><p>{actionError}</p><button className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
         <header className="agent-main-head">
-          {listCollapsed && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
+          {!listOpen && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
           <div className="agent-main-title">
             <h2>{draft ? 'New chat' : currentTitle || 'New chat'}</h2>
             {draft ? <span className="agent-status draft">New task</span> : selected && <span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span>}
@@ -1353,16 +1377,20 @@ export function AgentWorkspaces() {
           <div className="agent-main-actions">
             <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
               newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
-            <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} onClick={() => setTaskDrawerOpen(open => !open)}><Icon icon={GitBranch} /> Task details</button>
+            <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} aria-controls="agent-task-drawer" onClick={toggleTaskDrawer}><Icon icon={GitBranch} /> Task details</button>
             <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} onClick={() => { setDeveloper(value => !value); setTerminalKey(key => key + 1); }}><Icon icon={TerminalIcon} /> Developer</button>
-            <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-pressed={previewOpen} onClick={() => setPreviewOpen(open => !open)}><Icon icon={Eye} /> {previewOpen ? 'Hide preview' : 'Preview'}</button>
+            <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-label={previewOpen ? 'Hide preview' : 'Preview'} aria-pressed={previewOpen} aria-controls="agent-preview-panel" onClick={togglePreview}><Icon icon={previewOpen ? EyeOff : Eye} /><span className="agent-preview-toggle-label">{previewOpen ? 'Hide preview' : 'Preview'}</span></button>
           </div>
         </header>
         {taskDrawerOpen && (
-          <section className="agent-task-drawer" aria-label="Task context">
+          <section id="agent-task-drawer" className={`agent-task-drawer${taskMaximized ? ' maximized' : ''}`} aria-label="Task context" style={!isMobile && !taskMaximized ? { height: taskPanel.size, maxHeight: 'none' } : undefined}>
+            {!isMobile && !taskMaximized && <PanelResizeHandle side="bottom" separator={taskPanel.separatorProps} />}
             <div className="agent-task-drawer-head">
               <strong>Task context</strong>
-              <button className="icon-button" type="button" aria-label="Close task details" onClick={() => setTaskDrawerOpen(false)}><Icon icon={X} /></button>
+              <div className="agent-task-drawer-actions">
+                <button className="icon-button" type="button" aria-label={taskMaximized ? 'Restore task details' : 'Maximize task details'} title={taskMaximized ? 'Restore' : 'Maximize'} onClick={() => setTaskMaximized(value => !value)}><Icon icon={taskMaximized ? Minimize2 : Maximize2} /></button>
+                <button className="icon-button" type="button" aria-label="Close task details" onClick={() => { setTaskMaximized(false); setTaskDrawerOpen(false); }}><Icon icon={X} /></button>
+              </div>
             </div>
             {taskContext}
           </section>
@@ -1403,13 +1431,16 @@ export function AgentWorkspaces() {
                 : <button className="agent-send" type="button" aria-label="Send" title="Send" disabled={!composerReady || !prompt.trim() || sending || chatLoading || questions.length > 0} onClick={() => void send()}><Icon icon={sending ? LoaderCircle : Send} className={sending ? 'spin' : ''} /></button>}
             </div>
           </div>
-          <aside className={`agent-preview-panel${previewOpen ? ' open' : ''}`} aria-label="Preview">
+          <aside id="agent-preview-panel" className={`agent-preview-panel${previewOpen ? ' open' : ''}${previewMaximized ? ' maximized' : ''}`} aria-label="Preview" style={!narrow && previewOpen && !previewMaximized ? { width: previewPanel.size, flexBasis: previewPanel.size } : undefined}>
+            {!narrow && previewOpen && !previewMaximized && <PanelResizeHandle side="left" separator={previewPanel.separatorProps} />}
             <div className="agent-preview-bar">
               <span className="agent-preview-label"><Icon icon={Eye} /> Preview</span>
               {selected && <span className="agent-preview-path">/preview/{selected.id}/</span>}
               <span className="agent-preview-spacer" />
               <button className="button secondary" type="button" disabled={!selected || !running} onClick={() => setPreviewKey(key => key + 1)}><Icon icon={RefreshCw} /> Reload</button>
               {previewAvailable === true && selected && <a className="button secondary" href={`/preview/${selected.id}/`} target="_blank" rel="noreferrer"><Icon icon={ExternalLink} /> Open</a>}
+              <button className="icon-button" type="button" aria-label={previewMaximized ? 'Restore preview' : 'Maximize preview'} title={previewMaximized ? 'Restore' : 'Maximize'} onClick={() => setPreviewMaximized(value => !value)}><Icon icon={previewMaximized ? Minimize2 : Maximize2} /></button>
+              <button className="icon-button" type="button" aria-label="Close preview" title="Close preview" onClick={closePreview}><Icon icon={X} /></button>
             </div>
             {!selected ? (
               <div className="state-panel agent-empty"><span className="state-symbol" aria-hidden="true"><Icon icon={EyeOff} /></span><h2>No preview yet</h2><p>Preview appears when the task is running.</p></div>

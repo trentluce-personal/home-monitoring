@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   Activity,
   Boxes,
@@ -11,12 +11,16 @@ import {
   History,
   Link2,
   LoaderCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   ShieldAlert,
   Timer,
+  X,
 } from 'lucide-react';
 import { Icon } from './Icon';
 import { ledgerApi, type LedgerSession, type LedgerTask, type LedgerTaskStatus } from '../ledger-api';
+import { PanelResizeHandle, useMediaQuery, usePersistentCollapse, useResizablePanel } from './useResizablePanel';
 import './SessionLedger.css';
 
 const statusLabels: Record<LedgerTaskStatus | LedgerSession['status'], string> = {
@@ -157,6 +161,11 @@ export function SessionLedger() {
   const [repo, setRepo] = useState('all');
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState('');
+  const narrow = useMediaQuery('(max-width: 850px)');
+  const [listCollapsed, setListCollapsed] = usePersistentCollapse('sessions-list', false);
+  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const listOpen = narrow ? mobileListOpen : !listCollapsed;
+  const listPanel = useResizablePanel({ id: 'sessions-list', label: 'sessions list', defaultSize: 320, minSize: 240, maxSize: 520, side: 'left', enabled: !narrow && !listCollapsed });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -222,6 +231,9 @@ export function SessionLedger() {
               {repos.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
+          <button className="button secondary" type="button" aria-label={listOpen ? 'Hide sessions list' : 'Show sessions list'} aria-expanded={listOpen} aria-controls="session-list-panel" onClick={() => { if (narrow) setMobileListOpen(open => !open); else setListCollapsed(value => !value); }}>
+            <Icon icon={listOpen ? PanelLeftClose : PanelLeftOpen} /> <span>{listOpen ? 'Hide list' : 'Show list'}</span>
+          </button>
           <button className="button secondary" type="button" onClick={() => void load()} disabled={loading}>
             <Icon icon={RefreshCw} className={loading ? 'spin' : ''} /> Refresh
           </button>
@@ -246,9 +258,11 @@ export function SessionLedger() {
           <p>Agents write a session and task summary to the ledger before starting work and when work ends.</p>
         </div>
       ) : (
-        <div className="session-ledger-grid">
-          <section className="session-list" aria-label="Sessions">
-            <div className="session-list-head"><h2>Sessions</h2><span>{sessions.length}</span></div>
+        <div className={`session-ledger-grid${listOpen ? '' : ' list-collapsed'}`} style={{ '--session-list-width': `${listPanel.size}px` } as CSSProperties}>
+          {narrow && listOpen && <button className="panel-backdrop" type="button" aria-label="Dismiss sessions list overlay" onClick={() => setMobileListOpen(false)} />}
+          <section id="session-list-panel" className="session-list" aria-label="Sessions">
+            {!narrow && listOpen && <PanelResizeHandle side="right" separator={listPanel.separatorProps} />}
+            <div className="session-list-head"><h2>Sessions</h2><span>{sessions.length}</span>{narrow && <button className="icon-button session-list-close" type="button" aria-label="Close sessions list" onClick={() => setMobileListOpen(false)}><Icon icon={X} /></button>}</div>
             <ul>
               {sessions.map(session => (
                 <li key={session.id}>
