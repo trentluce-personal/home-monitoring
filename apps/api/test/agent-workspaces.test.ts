@@ -454,3 +454,18 @@ test('abandon cleanup skips the merge check', async () => {
   assert.equal(compared, false);
   assert.equal(store.records.size, 0);
 });
+
+test('refuses a second workspace for the same task', async () => {
+  const store = new FakeAgentStore();
+  let calls = 0;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async () => { calls += 1; return { ...live, id: randomUUID() }; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+  );
+  await createTaskWorkspace(service);
+  await assert.rejects(() => createTaskWorkspace(service), /already has a workspace/);
+  assert.equal(calls, 1);
+});
