@@ -71,15 +71,82 @@ test('Agents shows a friendly state when no preview server is running', async t 
   await page.getByRole('heading', { name: 'No preview server' }).waitFor();
 });
 
-test('Agents exposes task context and a task switcher without a workspace picker', async t => {
+test('Agents task switcher shows a loading state while tasks load', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, b, openAgents } = await agentsFixture(t, browser);
+  const { page, state, openAgents } = await agentsFixture(t, browser);
+  let release;
+  state.heldList = new Promise(resolve => { release = resolve; });
   await openAgents();
-  const taskSelect = page.getByRole('combobox', { name: 'Task' });
-  await taskSelect.waitFor();
-  assert.equal(await taskSelect.inputValue(), 'agent1');
-  assert.deepEqual(await taskSelect.locator('option').evaluateAll(options => options.map(option => option.value)), ['__new__', 'agent1']);
+  const trigger = page.getByRole('button', { name: 'Switch task, no task selected' });
+  await trigger.waitFor();
+  await trigger.click();
+  const switcher = page.getByRole('dialog', { name: 'Task switcher' });
+  await switcher.getByText('Loading tasks…').waitFor();
+  release();
+  await page.getByRole('button', { name: 'Switch task, current first-chat' }).waitFor();
+  await switcher.getByRole('listbox', { name: 'Tasks' }).waitFor();
+});
+
+test('Agents exposes task context and an accessible task switcher without a workspace picker', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser);
+  const secondBranch = 'agent/22222222-2222-4222-8222-222222222222/second-task';
+  state.workspaces.push({
+    id: 'agent2', name: 'second-task', status: 'running', folder: '/workspace/Graph',
+    repoFullName: 'trentluce-personal/Graph', repoBranch: secondBranch,
+    repos: [{ fullName: 'trentluce-personal/Graph', branch: secondBranch, folder: '/workspace/Graph' }],
+    harnessRepoFullName: 'trentluce-personal/Graph', harnessRepoBranch: secondBranch,
+    taskId: '22222222-2222-4222-8222-222222222222', taskSlug: 'second-task',
+    createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z', lastOpenedAt: '2026-12-05T00:00:00Z',
+  });
+  await openAgents();
+  const trigger = page.getByRole('button', { name: 'Switch task, current first-chat' });
+  await trigger.waitFor();
+  assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  await trigger.getByText('Running', { exact: true }).waitFor();
+  await trigger.getByText('home-monitoring', { exact: true }).waitFor();
+  await trigger.getByText('agent/11111111-1111-4111-8111-111111111111/first-chat', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Task' }).count(), 0);
+
+  await trigger.click();
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+  const switcher = page.getByRole('dialog', { name: 'Task switcher' });
+  await switcher.waitFor();
+  const list = switcher.getByRole('listbox', { name: 'Tasks' });
+  const options = list.getByRole('option');
+  assert.equal(await options.count(), 2);
+  const current = list.getByRole('option', { name: /first-chat/ });
+  const other = list.getByRole('option', { name: /second-task/ });
+  assert.equal(await current.getAttribute('aria-selected'), 'true');
+  assert.equal(await other.getAttribute('aria-selected'), 'false');
+  await current.getByText('Running', { exact: true }).waitFor();
+  await current.getByText('trentluce-personal/home-monitoring').waitFor();
+  await current.getByText('agent/11111111-1111-4111-8111-111111111111/first-chat').waitFor();
+  assert.match(await current.locator('.agent-task-option-activity').innerText(), /^Last active /);
+  assert.equal(await switcher.getByRole('button', { name: 'New chat' }).count(), 1);
+  assert.equal(await switcher.getByText('__new__').count(), 0);
+  assert.ok(await current.evaluate(element => element === document.activeElement), 'the current task starts focused');
+
+  await page.keyboard.press('End');
+  assert.ok(await other.evaluate(element => element === document.activeElement), 'End focuses the last task');
+  await page.keyboard.press('Home');
+  assert.ok(await current.evaluate(element => element === document.activeElement), 'Home focuses the first task');
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await other.evaluate(element => element === document.activeElement), 'ArrowDown moves to the next task');
+  await page.keyboard.press('ArrowUp');
+  assert.ok(await current.evaluate(element => element === document.activeElement), 'ArrowUp moves back');
+  await page.keyboard.press('Escape');
+  await switcher.waitFor({ state: 'hidden' });
+  assert.ok(await trigger.evaluate(element => element === document.activeElement), 'Escape returns focus to the trigger');
+
+  await trigger.click();
+  await switcher.waitFor();
+  await page.mouse.click(500, 400);
+  await switcher.waitFor({ state: 'hidden' });
+
   await b('Task details').click();
   const drawer = page.getByRole('region', { name: 'Task context' });
   await drawer.waitFor();
@@ -89,6 +156,26 @@ test('Agents exposes task context and a task switcher without a workspace picker
   await drawer.getByRole('button', { name: /Merge \/ clean up/ }).waitFor();
   await b('Close task details').click();
   await drawer.waitFor({ state: 'hidden' });
+
+  await trigger.press('ArrowDown');
+  await switcher.waitFor();
+  const search = switcher.getByRole('textbox', { name: 'Filter tasks' });
+  await search.fill('second');
+  assert.equal(await list.getByRole('option').count(), 1);
+  await page.waitForFunction(() => document.querySelector('.agent-task-option.active .agent-task-option-label')?.textContent === 'second-task');
+  await search.press('Enter');
+  await switcher.waitFor({ state: 'hidden' });
+  const secondTrigger = page.getByRole('button', { name: 'Switch task, current second-task' });
+  await secondTrigger.waitFor();
+  assert.equal(await secondTrigger.getAttribute('aria-expanded'), 'false');
+
+  await secondTrigger.click();
+  await switcher.getByRole('button', { name: 'New chat' }).click();
+  await switcher.waitFor({ state: 'hidden' });
+  const draftTrigger = page.getByRole('button', { name: 'Switch task, no task selected' });
+  await draftTrigger.waitFor();
+  await draftTrigger.getByText('New chat', { exact: true }).waitFor();
+  assert.equal(await page.getByText('__new__').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'New workspace' }).count(), 0);
   assert.equal(await page.getByText('Agent workspace').count(), 0);
 });

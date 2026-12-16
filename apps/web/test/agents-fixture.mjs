@@ -47,7 +47,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     workspaces: scene === 'empty' ? [] : [workspace], sessionsByAgent,
     pending: scene === 'question' ? [asked] : [], failList: scene === 'error',
     rejectReply: true, abortError: true, failTicket: true, failPrompt: false,
-    previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, storedAnswers: null,
+    previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, heldList: null, storedAnswers: null,
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
     busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
   };
@@ -87,7 +87,12 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       return json(state.githubPollResult);
     }
     if (method === 'GET' && /^\/api\/(projects|tasks|tags)$/.test(path)) return json({ [path.slice(5)]: [] });
-    if (path === '/api/agents' && method === 'GET') return state.failList ? json({ error: 'Fixture list unavailable' }, 503) : json({ workspaces: state.workspaces, agentHost: { ok: true, error: null } });
+    if (path === '/api/agents' && method === 'GET') {
+      const hold = state.heldList;
+      state.heldList = null;
+      if (hold) await hold;
+      return state.failList ? json({ error: 'Fixture list unavailable' }, 503) : json({ workspaces: state.workspaces, agentHost: { ok: true, error: null } });
+    }
     if (path === '/api/agents' && method === 'POST') {
       const input = req.postDataJSON();
       state.workspaceCreates.push(input);
