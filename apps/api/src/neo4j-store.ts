@@ -20,6 +20,7 @@ import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnviro
 import type { ReleaseAction, ReleaseActorType, ReleaseAuditRecord, ReleasePersistence, ReleaseRequestPatch, ReleaseRequestRecord, ReleaseStatus } from './release-store.ts';
 import type { HostAction, HostActorType, HostAudit, HostPersistence, HostRequest, HostRequestPatch, HostStatus } from './hostops-store.ts';
 import type { BrowserProdAction, BrowserProdActorType, BrowserProdAuditRecord, BrowserProdColorScheme, BrowserProdPersistence, BrowserProdRequestPatch, BrowserProdRequestRecord, BrowserProdStatus, BrowserProdTarget, BrowserProdViewport } from './browser-prod-store.ts';
+import type { LedgerArtifact, LedgerBranch, LedgerFilter, LedgerPullRequest, LedgerRepo, LedgerSession, LedgerSessionInput, LedgerTask, LedgerTaskInput, LedgerTaskPatch, SessionLedgerStore } from './session-ledger.ts';
 import { readGraphDatabases, readGraphMonitor, type GraphMonitorDatabase } from './graph-monitor.ts';
 import { HttpError, resolveDueTime, tagColors, type Priority, type Status, type TagColor, type TagInput, type TaskInput, type TodoItem } from './validation.ts';
 import type { Project, Tag, Task } from './store.ts';
@@ -40,6 +41,7 @@ export interface Neo4jBacklogStore extends BacklogStore {
   codespaces: CodespaceStore;
   agentWorkspaces: AgentWorkspaceStore;
   agentSessions: AgentSessionStore;
+  ledger: SessionLedgerStore;
   secrets: SecretsPersistence;
   release: ReleasePersistence;
   hostops: HostPersistence;
@@ -273,6 +275,102 @@ function agentSessionFrom(value: unknown): AgentSession {
     messageCount: Number(p.messageCount ?? 0),
     createdAt: String(p.createdAt),
     updatedAt: String(p.updatedAt),
+  };
+}
+
+function parseJsonArray<T>(raw: unknown, parse: (value: unknown) => T | null): T[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap(item => {
+      const value = parse(item);
+      return value === null ? [] : [value];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function ledgerRepoFrom(value: unknown): LedgerRepo | null {
+  if (!value || typeof value !== 'object') return null;
+  const repo = value as { fullName?: unknown; branch?: unknown };
+  if (typeof repo.fullName !== 'string' || !repo.fullName) return null;
+  return {
+    fullName: repo.fullName,
+    ...(typeof repo.branch === 'string' && repo.branch ? { branch: repo.branch } : {}),
+  };
+}
+
+function ledgerBranchFrom(value: unknown): LedgerBranch | null {
+  if (!value || typeof value !== 'object') return null;
+  const branch = value as { repo?: unknown; name?: unknown };
+  if (typeof branch.repo !== 'string' || typeof branch.name !== 'string') return null;
+  return { repo: branch.repo, name: branch.name };
+}
+
+function ledgerPullRequestFrom(value: unknown): LedgerPullRequest | null {
+  if (!value || typeof value !== 'object') return null;
+  const pull = value as { repo?: unknown; number?: unknown; url?: unknown; state?: unknown; title?: unknown };
+  if (typeof pull.repo !== 'string' || typeof pull.number !== 'number') return null;
+  return {
+    repo: pull.repo,
+    number: pull.number,
+    state: (typeof pull.state === 'string' ? pull.state : 'open') as LedgerPullRequest['state'],
+    ...(typeof pull.url === 'string' && pull.url ? { url: pull.url } : {}),
+    ...(typeof pull.title === 'string' && pull.title ? { title: pull.title } : {}),
+  };
+}
+
+function ledgerArtifactFrom(value: unknown): LedgerArtifact | null {
+  if (!value || typeof value !== 'object') return null;
+  const artifact = value as { kind?: unknown; ref?: unknown; label?: unknown; url?: unknown };
+  if (typeof artifact.kind !== 'string' || typeof artifact.ref !== 'string') return null;
+  return {
+    kind: artifact.kind,
+    ref: artifact.ref,
+    ...(typeof artifact.label === 'string' && artifact.label ? { label: artifact.label } : {}),
+    ...(typeof artifact.url === 'string' && artifact.url ? { url: artifact.url } : {}),
+  };
+}
+
+export function ledgerSessionFrom(value: unknown, tasks: LedgerTask[] = []): LedgerSession {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    title: p.title == null ? String(p.id) : String(p.title),
+    status: (p.status == null ? 'active' : String(p.status)) as LedgerSession['status'],
+    summary: p.summary == null ? '' : String(p.summary),
+    workspaceId: p.workspaceId == null ? null : String(p.workspaceId),
+    agent: p.agent == null ? null : String(p.agent),
+    startedAt: String(p.startedAt ?? p.createdAt ?? p.updatedAt ?? ''),
+    createdAt: String(p.createdAt ?? p.startedAt ?? p.updatedAt ?? ''),
+    updatedAt: String(p.updatedAt ?? p.createdAt ?? ''),
+    endedAt: p.endedAt == null ? null : String(p.endedAt),
+    tasks,
+  };
+}
+
+export function ledgerTaskFrom(value: unknown): LedgerTask {
+  const p = properties(value);
+  return {
+    id: String(p.id),
+    key: p.key == null ? String(p.id) : String(p.key),
+    sessionId: String(p.sessionId),
+    slug: p.slug == null ? '' : String(p.slug),
+    title: p.title == null ? '' : String(p.title),
+    status: (p.status == null ? 'active' : String(p.status)) as LedgerTask['status'],
+    summary: p.summary == null ? '' : String(p.summary),
+    backlogTaskId: p.backlogTaskId == null ? null : String(p.backlogTaskId),
+    workspaceId: p.workspaceId == null ? null : String(p.workspaceId),
+    blockers: parseJsonArray(p.blockersJson, item => (typeof item === 'string' ? item : null)),
+    repos: parseJsonArray(p.reposJson, ledgerRepoFrom),
+    branches: parseJsonArray(p.branchesJson, ledgerBranchFrom),
+    pullRequests: parseJsonArray(p.pullRequestsJson, ledgerPullRequestFrom),
+    artifacts: parseJsonArray(p.artifactsJson, ledgerArtifactFrom),
+    createdAt: String(p.createdAt ?? p.updatedAt ?? ''),
+    updatedAt: String(p.updatedAt ?? p.createdAt ?? ''),
+    endedAt: p.endedAt == null ? null : String(p.endedAt),
   };
 }
 
@@ -802,6 +900,226 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         return agentWorkspaceFrom(result.records[0]!.get('w'));
       } finally { await current.close(); }
     });
+  }
+
+  async function readLedgerSession(id: string): Promise<LedgerSession> {
+    return run(async () => {
+      const current = session();
+      try {
+        const result = await current.executeRead(tx => tx.run(`
+          MATCH (s:LedgerSession {id:$id})
+          OPTIONAL MATCH (s)-[:HAS_TASK]->(t:LedgerTask)
+          RETURN s, collect(DISTINCT t) AS tasks
+        `, { id }));
+        if (!result.records.length) throw new HttpError(404, 'Session not found.');
+        const record = result.records[0]!;
+        const rawTasks = record.get('tasks');
+        const tasks = (Array.isArray(rawTasks) ? rawTasks : [])
+          .filter(item => item !== null && item !== undefined)
+          .map(item => ledgerTaskFrom(item))
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        return ledgerSessionFrom(record.get('s'), tasks);
+      } finally { await current.close(); }
+    });
+  }
+
+  async function readLedgerTask(id: string): Promise<LedgerTask> {
+    return run(async () => {
+      const current = session();
+      try {
+        const result = await current.executeRead(tx => tx.run(
+          'MATCH (t:LedgerTask) WHERE t.id = $id OR t.key = $id RETURN t LIMIT 1',
+          { id },
+        ));
+        if (!result.records.length) throw new HttpError(404, 'Task not found.');
+        return ledgerTaskFrom(result.records[0]!.get('t'));
+      } finally { await current.close(); }
+    });
+  }
+
+  async function upsertLedgerTask(input: LedgerTaskInput): Promise<LedgerTask> {
+    let taskId = input.id ?? '';
+    await run(async () => {
+      const current = session();
+      try {
+        const now = new Date().toISOString();
+        const keyCandidate = `${input.sessionId}:${input.slug}`;
+        await current.executeWrite(async (tx) => {
+          const sessionResult = await tx.run(
+            'MATCH (s:LedgerSession {id:$sessionId}) RETURN s.id AS id LIMIT 1',
+            { sessionId: input.sessionId },
+          );
+          if (!sessionResult.records.length) throw new HttpError(404, 'Session not found. Write the session first.');
+
+          let backlogTaskId = input.backlogTaskId;
+          if (backlogTaskId && backlogTaskId.length < 36) {
+            const matches = await tx.run(
+              'MATCH (b:BacklogTask) WHERE b.deletedAt IS NULL AND b.id STARTS WITH $prefix RETURN b.id AS id LIMIT 2',
+              { prefix: backlogTaskId },
+            );
+            if (matches.records.length > 1) throw new HttpError(400, 'Ambiguous backlog task id prefix.');
+            if (matches.records.length === 1) backlogTaskId = String(matches.records[0]!.get('id'));
+          }
+
+          const existingResult = await tx.run(
+            'MATCH (t:LedgerTask) WHERE ($id IS NOT NULL AND t.id = $id) OR t.key = $key RETURN t LIMIT 1',
+            { id: input.id ?? null, key: keyCandidate },
+          );
+          const existing = existingResult.records.length
+            ? ledgerTaskFrom(existingResult.records[0]!.get('t'))
+            : null;
+          taskId = existing?.id ?? input.id ?? randomUUID();
+          const key = existing?.key ?? keyCandidate;
+
+          const repos = new Map<string, LedgerRepo>();
+          for (const repo of input.repos) repos.set(repo.fullName, repo);
+          for (const branch of input.branches) {
+            if (!repos.has(branch.repo)) repos.set(branch.repo, { fullName: branch.repo });
+          }
+          for (const pull of input.pullRequests) {
+            if (!repos.has(pull.repo)) repos.set(pull.repo, { fullName: pull.repo });
+          }
+
+          await tx.run(`
+            MERGE (t:LedgerTask {id:$id})
+            ON CREATE SET t.createdAt=$now, t.key=$key
+            SET t.sessionId=$sessionId, t.slug=$slug, t.title=$title, t.status=$status,
+                t.summary=$summary, t.backlogTaskId=$backlogTaskId, t.workspaceId=$workspaceId,
+                t.blockersJson=$blockersJson, t.reposJson=$reposJson, t.branchesJson=$branchesJson,
+                t.pullRequestsJson=$pullRequestsJson, t.artifactsJson=$artifactsJson,
+                t.updatedAt=$now,
+                t.endedAt = CASE WHEN $status IN ['completed','abandoned'] THEN coalesce(t.endedAt, $now) ELSE null END
+            WITH t
+            MATCH (s:LedgerSession {id:$sessionId})
+            MERGE (s)-[:HAS_TASK]->(t)
+          `, {
+            id: taskId,
+            key,
+            sessionId: input.sessionId,
+            slug: input.slug,
+            title: input.title,
+            status: input.status,
+            summary: input.summary,
+            backlogTaskId,
+            workspaceId: input.workspaceId,
+            blockersJson: JSON.stringify(input.blockers),
+            reposJson: JSON.stringify(input.repos),
+            branchesJson: JSON.stringify(input.branches),
+            pullRequestsJson: JSON.stringify(input.pullRequests),
+            artifactsJson: JSON.stringify(input.artifacts),
+            now,
+          });
+
+          await tx.run(`
+            MATCH (t:LedgerTask {id:$id})
+            OPTIONAL MATCH (t)-[r:TRACKS|IN_WORKSPACE]->()
+            FOREACH (_ IN CASE WHEN r IS NULL THEN [] ELSE [1] END | DELETE r)
+            WITH t
+            OPTIONAL MATCH (b:BacklogTask {id:$backlogTaskId}) WHERE b.deletedAt IS NULL
+            FOREACH (_ IN CASE WHEN b IS NULL THEN [] ELSE [1] END | MERGE (t)-[:TRACKS]->(b))
+            WITH t
+            OPTIONAL MATCH (w:AgentWorkspace {id:$workspaceId}) WHERE w.deletedAt IS NULL
+            FOREACH (_ IN CASE WHEN w IS NULL THEN [] ELSE [1] END | MERGE (t)-[:IN_WORKSPACE]->(w))
+          `, { id: taskId, backlogTaskId, workspaceId: input.workspaceId });
+
+          await tx.run(`
+            MATCH (t:LedgerTask {id:$id})
+            OPTIONAL MATCH (t)-[:TOUCHES_REPO|USES_BRANCH|HAS_PULL_REQUEST|HAS_ARTIFACT]->(child)
+            WITH t, collect(DISTINCT child) AS children
+            FOREACH (child IN children | DETACH DELETE child)
+          `, { id: taskId });
+
+          if (repos.size) {
+            await tx.run(`
+              UNWIND $repos AS repo
+              MATCH (t:LedgerTask {id:$id})
+              MERGE (r:LedgerRepo {id: repo.id})
+              SET r.fullName=repo.fullName, r.branch=repo.branch, r.taskId=$id, r.updatedAt=$now
+              MERGE (t)-[:TOUCHES_REPO]->(r)
+            `, {
+              id: taskId,
+              now,
+              repos: [...repos.values()].map(repo => ({
+                id: `${taskId}:repo:${repo.fullName}`,
+                fullName: repo.fullName,
+                branch: repo.branch ?? null,
+              })),
+            });
+          }
+
+          if (input.branches.length) {
+            await tx.run(`
+              UNWIND $branches AS branch
+              MATCH (t:LedgerTask {id:$id})
+              MERGE (b:LedgerBranch {id: branch.id})
+              SET b.name=branch.name, b.repoFullName=branch.repo, b.taskId=$id, b.updatedAt=$now
+              MERGE (t)-[:USES_BRANCH]->(b)
+              WITH b, branch
+              OPTIONAL MATCH (r:LedgerRepo {id: branch.repoId})
+              FOREACH (_ IN CASE WHEN r IS NULL THEN [] ELSE [1] END | MERGE (b)-[:IN_REPO]->(r))
+            `, {
+              id: taskId,
+              now,
+              branches: input.branches.map(branch => ({
+                id: `${taskId}:branch:${branch.repo}:${branch.name}`,
+                name: branch.name,
+                repo: branch.repo,
+                repoId: `${taskId}:repo:${branch.repo}`,
+              })),
+            });
+          }
+
+          if (input.pullRequests.length) {
+            await tx.run(`
+              UNWIND $pulls AS pull
+              MATCH (t:LedgerTask {id:$id})
+              MERGE (p:LedgerPullRequest {id: pull.id})
+              SET p.repoFullName=pull.repo, p.number=pull.number, p.url=pull.url, p.state=pull.state,
+                  p.title=pull.title, p.taskId=$id, p.updatedAt=$now
+              MERGE (t)-[:HAS_PULL_REQUEST]->(p)
+              WITH p, pull
+              OPTIONAL MATCH (r:LedgerRepo {id: pull.repoId})
+              FOREACH (_ IN CASE WHEN r IS NULL THEN [] ELSE [1] END | MERGE (p)-[:IN_REPO]->(r))
+            `, {
+              id: taskId,
+              now,
+              pulls: input.pullRequests.map(pull => ({
+                id: `${taskId}:pull:${pull.repo}:${pull.number}`,
+                repo: pull.repo,
+                repoId: `${taskId}:repo:${pull.repo}`,
+                number: pull.number,
+                url: pull.url ?? null,
+                state: pull.state,
+                title: pull.title ?? null,
+              })),
+            });
+          }
+
+          if (input.artifacts.length) {
+            await tx.run(`
+              UNWIND $artifacts AS artifact
+              MATCH (t:LedgerTask {id:$id})
+              MERGE (a:LedgerArtifact {id: artifact.id})
+              SET a.kind=artifact.kind, a.ref=artifact.ref, a.label=artifact.label,
+                  a.url=artifact.url, a.taskId=$id, a.updatedAt=$now
+              MERGE (t)-[:HAS_ARTIFACT]->(a)
+            `, {
+              id: taskId,
+              now,
+              artifacts: input.artifacts.map(artifact => ({
+                id: `${taskId}:artifact:${artifact.kind}:${artifact.ref}`,
+                kind: artifact.kind,
+                ref: artifact.ref,
+                label: artifact.label ?? null,
+                url: artifact.url ?? null,
+              })),
+            });
+          }
+        });
+      } finally { await current.close(); }
+    });
+    if (!taskId) throw new HttpError(500, 'Could not write the ledger task.');
+    return readLedgerTask(taskId);
   }
 
   return {
@@ -1587,6 +1905,140 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               { key: `${workspaceId}:${id}` },
             ));
           } finally { await current.close(); }
+        });
+      },
+    },
+
+    ledger: {
+      listSessions(filter: LedgerFilter = { limit: 50 }) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(`
+              MATCH (s:LedgerSession)
+              WHERE ($status IS NULL OR s.status = $status)
+                AND ($sessionId IS NULL OR s.id = $sessionId)
+                AND ($workspaceId IS NULL OR s.workspaceId = $workspaceId)
+              OPTIONAL MATCH (s)-[:HAS_TASK]->(t:LedgerTask)
+              WHERE t IS NULL OR (
+                ($backlogTaskId IS NULL OR t.backlogTaskId = $backlogTaskId)
+                AND ($repo IS NULL OR EXISTS { MATCH (t)-[:TOUCHES_REPO]->(:LedgerRepo {fullName: $repo}) })
+              )
+              WITH s, collect(DISTINCT t) AS tasks
+              WHERE ($repo IS NULL AND $backlogTaskId IS NULL) OR size(tasks) > 0
+              RETURN s, tasks
+              ORDER BY s.updatedAt DESC
+              LIMIT $limit
+            `, {
+              status: filter.status ?? null,
+              sessionId: filter.sessionId ?? null,
+              workspaceId: filter.workspaceId ?? null,
+              backlogTaskId: filter.backlogTaskId ?? null,
+              repo: filter.repo ?? null,
+              limit: filter.limit ?? 50,
+            }));
+            return result.records.map(record => {
+              const rawTasks = record.get('tasks');
+              const tasks = (Array.isArray(rawTasks) ? rawTasks : [])
+                .filter(item => item !== null && item !== undefined)
+                .map(item => ledgerTaskFrom(item))
+                .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+              return ledgerSessionFrom(record.get('s'), tasks);
+            });
+          } finally { await current.close(); }
+        });
+      },
+
+      getSession(id: string) {
+        return readLedgerSession(id);
+      },
+
+      upsertSession(input: LedgerSessionInput) {
+        return run(async () => {
+          const current = session();
+          try {
+            const now = new Date().toISOString();
+            await current.executeWrite(async (tx) => {
+              await tx.run(`
+                MERGE (s:LedgerSession {id:$id})
+                ON CREATE SET s.createdAt=$now
+                SET s.title=$title, s.status=$status, s.summary=$summary,
+                    s.workspaceId=$workspaceId, s.agent=$agent,
+                    s.startedAt=coalesce($startedAt, s.startedAt, $now),
+                    s.updatedAt=$now,
+                    s.endedAt = CASE WHEN $status IN ['completed','abandoned']
+                      THEN coalesce($endedAt, s.endedAt, $now) ELSE null END
+              `, {
+                id: input.id,
+                title: input.title,
+                status: input.status,
+                summary: input.summary,
+                workspaceId: input.workspaceId,
+                agent: input.agent,
+                startedAt: input.startedAt,
+                endedAt: input.endedAt,
+                now,
+              });
+              await tx.run(`
+                MATCH (s:LedgerSession {id:$id})
+                OPTIONAL MATCH (s)-[r:IN_WORKSPACE]->()
+                FOREACH (_ IN CASE WHEN r IS NULL THEN [] ELSE [1] END | DELETE r)
+              `, { id: input.id });
+              await tx.run(`
+                MATCH (s:LedgerSession {id:$id})
+                OPTIONAL MATCH (w:AgentWorkspace {id:$workspaceId}) WHERE w.deletedAt IS NULL
+                FOREACH (_ IN CASE WHEN w IS NULL THEN [] ELSE [1] END | MERGE (s)-[:IN_WORKSPACE]->(w))
+              `, { id: input.id, workspaceId: input.workspaceId });
+            });
+            return readLedgerSession(input.id);
+          } finally { await current.close(); }
+        });
+      },
+
+      listTasks(filter: LedgerFilter = { limit: 50 }) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(`
+              MATCH (t:LedgerTask)
+              WHERE ($status IS NULL OR t.status = $status)
+                AND ($sessionId IS NULL OR t.sessionId = $sessionId)
+                AND ($workspaceId IS NULL OR t.workspaceId = $workspaceId)
+                AND ($backlogTaskId IS NULL OR t.backlogTaskId = $backlogTaskId)
+                AND ($repo IS NULL OR EXISTS { MATCH (t)-[:TOUCHES_REPO]->(:LedgerRepo {fullName: $repo}) })
+              RETURN t
+              ORDER BY t.updatedAt DESC
+              LIMIT $limit
+            `, {
+              status: filter.status ?? null,
+              sessionId: filter.sessionId ?? null,
+              workspaceId: filter.workspaceId ?? null,
+              backlogTaskId: filter.backlogTaskId ?? null,
+              repo: filter.repo ?? null,
+              limit: filter.limit ?? 50,
+            }));
+            return result.records.map(record => ledgerTaskFrom(record.get('t')));
+          } finally { await current.close(); }
+        });
+      },
+
+      getTask(id: string) {
+        return readLedgerTask(id);
+      },
+
+      upsertTask(input: LedgerTaskInput) {
+        return upsertLedgerTask(input);
+      },
+
+      updateTask(id: string, patch: LedgerTaskPatch) {
+        return run(async () => {
+          const existing = await readLedgerTask(id);
+          return upsertLedgerTask({
+            ...existing,
+            ...patch,
+            id: existing.id,
+            sessionId: existing.sessionId,
+          });
         });
       },
     },

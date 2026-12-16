@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
+import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -23,6 +23,7 @@ const GraphMonitor = lazy(() => import('./components/GraphMonitor').then(module 
 const Models = lazy(() => import('./components/Models').then(module => ({ default: module.Models })));
 const CodespacesWorkspace = lazy(() => import('./components/CodespacesWorkspace').then(module => ({ default: module.CodespacesWorkspace })));
 const AgentWorkspaces = lazy(() => import('./components/AgentWorkspaces').then(module => ({ default: module.AgentWorkspaces })));
+const SessionLedger = lazy(() => import('./components/SessionLedger').then(module => ({ default: module.SessionLedger })));
 const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then(module => ({ default: module.SecretsWorkspace })));
 const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').then(module => ({ default: module.ReleasesWorkspace })));
 const HostOpsWorkspace = lazy(() => import('./components/HostOpsWorkspace').then(module => ({ default: module.HostOpsWorkspace })));
@@ -52,6 +53,7 @@ export function App() {
   const [modelingVisited, setModelingVisited] = useState(false);
   const [codespacesVisited, setCodespacesVisited] = useState(false);
   const [agentsVisited, setAgentsVisited] = useState(false);
+  const [sessionsVisited, setSessionsVisited] = useState(false);
   const [vaultVisited, setVaultVisited] = useState(false);
   const [releasesVisited, setReleasesVisited] = useState(false);
   const [hostopsVisited, setHostopsVisited] = useState(false);
@@ -142,6 +144,7 @@ export function App() {
     'data-modeling': 'Data Modeling',
     monitor: 'Monitoring',
     agents: 'Agents',
+    sessions: 'Sessions',
     codespaces: 'Codespaces',
     vault: 'Secrets',
     releases: 'Releases',
@@ -340,6 +343,7 @@ export function App() {
             <div className="sidebar-section-heading"><span>Tools</span></div>
             <ul className="workspace-nav-list">
               <li><button className={`nav-item ${workspace === 'agents' ? 'active' : ''}`} aria-label="Agents" title="Agents" aria-current={workspace === 'agents' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAgentsVisited(true); navigateWorkspace('agents'); }}><Icon icon={Bot} /><span>Agents</span></button></li>
+              <li><button className={`nav-item ${workspace === 'sessions' ? 'active' : ''}`} aria-label="Sessions" title="Sessions" aria-current={workspace === 'sessions' ? 'true' : undefined} disabled={navBusy} onClick={() => { setSessionsVisited(true); navigateWorkspace('sessions'); }}><Icon icon={History} /><span>Sessions</span></button></li>
               <li><button className={`nav-item ${workspace === 'codespaces' ? 'active' : ''}`} aria-label="Codespaces" title="Codespaces" aria-current={workspace === 'codespaces' ? 'true' : undefined} disabled={navBusy} onClick={() => { setCodespacesVisited(true); navigateWorkspace('codespaces'); }}><Icon icon={Boxes} /><span>Codespaces</span></button></li>
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'releases' ? 'active' : ''}`} aria-label="Releases" title="Releases" aria-current={workspace === 'releases' ? 'true' : undefined} disabled={navBusy} onClick={() => { setReleasesVisited(true); navigateWorkspace('releases'); }}><Icon icon={Rocket} /><span>Releases</span></button></li>}
@@ -397,6 +401,11 @@ export function App() {
           : <><TaskBoard tasks={visibleTasks} allTasks={tasks} projects={projects} tags={tags} pendingIds={pendingIds} onAdd={initialStatus => openEditor({ kind: 'task', initialStatus })} onEdit={task => openEditor({ kind: 'task', task })} onMove={(task, status) => void moveTask(task, status)} onToggleTodo={(task, todoId) => void toggleTodo(task, todoId)} filtered={filtered} />{filtered && visibleTasks.length === 0 && <div className="board-nudge"><p>No tasks match these filters.</p><button className="text-button" onClick={clearFilters}>Clear filters</button></div>}</>}
         <footer className="workspace-footer">A quieter place to get things done.<span>No rush. Just your next step.</span></footer>
         </div>
+        {sessionsVisited && <div className="session-ledger-shell" hidden={workspace !== 'sessions'}>
+          <WorkspaceErrorBoundary name="Sessions">
+            <Suspense fallback={<WorkspaceLoading label="Opening sessions" />}><SessionLedger /></Suspense>
+          </WorkspaceErrorBoundary>
+        </div>}
         {agentsVisited && <div className="agent-workspaces-shell" hidden={workspace !== 'agents'}>
           <WorkspaceErrorBoundary name="Agents">
             <Suspense fallback={<WorkspaceLoading label="Opening agents" />}><AgentWorkspaces /></Suspense>

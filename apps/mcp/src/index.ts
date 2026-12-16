@@ -2,6 +2,7 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { createLedgerApi } from './ledger.ts';
 
 const apiBase = (process.env.FORGE_API_URL ?? 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const host = process.env.HOST ?? '127.0.0.1';
@@ -47,6 +48,51 @@ const taskPatchFields = {
   ...taskFields,
   projectId: z.string().optional().describe('Project UUID'),
   title: z.string().optional().describe('Task title'),
+};
+const ledgerSessionStatusSchema = z.enum(['active', 'idle', 'completed', 'abandoned']);
+const ledgerTaskStatusSchema = z.enum(['active', 'blocked', 'completed', 'abandoned']);
+const ledgerFilterFields = {
+  repo: z.string().optional().describe('Repository full name (owner/repository)'),
+  backlogTaskId: z.string().optional().describe('Backlog task UUID or 8+ character prefix'),
+  sessionId: z.string().optional().describe('Session id'),
+  workspaceId: z.string().optional().describe('Agent workspace id'),
+  limit: z.number().int().min(1).max(200).optional().describe('Maximum records (1-200)'),
+};
+const ledgerRepoSchema = z.object({
+  fullName: z.string().describe('Repository full name (owner/repository)'),
+  branch: z.string().optional().describe('Branch or ref, when useful'),
+});
+const ledgerBranchSchema = z.object({
+  repo: z.string().describe('Repository full name (owner/repository)'),
+  name: z.string().describe('Branch name'),
+});
+const ledgerPullRequestSchema = z.object({
+  repo: z.string().describe('Repository full name (owner/repository)'),
+  number: z.number().int().min(1).describe('Pull request number'),
+  url: z.string().optional().describe('Pull request URL'),
+  state: z.enum(['open', 'closed', 'merged', 'draft']).optional().describe('Pull request state'),
+  title: z.string().optional().describe('Pull request title'),
+});
+const ledgerArtifactSchema = z.object({
+  kind: z.string().describe('Artifact kind, for example release, screenshot, log, or doc'),
+  ref: z.string().describe('Stable artifact reference, path, id, or URL'),
+  label: z.string().optional().describe('Short human-readable label'),
+  url: z.string().optional().describe('Artifact URL'),
+});
+const ledgerTaskFields = {
+  id: z.string().optional().describe('Existing ledger task id; omit to create or update by session and slug'),
+  sessionId: z.string().describe('Session id that owns this task'),
+  slug: z.string().optional().describe('Stable short task slug; derived from the title when omitted'),
+  title: z.string().describe('Task title'),
+  status: ledgerTaskStatusSchema.optional().describe('Task status'),
+  summary: z.string().optional().describe('Concise task summary, not a transcript'),
+  backlogTaskId: z.string().nullable().optional().describe('Linked backlog task UUID or 8+ character prefix'),
+  workspaceId: z.string().nullable().optional().describe('Linked agent workspace id'),
+  blockers: z.array(z.string()).optional().describe('Current blockers, one short line each'),
+  repos: z.array(ledgerRepoSchema).optional().describe('Repositories this task touches'),
+  branches: z.array(ledgerBranchSchema).optional().describe('Branches created for this task'),
+  pullRequests: z.array(ledgerPullRequestSchema).optional().describe('Pull requests opened for this task'),
+  artifacts: z.array(ledgerArtifactSchema).optional().describe('Artifact references, not artifact contents'),
 };
 
 function text(value: string) {
@@ -270,6 +316,105 @@ function createMcpServer(token: string): McpServer {
   }, async ({ id, ...patch }) => {
     try {
       return text(JSON.stringify(await writeJson(token, 'PATCH', `/api/agent/backlog/tasks/${encodeURIComponent(id)}`, patch), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  const ledger = createLedgerApi({
+    readJson: path => readJson(token, path),
+    writeJson: (method, path, payload) => writeJson(token, method, path, payload),
+  });
+
+  server.registerTool('ledger_sessions_list', {
+    description: 'List session ledger sessions, optionally filtered by status, repository, backlog task, or workspace. Query this before starting work so you can find in-flight sessions and tasks.',
+    inputSchema: { status: ledgerSessionStatusSchema.optional().describe('Session status'), ...ledgerFilterFields },
+  }, async (args) => {
+    try {
+      return text(JSON.stringify(await ledger.listSessions(args), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_sessions_get', {
+    description: 'Read one session ledger session with its tasks, summaries, blockers, and artifacts.',
+    inputSchema: { id: z.string().describe('Session id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await ledger.getSession(id), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_session_write', {
+    description: 'Create or update a session ledger record. Store a concise summary and references, not a transcript or secrets.',
+    inputSchema: {
+      id: z.string().describe('Session id'),
+      title: z.string().optional().describe('Short session title'),
+      status: ledgerSessionStatusSchema.optional().describe('Session status'),
+      summary: z.string().optional().describe('Concise session summary, not a transcript'),
+      workspaceId: z.string().nullable().optional().describe('Linked agent workspace id'),
+      agent: z.string().optional().describe('Agent or model name'),
+      startedAt: z.string().optional().describe('ISO start timestamp'),
+      endedAt: z.string().optional().describe('ISO end timestamp'),
+    },
+  }, async (args) => {
+    try {
+      return text(JSON.stringify(await ledger.writeSession(args), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_tasks_list', {
+    description: 'List session ledger tasks, optionally filtered by status, repository, backlog task, session, or workspace. Use this to find active work before starting.',
+    inputSchema: { status: ledgerTaskStatusSchema.optional().describe('Task status'), ...ledgerFilterFields },
+  }, async (args) => {
+    try {
+      return text(JSON.stringify(await ledger.listTasks(args), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_tasks_get', {
+    description: 'Read one session ledger task with its summary, blockers, repositories, branches, pull requests, and artifacts.',
+    inputSchema: { id: z.string().describe('Ledger task id or session:slug key') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await ledger.getTask(id), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_task_write', {
+    description: 'Create or update a session ledger task. Store a concise summary, blockers, and artifact references; never store transcripts or secrets.',
+    inputSchema: ledgerTaskFields,
+  }, async (args) => {
+    try {
+      return text(JSON.stringify(await ledger.writeTask(args), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('ledger_task_summary', {
+    description: 'Write a concise task summary at task end, with optional status and blockers. Summaries, not transcripts. Use full 36-character backlog task UUIDs in references.',
+    inputSchema: {
+      id: z.string().describe('Ledger task id or session:slug key'),
+      summary: z.string().describe('Concise summary of outcome, verification, and handoff context'),
+      status: ledgerTaskStatusSchema.optional().describe('Task status'),
+      blockers: z.array(z.string()).optional().describe('Current blockers, one short line each'),
+    },
+  }, async ({ id, summary, status, blockers }) => {
+    try {
+      return text(JSON.stringify(await ledger.updateSummary(id, summary, {
+        ...(status ? { status } : {}),
+        ...(blockers ? { blockers } : {}),
+      }), null, 2));
     } catch (error) {
       return failure(error);
     }
