@@ -3,6 +3,7 @@ import { HttpError } from './validation.ts';
 export interface AgentHostRepo {
   fullName: string;
   branch?: string;
+  baseBranch?: string;
   folder?: string;
 }
 
@@ -17,6 +18,8 @@ export interface AgentHostWorkspace {
   repos?: AgentHostRepo[];
   harnessRepoFullName?: string | null;
   harnessRepoBranch?: string | null;
+  taskId?: string | null;
+  taskSlug?: string | null;
   opencodePort: number;
   previewPort: number;
 }
@@ -28,9 +31,11 @@ export interface ProviderAuth {
 
 export interface AgentHostCreateInput {
   name?: string;
-  repo?: { fullName: string; branch?: string };
+  repo?: { fullName: string; branch?: string; baseBranch?: string };
   repos?: AgentHostRepo[];
   harnessRepo?: string;
+  taskId?: string;
+  taskSlug?: string;
   secrets?: Record<string, string>;
   gitToken?: string;
   providerAuth?: ProviderAuth;

@@ -252,6 +252,8 @@ export function agentWorkspaceFrom(value: unknown): AgentWorkspace {
     repos,
     harnessRepoFullName,
     harnessRepoBranch,
+    taskId: p.taskId == null ? null : String(p.taskId),
+    taskSlug: p.taskSlug == null ? null : String(p.taskSlug),
     opencodePort: Number(p.opencodePort ?? 0),
     previewPort: Number(p.previewPort ?? 0),
     createdAt: String(p.createdAt),
@@ -1412,6 +1414,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 repoFullName:$repoFullName, repoBranch:$repoBranch,
                 reposJson:$reposJson,
                 harnessRepoFullName:$harnessRepoFullName, harnessRepoBranch:$harnessRepoBranch,
+                taskId:$taskId, taskSlug:$taskSlug,
                 opencodePort:$opencodePort, previewPort:$previewPort,
                 createdAt:$now, updatedAt:$now, lastOpenedAt:$now
               })
@@ -1428,6 +1431,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               reposJson: JSON.stringify(repos),
               harnessRepoFullName,
               harnessRepoBranch,
+              taskId: input.taskId ?? null,
+              taskSlug: input.taskSlug ?? null,
               opencodePort: input.opencodePort,
               previewPort: input.previewPort,
               now,
@@ -1450,6 +1455,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           const repos = patch.repos ?? previous.repos;
           const harnessRepoFullName = patch.harnessRepoFullName ?? previous.harnessRepoFullName ?? previous.repoFullName;
           const harnessRepoBranch = patch.harnessRepoBranch ?? previous.harnessRepoBranch ?? previous.repoBranch;
+          const taskId = patch.taskId === undefined ? previous.taskId : patch.taskId;
+          const taskSlug = patch.taskSlug === undefined ? previous.taskSlug : patch.taskSlug;
           const current = session();
           try {
             const result = await current.executeWrite(async (tx) => {
@@ -1465,6 +1472,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                     w.repoFullName=$repoFullName, w.repoBranch=$repoBranch,
                     w.reposJson=$reposJson,
                     w.harnessRepoFullName=$harnessRepoFullName, w.harnessRepoBranch=$harnessRepoBranch,
+                    w.taskId=$taskId, w.taskSlug=$taskSlug,
                     w.lastOpenedAt=$lastOpenedAt, w.updatedAt=$now
                 RETURN w
               `, {
@@ -1472,6 +1480,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 repoFullName: harnessRepoFullName, repoBranch: harnessRepoBranch,
                 reposJson: JSON.stringify(repos),
                 harnessRepoFullName, harnessRepoBranch,
+                taskId, taskSlug,
                 lastOpenedAt, now: new Date().toISOString(),
               });
             });

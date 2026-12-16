@@ -1,8 +1,21 @@
 import type { AgentWorkspace, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore } from './backlog-store.ts';
 import type { AgentHostClient, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
 import { HttpError } from './validation.ts';
+import { appendFile, mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import {
+  cleanupTaskBranches,
+  isProtectedBranch,
+  taskBranchName,
+  validateTaskId,
+  validateTaskSlug,
+  verifyTaskBranch,
+  type TaskBranchCleanupResult,
+} from './task-branches.ts';
 
 export type AgentWorkspaceStatus = 'running' | 'stopped' | 'missing' | 'unknown';
+export type AgentWorkspaceCleanupMode = 'merged' | 'abandon';
 
 export interface AgentWorkspaceView extends AgentWorkspace {
   status: AgentWorkspaceStatus;
@@ -20,11 +33,22 @@ export interface AgentWorkspaceCreateInput {
   repo?: { fullName?: string; branch?: string } | null;
   repos?: Array<{ fullName?: string; branch?: string }>;
   harnessRepo?: string;
+  taskId?: string;
+  taskSlug?: string;
 }
 
 export interface AgentWorkspaceUpdateInput {
   name?: string;
   description?: string;
+}
+
+export interface AgentWorkspaceCleanupResult {
+  id: string;
+  taskId: string;
+  taskSlug: string;
+  mode: AgentWorkspaceCleanupMode;
+  branches: TaskBranchCleanupResult[];
+  cleanedAt: string;
 }
 
 export interface AgentWorkspaceService {
@@ -33,6 +57,7 @@ export interface AgentWorkspaceService {
   create(input: AgentWorkspaceCreateInput): Promise<AgentWorkspaceView>;
   update(id: string, input: AgentWorkspaceUpdateInput): Promise<AgentWorkspaceView>;
   remove(id: string): Promise<void>;
+  cleanup(id: string, mode: AgentWorkspaceCleanupMode): Promise<AgentWorkspaceCleanupResult>;
   start(id: string): Promise<AgentWorkspaceView>;
   stop(id: string): Promise<AgentWorkspaceView>;
   open(id: string): Promise<AgentWorkspaceView>;
@@ -41,6 +66,7 @@ export interface AgentWorkspaceService {
 interface RepoSpec {
   fullName: string;
   branch: string;
+  baseBranch?: string;
   name: string;
   folder: string;
 }
@@ -104,6 +130,21 @@ function selectHarness(repos: RepoSpec[], requested: string | undefined, default
   return repos.find(repo => repo.name === 'application-workbench' || repo.fullName === defaultRepo) ?? repos[0]!;
 }
 
+function resolveTask(input: AgentWorkspaceCreateInput): { taskId: string; taskSlug: string; branch: string } | null {
+  if (input.taskId === undefined && input.taskSlug === undefined) return null;
+  if (input.taskId === undefined || input.taskSlug === undefined) {
+    throw new HttpError(400, 'Task id and slug must be provided together.');
+  }
+  const taskId = validateTaskId(input.taskId);
+  const taskSlug = validateTaskSlug(input.taskSlug);
+  return { taskId, taskSlug, branch: taskBranchName(taskId, taskSlug) };
+}
+
+function withTaskBranches(repos: RepoSpec[], task: { branch: string } | null): RepoSpec[] {
+  if (!task) return repos;
+  return repos.map(repo => ({ ...repo, branch: task.branch, baseBranch: 'main' }));
+}
+
 function persistedRepos(repos: RepoSpec[]): AgentWorkspaceRepo[] {
   return repos.map(({ fullName, branch, folder }) => ({ fullName, branch, folder }));
 }
@@ -162,6 +203,13 @@ function unavailable(error: unknown): boolean {
   return error instanceof HttpError && (error.status === 503 || error.status === 504);
 }
 
+async function defaultAudit(entry: Record<string, unknown>): Promise<void> {
+  const dir = process.env.FORGE_WORKSPACE_STATE_DIR
+    || join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'forge');
+  await mkdir(dir, { recursive: true });
+  await appendFile(join(dir, 'agent-workspace-cleanup.log'), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+}
+
 export function createAgentWorkspaceService(
   store: AgentWorkspaceStore | undefined,
   client: AgentHostClient,
@@ -169,6 +217,7 @@ export function createAgentWorkspaceService(
   secretProvider?: () => Promise<Record<string, string>>,
   tokenProvider?: () => Promise<string>,
   providerAuthProvider?: () => Promise<ProviderAuth | null>,
+  audit: (entry: Record<string, unknown>) => Promise<void> | void = defaultAudit,
 ): AgentWorkspaceService {
   function requireStore(): AgentWorkspaceStore {
     if (!store) throw new HttpError(503, 'Agent workspaces require the Neo4j store.');
@@ -210,14 +259,17 @@ export function createAgentWorkspaceService(
         throw new HttpError(400, 'Repositories must be an array.');
       }
       const multiRepo = input.repos !== undefined;
-      const specs = multiRepo ? validateRepos(input.repos!)
+      const requestedSpecs = multiRepo ? validateRepos(input.repos!)
         : input.repo === null ? []
         : input.repo ? [validateRepo(input.repo)]
         : defaultRepo ? [validateRepo({ fullName: defaultRepo })]
         : [];
+      const task = resolveTask(input);
+      const specs = withTaskBranches(requestedSpecs, task);
+      if (task && specs.length === 0) throw new HttpError(400, 'A task workspace requires at least one repository.');
       const harness = selectHarness(specs, input.harnessRepo, defaultRepo);
       const requested = input.name.trim();
-      const base = validateName(requested || (harness?.name ?? specs[0]?.name ?? 'workspace'));
+      const base = validateName(requested || (task ? task.taskSlug : harness?.name ?? specs[0]?.name ?? 'workspace'));
       let name = base;
       if (!requested) {
         const taken = new Set((await requireStore().list()).map(item => item.name.toLowerCase()));
@@ -234,10 +286,15 @@ export function createAgentWorkspaceService(
       const live = await client.create({
         name,
         ...(multiRepo ? {
-          repos: specs.map(({ fullName, branch }) => ({ fullName, branch })),
+          repos: specs.map(({ fullName, branch, baseBranch }) => ({
+            fullName,
+            branch,
+            ...(baseBranch ? { baseBranch } : {}),
+          })),
           ...(harness ? { harnessRepo: harness.fullName } : {}),
-          ...(harness ? { repo: { fullName: harness.fullName, branch: harness.branch } } : {}),
-        } : specs[0] ? { repo: { fullName: specs[0].fullName, branch: specs[0].branch } } : {}),
+          ...(harness ? { repo: { fullName: harness.fullName, branch: harness.branch, ...(harness.baseBranch ? { baseBranch: harness.baseBranch } : {}) } } : {}),
+        } : specs[0] ? { repo: { fullName: specs[0].fullName, branch: specs[0].branch, ...(specs[0].baseBranch ? { baseBranch: specs[0].baseBranch } : {}) } } : {}),
+        ...(task ? { taskId: task.taskId, taskSlug: task.taskSlug } : {}),
         ...(Object.keys(secrets).length ? { secrets } : {}),
         ...(gitToken ? { gitToken } : {}),
         ...(providerAuth ? { providerAuth } : {}),
@@ -261,6 +318,8 @@ export function createAgentWorkspaceService(
           repos,
           harnessRepoFullName: persistedHarness?.fullName ?? null,
           harnessRepoBranch: persistedHarness?.branch ?? null,
+          taskId: task?.taskId ?? null,
+          taskSlug: task?.taskSlug ?? null,
           opencodePort: live.opencodePort,
           previewPort: live.previewPort,
         });
@@ -287,11 +346,53 @@ export function createAgentWorkspaceService(
     },
 
     async remove(id: string) {
-      await requireStore().get(id);
+      const record = await requireStore().get(id);
+      if (record.taskId || record.taskSlug) {
+        throw new HttpError(409, 'Task workspaces must be cleaned up with cleanup after merge or abandon.');
+      }
       await client.remove(id).catch(error => {
         if (!(error instanceof HttpError) || error.status !== 404) throw error;
       });
       await requireStore().remove(id);
+    },
+
+    async cleanup(id: string, mode: AgentWorkspaceCleanupMode) {
+      if (mode !== 'merged' && mode !== 'abandon') throw new HttpError(400, 'Cleanup mode must be merged or abandon.');
+      const record = await requireStore().get(id);
+      if (!record.taskId || !record.taskSlug) {
+        throw new HttpError(409, 'Only task workspaces can be cleaned up.');
+      }
+      const taskId = validateTaskId(record.taskId);
+      const taskSlug = validateTaskSlug(record.taskSlug);
+      if (record.repos.length === 0) throw new HttpError(409, 'Task workspace has no repositories.');
+      for (const repo of record.repos) {
+        verifyTaskBranch(repo.branch, taskId, taskSlug);
+        if (isProtectedBranch(repo.branch)) throw new HttpError(409, `Refusing to touch protected branch ${repo.branch}.`);
+      }
+      const token = tokenProvider ? (await tokenProvider().catch(() => '')).trim() : '';
+      if (!token) throw new HttpError(409, 'GitHub is not connected; cannot delete remote task branches.');
+      const branches = await cleanupTaskBranches({
+        taskId,
+        slug: taskSlug,
+        repos: record.repos.map(repo => ({ fullName: repo.fullName, branch: repo.branch })),
+        mode,
+        baseBranch: 'main',
+        token,
+        audit: async entry => {
+          try { await audit(entry); } catch { /* audit is best effort */ }
+        },
+      });
+      await client.remove(id).catch(error => {
+        if (!(error instanceof HttpError) || error.status !== 404) throw error;
+      });
+      await requireStore().remove(id);
+      const cleanedAt = new Date().toISOString();
+      try {
+        await audit({ action: 'delete-workspace', taskId, slug: taskSlug, workspace: id, mode });
+      } catch {
+        /* audit is best effort */
+      }
+      return { id, taskId, taskSlug, mode, branches, cleanedAt };
     },
 
     async start(id: string) {

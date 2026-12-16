@@ -964,3 +964,48 @@ test('does not treat a cache-like container label as a stale workspace', async (
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('creates a task workspace on the task branch based on main', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const taskId = 'd50fac17-3913-4797-8d6c-0b69db70a65a';
+  const taskSlug = 'task-workspaces';
+  const branch = `agent/${taskId}/${taskSlug}`;
+  const clones: Array<{ repo: { fullName: string; branch: string; baseBranch?: string; name: string } }> = [];
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async (_container, repo) => {
+      clones.push({ repo });
+    },
+  );
+  try {
+    const view = await service.create({
+      taskId,
+      taskSlug,
+      repos: [{ fullName: 'owner/repo', branch, baseBranch: 'main' }],
+    });
+    assert.equal(clones[0]?.repo.branch, branch);
+    assert.equal(clones[0]?.repo.baseBranch, 'main');
+    assert.equal(view.taskId, taskId);
+    assert.equal(view.taskSlug, taskSlug);
+    assert.deepEqual(view.repos, [{ fullName: 'owner/repo', branch, baseBranch: 'main', folder: '/workspace/repo' }]);
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes(`forge.agent.task=${taskId}`));
+    assert.ok(run.includes(`forge.agent.slug=${taskSlug}`));
+
+    await assert.rejects(
+      () => service.create({ taskId, taskSlug, repo: { fullName: 'owner/repo', branch: 'main' } }),
+      /Task workspace branch/,
+    );
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});

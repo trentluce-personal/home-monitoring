@@ -15,6 +15,8 @@ export interface AgentWorkspace {
   repos?: AgentWorkspaceRepo[];
   harnessRepoFullName?: string | null;
   harnessRepoBranch?: string | null;
+  taskId?: string | null;
+  taskSlug?: string | null;
   opencodePort: number;
   previewPort: number;
   createdAt: string;
@@ -37,6 +39,17 @@ export interface AgentWorkspaceCreateInput {
   harnessRepo?: string;
   harnessRepoFullName?: string;
   harnessRepoBranch?: string;
+  taskId?: string;
+  taskSlug?: string;
+}
+
+export interface AgentWorkspaceCleanup {
+  id: string;
+  taskId: string;
+  taskSlug: string;
+  mode: 'merged' | 'abandon';
+  branches: { repo: string; branch: string; remoteDeleted: boolean; alreadyMissing: boolean }[];
+  cleanedAt: string;
 }
 
 export interface OpenCodeSession {
@@ -142,6 +155,8 @@ export const agentWorkspacesApi = {
   update: (id: string, input: { name?: string; description?: string }) =>
     request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}`, 'PATCH', input),
   remove: (id: string) => request<void>(`/agents/${encodeURIComponent(id)}`, 'DELETE'),
+  cleanup: (id: string, mode: 'merged' | 'abandon') =>
+    request<{ cleanup: AgentWorkspaceCleanup }>(`/agents/${encodeURIComponent(id)}/cleanup`, 'POST', { mode }),
   start: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/start`, 'POST'),
   stop: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/stop`, 'POST'),
   open: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/open`, 'POST'),
