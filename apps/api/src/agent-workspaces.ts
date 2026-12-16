@@ -267,6 +267,12 @@ export function createAgentWorkspaceService(
       const task = resolveTask(input);
       const specs = withTaskBranches(requestedSpecs, task);
       if (task && specs.length === 0) throw new HttpError(400, 'A task workspace requires at least one repository.');
+      if (task) {
+        const existing = (await requireStore().list()).find(item => item.taskId === task.taskId && item.taskSlug === task.taskSlug);
+        if (existing) {
+          throw new HttpError(409, `Task ${task.taskId}/${task.taskSlug} already has a workspace.`);
+        }
+      }
       const harness = selectHarness(specs, input.harnessRepo, defaultRepo);
       const requested = input.name.trim();
       const base = validateName(requested || (task ? task.taskSlug : harness?.name ?? specs[0]?.name ?? 'workspace'));
