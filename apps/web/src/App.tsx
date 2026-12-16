@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
 import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
@@ -16,6 +16,7 @@ import { ToastStack, type Toast } from './components/ToastStack';
 import type { ModelNavigation } from './components/DataModeling';
 import { useModelPersistence } from './components/useModelPersistence';
 import { useButtonRipples } from './ripple';
+import { PanelResizeHandle, usePersistentCollapse, useResizablePanel } from './components/useResizablePanel';
 import { priorities, statuses, type Priority, type Project, type Status, type Tag, type Task, type Workspace } from './types';
 
 const DataModeling = lazy(() => import('./components/DataModeling').then(module => ({ default: module.DataModeling })));
@@ -45,10 +46,19 @@ export function App() {
   const [countAnnouncement, setCountAnnouncement] = useState('');
   const toastId = useRef(0);
   const [workspace, setWorkspace] = useState<Workspace>('backlog');
-  const [navigationCollapsed, setNavigationCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 600px)').matches);
+  const [navigationCollapsed, setNavigationCollapsed] = usePersistentCollapse('navigation', false);
+  const navPanel = useResizablePanel({
+    id: 'navigation',
+    label: 'navigation',
+    defaultSize: window.innerWidth <= 850 ? 204 : window.innerWidth <= 1150 ? 232 : 272,
+    minSize: 180,
+    maxSize: 420,
+    side: 'left',
+    enabled: !isMobile && !navigationCollapsed,
+  });
   const commandShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
   const [modelingVisited, setModelingVisited] = useState(false);
   const [codespacesVisited, setCodespacesVisited] = useState(false);
@@ -317,7 +327,7 @@ export function App() {
   }
   return <>
     <a href="#main" className="skip-link">Skip to workspace</a>
-    <div className={`app-shell${workspace !== 'backlog' ? ' app-shell-modeling' : ''}${navigationCollapsed && !isMobile ? ' navigation-collapsed' : ''}${mobileNavOpen ? ' mobile-nav-open' : ''}`}>
+    <div className={`app-shell${workspace !== 'backlog' ? ' app-shell-modeling' : ''}${navigationCollapsed && !isMobile ? ' navigation-collapsed' : ''}${mobileNavOpen ? ' mobile-nav-open' : ''}`} style={{ '--nav-width': `${navPanel.size}px` } as CSSProperties}>
       <header className="mobile-bar">
         <button className="icon-button mobile-menu-button" type="button" aria-label="Open navigation" aria-expanded={mobileNavOpen} aria-controls="workspace-navigation" onClick={() => setMobileNavOpen(true)}><Icon icon={Menu} /></button>
         <span className="mobile-bar-brand"><img src="/forge-logo.svg" alt="" /><span><span>The</span> Forge</span></span>
@@ -325,6 +335,7 @@ export function App() {
       </header>
       <aside id="workspace-navigation" className="sidebar" aria-label="Workspace navigation">
         <button className="icon-button mobile-nav-close" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)}><Icon icon={X} /></button>
+        {!isMobile && !navigationCollapsed && <PanelResizeHandle side="right" separator={navPanel.separatorProps} />}
         <div className="sidebar-head">
           <div className="brand"><img className="brand-mark" src="/forge-logo.svg" alt="" /><div className="brand-wordmark"><span>The</span> Forge</div></div>
           <button className="command-trigger" type="button" onClick={() => setPaletteOpen(true)} aria-label="Open command palette" aria-keyshortcuts="Meta+K Control+K"><Icon icon={Search} /><span>Search</span><kbd>{commandShortcut}</kbd></button>

@@ -19,7 +19,9 @@
 }
 
 .agent-list {
+  position: relative;
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   width: 264px;
   min-height: 0;
@@ -936,6 +938,7 @@
 
 .agent-preview-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -1130,14 +1133,28 @@
 
 @media (max-width: 640px) {
   .agent-workspaces {
+    position: relative;
     flex-direction: column;
   }
 
   .agent-list {
-    width: 100%;
-    max-height: 38vh;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 45;
+    width: min(320px, 86vw);
+    max-height: none;
+    border-right: 1px solid var(--line);
+    border-bottom: 0;
+    background: var(--surface);
+    box-shadow: var(--shadow-lg, 0 24px 60px -20px #0009);
+  }
+
+  .agent-task-drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    max-height: none;
+    background: var(--background);
   }
 
   .agent-main-head {
@@ -1612,10 +1629,11 @@
 }
 
 .agent-preview-toggle {
-  display: none;
+  display: inline-flex;
 }
 
 .agent-task-drawer {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1624,6 +1642,21 @@
   padding: 12px 16px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
+}
+
+.agent-task-drawer.maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  max-height: none;
+  height: auto !important;
+  background: var(--background);
+}
+
+.agent-task-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .agent-task-drawer-head {
@@ -1723,13 +1756,28 @@
 }
 
 .agent-preview-panel {
+  position: relative;
   display: flex;
-  flex: 0 0 42%;
+  flex: 0 0 auto;
   flex-direction: column;
+  width: 440px;
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--line);
   background: var(--surface);
+}
+
+.agent-workspaces.preview-collapsed .agent-preview-panel {
+  display: none;
+}
+
+.agent-preview-panel.maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  width: auto !important;
+  border-left: 0;
+  background: var(--background);
 }
 
 .agent-preview-label {
@@ -1801,6 +1849,7 @@
     position: absolute;
     inset: 0;
     z-index: 25;
+    width: auto;
     border-left: 0;
     background: var(--background);
   }
@@ -1854,4 +1903,8 @@
   .agent-terminal-drawer {
     height: 50vh;
   }
+}
+
+@media (min-width: 901px) {
+  .agent-preview-toggle .agent-preview-toggle-label { display: none; }
 }
