@@ -235,12 +235,14 @@ The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
 home tunnel or the dev instance. Codespaces use the same local Docker daemon
 and offline Neo4j; build the image with `mise run ide:build` before creating one.
 
-## Codespaces
+## Codespaces (backend)
 
-> Codespaces is retired in favor of the Agents workspace. Do not add new
-> Codespaces features; use Agents for workspace, preview, and terminal.
+> Codespaces is retired in favor of the Agents workspace. The Codespaces tab has
+> been removed from the web UI. The backend API and `/codespaces/<id>/` proxy
+> remain for compatibility; use Agents for workspace, preview, and terminal. Do
+> not add new Codespaces features.
 
-The **Codespaces** workspace manages isolated VS Code environments. Each
+The Codespaces backend manages isolated VS Code environments. Each
 codespace is a separate code-server container with its own workspace,
 code-server, and OpenCode volumes. The image includes OpenCode and the
 `sst-dev.opencode` extension.
@@ -251,19 +253,19 @@ Build the image once:
 mise run ide:build
 ```
 
-Open **Codespaces** in the Forge and use **Connect GitHub** in the toolbar. With
-`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` set from a GitHub OAuth App, the
-button uses the OAuth authorization-code flow: it opens GitHub, returns to the
+Connect GitHub from the Agents workspace (or call the GitHub API directly).
+With `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` set from a GitHub OAuth App,
+the flow uses the OAuth authorization-code flow: it opens GitHub, returns to the
 Forge, and signs in with one click. Register the app callback URL
 `http://127.0.0.1:3001/api/github/oauth/callback` (or set
-`GITHUB_OAUTH_REDIRECT_URI`). Without the secret, the same button uses GitHub's
+`GITHUB_OAUTH_REDIRECT_URI`). Without the secret, the same flow uses GitHub's
 device flow (set the ID and enable Device Flow); a personal access token remains
 available as a fallback. The token is stored encrypted in Neo4j; the browser
-never receives it. After sign-in, the new-codespace dialog lists repositories the
-account can access; select a repo and branch, or create an empty workspace. The
+never receives it. The codespace API lists repositories the
+account can access; pass a repo and branch, or create an empty workspace. The
 Forge clones the repo into the new volume and opens it. `GITHUB_TOKEN` remains
 available as a server-side fallback for automation and is labeled as the server
-account in the dialog.
+account.
 
 Each codespace supports:
 
@@ -273,13 +275,10 @@ Each codespace supports:
   OpenCode volumes
 - Repository and branch metadata
 
-The codespace list collapses from its own header to give VS Code the full width. The
-full-screen button expands the workspace to the viewport; press Esc or the button
-to exit. New codespaces start with the dark high contrast theme, a visible
-File/Edit/View/Terminal menu bar, the default terminal font, and 100% zoom. Use
-the **Zoom** control in the toolbar to change the workbench scale. Terminal GPU
-acceleration is disabled so the web terminal uses the DOM renderer and honors the
-font size instead of falling back to a tiny canvas font.
+New codespaces start with the dark high contrast theme, a visible
+File/Edit/View/Terminal menu bar, the default terminal font, and 100% zoom.
+Terminal GPU acceleration is disabled so the web terminal uses the DOM renderer
+and honors the font size instead of falling back to a tiny canvas font.
 
 The Forge API manages containers with the host Docker CLI. It assigns a random
 loopback port per codespace and proxies it same-origin at
@@ -335,7 +334,7 @@ docker build -f ide/Dockerfile -t forge-ide-ide:latest .
 ```
 
 The old single-IDE `compose.ide.yaml` and `forge-ide_*` volumes are no longer
-used by the Codespaces workspace; remove them with Docker if you no longer need
+used by Codespaces; remove them with Docker if you no longer need
 them.
 
 ## Agent host

@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Boxes, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
+import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -22,7 +22,6 @@ import { priorities, statuses, type Priority, type Project, type Status, type Ta
 const DataModeling = lazy(() => import('./components/DataModeling').then(module => ({ default: module.DataModeling })));
 const GraphMonitor = lazy(() => import('./components/GraphMonitor').then(module => ({ default: module.GraphMonitor })));
 const Models = lazy(() => import('./components/Models').then(module => ({ default: module.Models })));
-const CodespacesWorkspace = lazy(() => import('./components/CodespacesWorkspace').then(module => ({ default: module.CodespacesWorkspace })));
 const AgentWorkspaces = lazy(() => import('./components/AgentWorkspaces').then(module => ({ default: module.AgentWorkspaces })));
 const SessionLedger = lazy(() => import('./components/SessionLedger').then(module => ({ default: module.SessionLedger })));
 const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then(module => ({ default: module.SecretsWorkspace })));
@@ -61,7 +60,6 @@ export function App() {
   });
   const commandShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
   const [modelingVisited, setModelingVisited] = useState(false);
-  const [codespacesVisited, setCodespacesVisited] = useState(false);
   const [agentsVisited, setAgentsVisited] = useState(false);
   const [sessionsVisited, setSessionsVisited] = useState(false);
   const [vaultVisited, setVaultVisited] = useState(false);
@@ -155,7 +153,6 @@ export function App() {
     monitor: 'Monitoring',
     agents: 'Agents',
     sessions: 'Sessions',
-    codespaces: 'Codespaces',
     vault: 'Secrets',
     releases: 'Releases',
     hostops: 'Host Ops',
@@ -355,7 +352,6 @@ export function App() {
             <ul className="workspace-nav-list">
               <li><button className={`nav-item ${workspace === 'agents' ? 'active' : ''}`} aria-label="Agents" title="Agents" aria-current={workspace === 'agents' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAgentsVisited(true); navigateWorkspace('agents'); }}><Icon icon={Bot} /><span>Agents</span></button></li>
               <li><button className={`nav-item ${workspace === 'sessions' ? 'active' : ''}`} aria-label="Sessions" title="Sessions" aria-current={workspace === 'sessions' ? 'true' : undefined} disabled={navBusy} onClick={() => { setSessionsVisited(true); navigateWorkspace('sessions'); }}><Icon icon={History} /><span>Sessions</span></button></li>
-              <li><button className={`nav-item ${workspace === 'codespaces' ? 'active' : ''}`} aria-label="Codespaces" title="Codespaces" aria-current={workspace === 'codespaces' ? 'true' : undefined} disabled={navBusy} onClick={() => { setCodespacesVisited(true); navigateWorkspace('codespaces'); }}><Icon icon={Boxes} /><span>Codespaces</span></button></li>
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'releases' ? 'active' : ''}`} aria-label="Releases" title="Releases" aria-current={workspace === 'releases' ? 'true' : undefined} disabled={navBusy} onClick={() => { setReleasesVisited(true); navigateWorkspace('releases'); }}><Icon icon={Rocket} /><span>Releases</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'hostops' ? 'active' : ''}`} aria-label="Host Ops" title="Host Ops" aria-current={workspace === 'hostops' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHostopsVisited(true); navigateWorkspace('hostops'); }}><Icon icon={Server} /><span>Host Ops</span></button></li>}
@@ -420,11 +416,6 @@ export function App() {
         {agentsVisited && <div className="agent-workspaces-shell" hidden={workspace !== 'agents'}>
           <WorkspaceErrorBoundary name="Agents">
             <Suspense fallback={<WorkspaceLoading label="Opening agents" />}><AgentWorkspaces /></Suspense>
-          </WorkspaceErrorBoundary>
-        </div>}
-        {codespacesVisited && <div className="codespaces-workspace-shell" hidden={workspace !== 'codespaces'}>
-          <WorkspaceErrorBoundary name="Codespaces">
-            <Suspense fallback={<WorkspaceLoading label="Opening Codespaces" />}><CodespacesWorkspace /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {vaultVisited && <div className="vault-workspace-shell" hidden={workspace !== 'vault'}>

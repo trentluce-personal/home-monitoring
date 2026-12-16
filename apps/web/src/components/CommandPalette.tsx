@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
-import { Activity, Boxes, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, Plus, Search, Tag } from 'lucide-react';
+import { Activity, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, Plus, Search, Tag } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { statuses, type Project, type Task, type Workspace } from '../types';
 import { Dialog } from './Dialog';
@@ -15,10 +15,9 @@ interface Command {
   run: () => void;
 }
 
-export function CommandPalette({ tasks, projects, hideCodespaces = false, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags }: {
+export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags }: {
   tasks: Task[];
   projects: Project[];
-  hideCodespaces?: boolean;
   onClose: () => void;
   onNavigate: (workspace: Workspace) => void;
   onOpenTask: (task: Task) => void;
@@ -34,7 +33,6 @@ export function CommandPalette({ tasks, projects, hideCodespaces = false, onClos
       ['backlog', 'Backlog', LayoutDashboard],
       ['data-modeling', 'Data Modeling', GitFork],
       ['monitor', 'Monitoring', Activity],
-      ...(hideCodespaces ? [] : [['codespaces', 'Codespaces', Boxes] as [Workspace, string, LucideIcon]]),
       ['vault', 'Secrets', KeyRound],
     ];
     const items: Command[] = navigation.map(([workspace, label, icon]) => ({
@@ -72,7 +70,7 @@ export function CommandPalette({ tasks, projects, hideCodespaces = false, onClos
     return value
       ? items.filter(item => `${item.label}\n${item.keywords}`.toLocaleLowerCase().includes(value))
       : items;
-  }, [hideCodespaces, onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
+  }, [onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
 
   useEffect(() => {
     setActiveIndex(0);

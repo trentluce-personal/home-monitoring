@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { codespacesApi, type GitHubDeviceStart, type GitHubRepo, type GitHubStatus } from '../codespaces-api';
+import { githubApi, type GitHubDeviceStart, type GitHubRepo, type GitHubStatus } from '../github-api';
 import {
   AgentWorkspacesApiError,
   agentApi,
@@ -942,7 +942,7 @@ export function AgentWorkspaces() {
   }
 
   async function loadGithub() {
-    try { setGithub(await codespacesApi.githubStatus()); } catch { /* best effort */ }
+    try { setGithub(await githubApi.githubStatus()); } catch { /* best effort */ }
   }
   useEffect(() => { void loadGithub(); }, []);
   useEffect(() => {
@@ -951,7 +951,7 @@ export function AgentWorkspaces() {
     let timer: number | undefined;
     const poll = async () => {
       try {
-        const result = await codespacesApi.githubDevicePoll(device.flowId);
+        const result = await githubApi.githubDevicePoll(device.flowId);
         if (cancelled) return;
         if (result.status === 'connected' && result.github) {
           setGithub(result.github);
@@ -999,7 +999,7 @@ export function AgentWorkspaces() {
       return;
     }
     setConnecting(true);
-    try { setDevice(await codespacesApi.githubDeviceStart()); }
+    try { setDevice(await githubApi.githubDeviceStart()); }
     catch (cause) { setConnectError(messageOf(cause, 'Could not start GitHub sign-in.')); }
     finally { setConnecting(false); }
   }
@@ -1008,7 +1008,7 @@ export function AgentWorkspaces() {
     if (!github?.connected || repos.length || reposLoading) return;
     setReposLoading(true);
     try {
-      const result = await codespacesApi.githubRepos();
+      const result = await githubApi.githubRepos();
       setRepos(result.repos);
     } catch (cause) {
       setRepoError(messageOf(cause, 'Could not load GitHub repositories.'));
