@@ -26,13 +26,22 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       constructor(url) {
         super();
         const u = new URL(url, location.href);
-        if (u.origin === origin && /^\/api\/agents\/agent[12]\/event$/.test(u.pathname)) window.agentEvents = this;
+        if (u.origin === origin && /^\/api\/agents\/agent[12]\/event$/.test(u.pathname)) { window.agentEvents = this; window.agentEventsPath = u.pathname; }
         else if (u.href !== `${origin}/api/events`) void window.unexpectedStream(u.href);
       }
       close() {}
     };
   }, { origin, theme });
-  const workspace = { id: 'agent1', name: 'Fixture', status: 'running', folder: '/workspace/demo', repoFullName: 'fixture/repo', repoBranch: 'main' };
+  const taskId = '11111111-1111-4111-8111-111111111111';
+  const taskSlug = 'first-chat';
+  const taskBranch = `agent/${taskId}/${taskSlug}`;
+  const workspace = {
+    id: 'agent1', name: taskSlug, status: 'running', folder: '/workspace/home-monitoring',
+    repoFullName: 'trentluce-personal/home-monitoring', repoBranch: taskBranch,
+    repos: [{ fullName: 'trentluce-personal/home-monitoring', branch: taskBranch, folder: '/workspace/home-monitoring' }],
+    harnessRepoFullName: 'trentluce-personal/home-monitoring', harnessRepoBranch: taskBranch,
+    taskId, taskSlug, createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z', lastOpenedAt: null,
+  };
   const sessionsByAgent = { agent1: [{ id: 's1', title: 'First chat' }], agent2: [] };
   const state = {
     workspaces: scene === 'empty' ? [] : [workspace], sessionsByAgent,
@@ -88,14 +97,18 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       const repoBranch = multiRepo
         ? requestRepos.find(repo => repo.fullName === repoFullName)?.branch ?? 'main'
         : input?.repo?.branch ?? null;
-      const name = repoFullName ? repoFullName.split('/')[1] : 'Second fixture';
-      const repos = multiRepo ? requestRepos.map(repo => ({
-        fullName: repo.fullName, branch: repo.branch ?? 'main', folder: `/workspace/${repo.fullName.split('/')[1]}`,
-      })) : undefined;
+      const createdTaskId = input?.taskId ?? '22222222-2222-4222-8222-222222222222';
+      const createdSlug = input?.taskSlug ?? 'second-task';
+      const createdBranch = `agent/${createdTaskId}/${createdSlug}`;
+      const name = createdSlug;
+      const repos = (multiRepo ? requestRepos : requestRepos.length ? requestRepos : [{ fullName: repoFullName }]).map(repo => ({
+        fullName: repo.fullName, branch: createdBranch, folder: `/workspace/${repo.fullName.split('/')[1]}`,
+      }));
       state.workspaces.unshift({
-        ...workspace, id: 'agent2', name, repoFullName, repoBranch,
-        ...(repos ? { repos, harnessRepoFullName: repoFullName, harnessRepoBranch: repoBranch } : {}),
-        folder: repoFullName ? `/workspace/${name}` : '/workspace',
+        ...workspace, id: 'agent2', name, repoFullName, repoBranch: createdBranch,
+        repos, harnessRepoFullName: repoFullName, harnessRepoBranch: createdBranch,
+        taskId: createdTaskId, taskSlug: createdSlug,
+        folder: repoFullName ? `/workspace/${repoFullName.split('/')[1]}` : '/workspace',
       });
       return json({ workspace: state.workspaces[0] }, 201);
     }

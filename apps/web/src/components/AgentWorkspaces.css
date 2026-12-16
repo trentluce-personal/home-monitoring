@@ -1288,3 +1288,277 @@
   .agent-github-card-actions .button { flex: 1; justify-content: center; }
   .agent-github-code { padding: 10px; font-size: 20px; letter-spacing: 3px; }
 }
+
+/* Chat-first layout: chat with a persistent preview panel, task context drawer,
+   and developer-only terminal. */
+.agent-main {
+  position: relative;
+}
+
+.agent-main-actions {
+  flex-wrap: wrap;
+}
+
+.agent-main-title .agent-status.draft {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.agent-task-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.agent-task-switch > span {
+  font-weight: 650;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.agent-task-switch select {
+  max-width: 180px;
+  padding: 6px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.agent-developer-toggle.active,
+.agent-preview-toggle.active {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.agent-preview-toggle {
+  display: none;
+}
+
+.agent-task-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.agent-task-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agent-task-drawer-head strong {
+  font-size: 12px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.agent-task-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.agent-task-field > span:first-child {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.agent-task-field code {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.agent-task-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-task-repos li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-task-branch {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agent-repo-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.agent-repo-add input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.agent-task-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-task-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.agent-workbench {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agent-workbench .agent-chat {
+  flex: 1 1 0;
+}
+
+.agent-preview-panel {
+  display: flex;
+  flex: 0 0 42%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.agent-preview-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.agent-preview-label .ui-icon {
+  color: var(--accent);
+}
+
+.agent-preview-panel iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+
+.agent-preview-panel .state-panel {
+  margin: auto;
+  padding: 24px;
+}
+
+.agent-terminal-drawer {
+  display: flex;
+  flex-direction: column;
+  height: min(40vh, 360px);
+  min-height: 180px;
+  border-top: 1px solid var(--line);
+  background: var(--background);
+}
+
+.agent-terminal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.agent-terminal-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.agent-terminal-head .ui-icon {
+  color: var(--accent);
+}
+
+@media (max-width: 900px) {
+  .agent-preview-toggle {
+    display: inline-flex;
+  }
+
+  .agent-preview-panel {
+    display: none;
+  }
+
+  .agent-preview-panel.open {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    border-left: 0;
+    background: var(--background);
+  }
+
+  .agent-workbench {
+    position: relative;
+  }
+
+  .agent-task-switch select {
+    max-width: 140px;
+  }
+}
+
+@media (max-width: 640px) {
+  .agent-main-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .agent-main-actions .button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .agent-task-switch {
+    flex: 1 1 100%;
+  }
+
+  .agent-task-switch select {
+    flex: 1;
+    max-width: none;
+  }
+
+  .agent-terminal-drawer {
+    height: 50vh;
+  }
+}
