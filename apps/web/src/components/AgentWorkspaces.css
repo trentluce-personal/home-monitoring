@@ -1806,11 +1806,30 @@
 }
 
 .agent-terminal-drawer {
+  position: relative;
   display: flex;
   flex-direction: column;
-  height: min(40vh, 360px);
-  min-height: 180px;
+  height: 320px;
+  min-height: 140px;
+  max-height: 640px;
   border-top: 1px solid var(--line);
+  background: var(--background);
+}
+
+.agent-terminal-drawer.collapsed {
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.agent-terminal-drawer.maximized {
+  position: absolute;
+  inset: 0;
+  z-index: 36;
+  height: auto !important;
+  min-height: 0;
+  max-height: none;
+  border-top: 0;
   background: var(--background);
 }
 
@@ -1822,6 +1841,20 @@
   padding: 6px 10px 6px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
+}
+
+.agent-terminal-drawer.collapsed .agent-terminal-head {
+  border-bottom: 0;
+}
+
+.agent-terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.agent-terminal-body[hidden] {
+  display: none;
 }
 
 .agent-terminal-head strong {
@@ -1901,7 +1934,14 @@
   }
 
   .agent-terminal-drawer {
-    height: 50vh;
+    position: absolute;
+    inset: 0;
+    z-index: 36;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    border-top: 0;
+    background: var(--background);
   }
 }
 

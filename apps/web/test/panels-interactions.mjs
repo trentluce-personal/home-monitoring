@@ -234,3 +234,115 @@ test('Sessions ledger list is a mobile overlay drawer', async t => {
   await b('Close sessions list').click();
   await list.waitFor({ state: 'hidden' });
 });
+
+test('Developer terminal collapses, resizes, maximizes, and persists on desktop', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser, { viewport: desktop });
+  await openAgents();
+
+  await b('Developer').click();
+  const terminal = page.getByRole('region', { name: 'Terminal' });
+  await terminal.waitFor();
+  await page.getByText('Fixture terminal unavailable').waitFor();
+  const ptyCount = state.ptyDirectories.length;
+  assert.ok(ptyCount >= 1, 'opening Developer starts one terminal session');
+  if (process.env.TERMINAL_DESKTOP_CAPTURE) await page.screenshot({ path: process.env.TERMINAL_DESKTOP_CAPTURE, animations: 'disabled' });
+
+  const handle = separator(page, 'Resize terminal');
+  await handle.waitFor();
+  assert.equal(await handle.getAttribute('aria-orientation'), 'horizontal');
+  assert.equal(await handle.getAttribute('aria-valuemin'), '140');
+  assert.equal(await handle.getAttribute('aria-valuemax'), '640');
+
+  await handle.focus();
+  await page.keyboard.press('End');
+  await waitForSize(page, 'Resize terminal', 640);
+  await page.keyboard.press('Home');
+  await waitForSize(page, 'Resize terminal', 140);
+  await page.keyboard.press('ArrowUp');
+  await waitForSize(page, 'Resize terminal', 160);
+  await page.keyboard.press('ArrowDown');
+  await waitForSize(page, 'Resize terminal', 140);
+
+  const box = await handle.boundingBox();
+  assert.ok(box);
+  const centerX = box.x + box.width / 2;
+  const centerY = box.y + box.height / 2;
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX, centerY - 90);
+  await page.waitForFunction(() => Number(document.querySelector('[aria-label="Resize terminal"]')?.getAttribute('aria-valuenow')) > 140);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await waitForSize(page, 'Resize terminal', 140);
+
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX, centerY - 90);
+  await page.mouse.up();
+  await page.waitForFunction(() => Number(document.querySelector('[aria-label="Resize terminal"]')?.getAttribute('aria-valuenow')) > 200);
+
+  await handle.dblclick();
+  await waitForSize(page, 'Resize terminal', 320);
+
+  await b('Collapse terminal').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('collapsed'));
+  await b('Expand terminal').waitFor();
+  assert.equal(await page.locator('.agent-terminal-body').isHidden(), true);
+  assert.equal(state.ptyDirectories.length, ptyCount, 'collapsing keeps the terminal session alive');
+
+  await b('Developer').click();
+  await page.waitForFunction(() => !document.querySelector('.agent-terminal-drawer')?.classList.contains('collapsed'));
+  await b('Collapse terminal').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('collapsed'));
+  await b('Expand terminal').click();
+  await waitForSize(page, 'Resize terminal', 320);
+  await separator(page, 'Resize terminal').focus();
+  await page.keyboard.press('End');
+  await waitForSize(page, 'Resize terminal', 640);
+  await b('Developer').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('collapsed'));
+
+  await openAgents();
+  await b('Developer').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('collapsed'));
+  await b('Expand terminal').click();
+  await waitForSize(page, 'Resize terminal', 640);
+
+  await b('Maximize terminal').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('maximized'));
+  assert.equal(await separator(page, 'Resize terminal').count(), 0);
+
+  await openAgents();
+  await b('Developer').click();
+  await page.waitForFunction(() => document.querySelector('.agent-terminal-drawer')?.classList.contains('maximized'));
+  await b('Restore terminal').click();
+  await page.waitForFunction(() => !document.querySelector('.agent-terminal-drawer')?.classList.contains('maximized'));
+  await separator(page, 'Resize terminal').waitFor();
+
+  await b('Close terminal').click();
+  await terminal.waitFor({ state: 'hidden' });
+});
+
+test('Developer terminal is a full-screen overlay without resize controls on mobile', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, b, openAgents } = await agentsFixture(t, browser, { viewport: mobile });
+  await openAgents();
+
+  await b('Developer').click();
+  const terminal = page.getByRole('region', { name: 'Terminal' });
+  await terminal.waitFor();
+  if (process.env.TERMINAL_MOBILE_CAPTURE) await page.screenshot({ path: process.env.TERMINAL_MOBILE_CAPTURE, animations: 'disabled' });
+
+  assert.equal(await page.getByRole('separator', { name: 'Resize terminal', exact: true }).count(), 0);
+  assert.equal(await b('Collapse terminal').count(), 0);
+  assert.equal(await b('Maximize terminal').count(), 0);
+  const box = await terminal.boundingBox();
+  assert.ok(box && box.width >= mobile.width - 1, 'the terminal covers the mobile workspace width');
+  assert.ok(box && box.height > mobile.height * 0.6, 'the terminal covers the mobile workspace height');
+
+  await b('Close terminal').click();
+  await terminal.waitFor({ state: 'hidden' });
+});

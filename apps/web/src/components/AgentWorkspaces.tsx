@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -20,7 +20,7 @@ import { AgentQuestionForm } from './AgentQuestionForm';
 import { AgentChatRow } from './AgentChatRow';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
-import { PanelResizeHandle, useMediaQuery, usePersistentCollapse, useResizablePanel } from './useResizablePanel';
+import { PanelResizeHandle, useMediaQuery, usePersistentCollapse, usePersistentFlag, useResizablePanel } from './useResizablePanel';
 import './AgentWorkspaces.css';
 
 const defaultRepo = 'trentluce-personal/home-monitoring';
@@ -463,6 +463,11 @@ export function AgentWorkspaces() {
   const taskPanel = useResizablePanel({ id: 'agents-task-details', label: 'task details', defaultSize: 250, minSize: 140, maxSize: 520, axis: 'y', side: 'top', enabled: !isMobile && !taskMaximized });
   const [creating, setCreating] = useState(false);
   const [developer, setDeveloper] = useState(false);
+  const [terminalCollapsed, setTerminalCollapsed] = usePersistentCollapse('agents-terminal', false);
+  const [terminalMaximized, setTerminalMaximized] = usePersistentFlag('agents-terminal', 'maximized', false);
+  const terminalCollapsedNow = !isMobile && terminalCollapsed;
+  const terminalMaximizedNow = !isMobile && terminalMaximized;
+  const terminalPanel = useResizablePanel({ id: 'agents-terminal', label: 'terminal', defaultSize: 320, minSize: 140, maxSize: 640, axis: 'y', side: 'bottom', enabled: developer && !isMobile && !terminalCollapsedNow && !terminalMaximizedNow });
   const [draftTaskId, setDraftTaskId] = useState(() => crypto.randomUUID());
   const [draftRepos, setDraftRepos] = useState<string[]>([defaultRepo]);
   const [repoInput, setRepoInput] = useState('');
@@ -553,6 +558,22 @@ export function AgentWorkspaces() {
   function toggleTaskDrawer() {
     setTaskMaximized(false);
     setTaskDrawerOpen(open => !open);
+  }
+  function toggleTerminalCollapsed() {
+    setTerminalMaximized(false);
+    setTerminalCollapsed(value => !value);
+  }
+  function toggleDeveloper() {
+    if (!developer) { setDeveloper(true); return; }
+    if (isMobile) { setDeveloper(false); return; }
+    toggleTerminalCollapsed();
+  }
+  function toggleTerminalMaximized() {
+    if (terminalCollapsedNow) { setTerminalCollapsed(false); setTerminalMaximized(true); return; }
+    setTerminalMaximized(value => !value);
+  }
+  function closeTerminal() {
+    setDeveloper(false);
   }
 
   const tasks = useMemo(() => workspaces.filter(isTaskWorkspace), [workspaces]);
@@ -863,7 +884,7 @@ export function AgentWorkspaces() {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(container);
-    fit.fit();
+    try { fit.fit(); } catch { /* A collapsed panel has no size yet. */ }
     setTerminalError('');
     const input = term.onData(value => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(value);
@@ -1378,7 +1399,7 @@ export function AgentWorkspaces() {
             <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
               newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
             <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} aria-controls="agent-task-drawer" onClick={toggleTaskDrawer}><Icon icon={GitBranch} /> Task details</button>
-            <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} onClick={() => { setDeveloper(value => !value); setTerminalKey(key => key + 1); }}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} aria-expanded={developer} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
             <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-label={previewOpen ? 'Hide preview' : 'Preview'} aria-pressed={previewOpen} aria-controls="agent-preview-panel" onClick={togglePreview}><Icon icon={previewOpen ? EyeOff : Eye} /><span className="agent-preview-toggle-label">{previewOpen ? 'Hide preview' : 'Preview'}</span></button>
           </div>
         </header>
@@ -1461,13 +1482,20 @@ export function AgentWorkspaces() {
           </aside>
         </div>
         {developer && (
-          <section className="agent-terminal-drawer" aria-label="Terminal">
+          <section id="agent-terminal-panel" className={`agent-terminal-drawer${terminalCollapsedNow ? ' collapsed' : ''}${terminalMaximizedNow ? ' maximized' : ''}`} aria-label="Terminal" style={!isMobile && !terminalCollapsedNow && !terminalMaximizedNow ? { height: terminalPanel.size, maxHeight: 'none' } : undefined}>
+            {!isMobile && !terminalCollapsedNow && !terminalMaximizedNow && <PanelResizeHandle side="top" separator={terminalPanel.separatorProps} />}
             <div className="agent-terminal-head">
               <strong><Icon icon={TerminalIcon} /> Terminal</strong>
-              <button className="icon-button" type="button" aria-label="Close terminal" title="Close" onClick={() => setDeveloper(false)}><Icon icon={X} /></button>
+              <div className="agent-terminal-actions">
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalCollapsedNow ? 'Expand terminal' : 'Collapse terminal'} title={terminalCollapsedNow ? 'Expand' : 'Collapse'} aria-expanded={!terminalCollapsedNow} aria-controls="agent-terminal-body" onClick={toggleTerminalCollapsed}><Icon icon={terminalCollapsedNow ? ChevronUp : ChevronDown} /></button>}
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalMaximizedNow ? 'Restore terminal' : 'Maximize terminal'} title={terminalMaximizedNow ? 'Restore' : 'Maximize'} onClick={toggleTerminalMaximized}><Icon icon={terminalMaximizedNow ? Minimize2 : Maximize2} /></button>}
+                <button className="icon-button" type="button" aria-label="Close terminal" title="Close" onClick={closeTerminal}><Icon icon={X} /></button>
+              </div>
             </div>
-            {terminalError && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
-            {!selected || !running ? <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div> : <div className="agent-terminal-body" ref={terminalRef} />}
+            {terminalError && !terminalCollapsedNow && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
+            {!selected || !running
+              ? (!terminalCollapsedNow && <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div>)
+              : <div id="agent-terminal-body" className="agent-terminal-body" ref={terminalRef} hidden={terminalCollapsedNow} />}
           </section>
         )}
       </section>
