@@ -34,6 +34,7 @@ export interface Neo4jConfig {
   environment?: BacklogEnvironment;
   writeMode?: 'direct' | 'events';
   writeTimeoutMs?: number;
+  driver?: Driver;
 }
 
 export interface Neo4jBacklogStore extends BacklogStore {
@@ -744,7 +745,7 @@ function forgeSessionConflict(error: unknown): boolean {
 
 export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
   const environment = config.environment ?? 'dev';
-  const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
+  const driver: Driver = config.driver ?? neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
     connectionTimeout: 10_000,
     maxConnectionPoolSize: 10,
@@ -1786,7 +1787,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
               WHERE ($repo IS NULL AND $backlogTaskId IS NULL) OR size(tasks) > 0
               RETURN s, tasks
               ORDER BY s.updatedAt DESC
-              LIMIT $limit
+              LIMIT toInteger($limit)
             `, {
               status: filter.status ?? null,
               sessionId: filter.sessionId ?? null,
@@ -1866,7 +1867,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                 AND ($repo IS NULL OR EXISTS { MATCH (t)-[:TOUCHES_REPO]->(:LedgerRepo {fullName: $repo}) })
               RETURN t
               ORDER BY t.updatedAt DESC
-              LIMIT $limit
+              LIMIT toInteger($limit)
             `, {
               status: filter.status ?? null,
               sessionId: filter.sessionId ?? null,

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import neo4j from 'neo4j-driver';
+import type { Driver } from 'neo4j-driver';
 import { createApp } from '../src/server.ts';
 import { agentWorkspaceFrom, hostAuditFrom, hostAuditParams, ledgerSessionFrom, ledgerTaskFrom, openNeo4jBacklogStore, releaseAuditFrom, releaseAuditParams } from '../src/neo4j-store.ts';
 import { backlogSchemaStatements } from '../src/backlog-schema.ts';
@@ -113,6 +114,43 @@ test('parses ledger properties and declares ledger schema', () => {
   }
 });
 
+test('ledger list queries coerce the limit to an integer for Neo4j', async () => {
+  const queries: Array<{ text: string; params: Record<string, unknown> }> = [];
+  const tx = {
+    run: async (text: string, params: Record<string, unknown> = {}) => {
+      queries.push({ text, params });
+      return { records: [] };
+    },
+  };
+  const fakeSession = {
+    executeRead: async <T>(work: (transaction: typeof tx) => Promise<T>) => work(tx),
+    executeWrite: async <T>(work: (transaction: typeof tx) => Promise<T>) => work(tx),
+    close: async () => {},
+  };
+  const fakeDriver = {
+    session: () => fakeSession,
+    close: async () => {},
+  };
+  const store = openNeo4jBacklogStore({
+    uri: 'bolt://127.0.0.1:7687',
+    user: 'neo4j',
+    password: 'test',
+    database: 'neo4j',
+    driver: fakeDriver as unknown as Driver,
+  });
+  try {
+    await store.ledger.listSessions({ limit: 100 });
+    await store.ledger.listTasks({ limit: 100 });
+  } finally {
+    await store.close();
+  }
+  assert.equal(queries.length, 2);
+  for (const query of queries) {
+    assert.match(query.text, /LIMIT toInteger\(\$limit\)/);
+    assert.equal(query.params.limit, 100);
+  }
+});
+
 test('Neo4j ledger store links sessions, tasks, repos, branches, pull requests, and artifacts', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {
   const store = openNeo4jBacklogStore({
     uri: uri!,
@@ -166,6 +204,10 @@ test('Neo4j ledger store links sessions, tasks, repos, branches, pull requests, 
     artifacts: [{ kind: 'doc', ref: 'docs/session-ledger.md' }],
   });
   assert.equal(task.id, taskId);
+  const sessions = await store.ledger.listSessions({ limit: 100 });
+  assert.ok(sessions.some(session => session.id === sessionId));
+  const tasks = await store.ledger.listTasks({ limit: 100 });
+  assert.ok(tasks.some(item => item.id === taskId));
   const read = driver.session({ database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j' });
   try {
     const result = await read.run(`
