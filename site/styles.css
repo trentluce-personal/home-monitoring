@@ -59,6 +59,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; }
+a, button, input, select, textarea, label, [role="button"] { -webkit-tap-highlight-color: transparent; }
+button, a, [role="button"], label { touch-action: manipulation; }
 h1, h2, h3, p, dl, dd { margin: 0; }
 img { display: block; max-width: 100%; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
