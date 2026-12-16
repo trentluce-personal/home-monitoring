@@ -16,18 +16,23 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+/** Persist a panel boolean such as collapsed or maximized; restore it on load. */
+export function usePersistentFlag(id: string, name: string, defaultValue = false) {
+  const key = `home-monitoring-panel-${id}-${name}`;
+  const [value, setValueState] = useState(() => {
+    const stored = readPreference(key);
+    return stored === null ? defaultValue : stored === '1';
+  });
+  const setValue = useCallback((next: boolean | ((current: boolean) => boolean)) => {
+    setValueState(current => (typeof next === 'function' ? next(current) : next));
+  }, []);
+  useEffect(() => { savePreference(key, value ? '1' : '0'); }, [value, key]);
+  return [value, setValue] as const;
+}
+
 /** Persist a panel's collapsed state; desktop panels restore it on load. */
 export function usePersistentCollapse(id: string, defaultCollapsed = false) {
-  const key = `home-monitoring-panel-${id}-collapsed`;
-  const [collapsed, setCollapsedState] = useState(() => {
-    const stored = readPreference(key);
-    return stored === null ? defaultCollapsed : stored === '1';
-  });
-  const setCollapsed = useCallback((value: boolean | ((current: boolean) => boolean)) => {
-    setCollapsedState(current => (typeof value === 'function' ? value(current) : value));
-  }, []);
-  useEffect(() => { savePreference(key, collapsed ? '1' : '0'); }, [collapsed, key]);
-  return [collapsed, setCollapsed] as const;
+  return usePersistentFlag(id, 'collapsed', defaultCollapsed);
 }
 
 export type PanelAxis = 'x' | 'y';
