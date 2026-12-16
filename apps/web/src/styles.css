@@ -802,3 +802,10 @@ body {
   background: var(--backdrop);
   cursor: pointer;
 }
+
+@media (max-width: 420px) {
+  .form-grid,
+  .form-fields > .task-form-grid { grid-template-columns: 1fr; }
+  .form-grid > div:last-child,
+  .form-fields > .task-form-grid > div:last-child { grid-column: auto; }
+}

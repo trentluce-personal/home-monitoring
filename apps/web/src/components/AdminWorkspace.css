@@ -105,4 +105,5 @@
   .admin-workspace { padding: 24px 16px 36px; }
   .admin-create { grid-template-columns: 1fr; }
   .admin-panel { padding: 15px 14px; }
+  .admin-row-actions .text-button { min-height: 36px; padding: 6px 6px; }
 }

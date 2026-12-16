@@ -1131,7 +1131,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .agent-workspaces {
     position: relative;
     flex-direction: column;
@@ -1156,7 +1156,9 @@
     max-height: none;
     background: var(--background);
   }
+}
 
+@media (max-width: 640px) {
   .agent-main-head {
     flex-wrap: wrap;
   }
