@@ -19,6 +19,7 @@ import {
 import {
   FALLBACK_DEEPINFRA_MODELS,
   deepInfraModelsFromProviders,
+  ensureModel,
   findModel,
   isDeepInfraModel,
   matchesModelQuery,
@@ -28,6 +29,7 @@ import {
   readModelFavorites,
   readModelSelection,
   resolveDefaultModel,
+  sameModel,
   writeModelFavorites,
   writeModelSelection,
   type AgentModel,
@@ -701,6 +703,7 @@ export function AgentWorkspaces() {
   const [terminalError, setTerminalError] = useState('');
   const [models, setModels] = useState<AgentModel[]>(FALLBACK_DEEPINFRA_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [modelsError, setModelsError] = useState('');
   const [modelsKey, setModelsKey] = useState(0);
   const [selectedModelId, setSelectedModelId] = useState(() => modelKey(resolveDefaultModel(FALLBACK_DEEPINFRA_MODELS)));
@@ -728,6 +731,7 @@ export function AgentWorkspaces() {
   const modelsRef = useRef(models);
   const selectedModelRef = useRef(selectedModelId);
   const appliedModelContext = useRef<string | null>(null);
+  const catalogReady = useRef(false);
   const modelStorage = typeof localStorage === 'undefined' ? null : localStorage;
   const draftKey = JSON.stringify([draft ? 'draft' : selectedId, sessionId]);
 
@@ -860,13 +864,17 @@ export function AgentWorkspaces() {
 
   useEffect(() => {
     if (!selected || !running) {
+      catalogReady.current = true;
       setModels(FALLBACK_DEEPINFRA_MODELS);
       setModelsError('');
       setModelsLoading(false);
+      setModelsLoaded(true);
       return;
     }
     let cancelled = false;
+    catalogReady.current = false;
     setModelsLoading(true);
+    setModelsLoaded(false);
     setModelsError('');
     void agentApi.providers(selected.id).then(payload => {
       if (cancelled) return;
@@ -882,36 +890,51 @@ export function AgentWorkspaces() {
       setModels(FALLBACK_DEEPINFRA_MODELS);
       setModelsError('Could not load the workspace model list. Showing the configured DeepInfra set.');
     }).finally(() => {
-      if (!cancelled) setModelsLoading(false);
+      if (!cancelled) {
+        catalogReady.current = true;
+        setModelsLoading(false);
+        setModelsLoaded(true);
+      }
     });
     return () => { cancelled = true; };
   }, [selected?.id, running, modelsKey]);
 
   useEffect(() => {
+    if (!modelsLoaded || !catalogReady.current) return;
     const current = findModel(models, selectedModelId);
     if (current && appliedModelContext.current === modelContext) return;
     const session = sessions.find(item => item.id === sessionId) ?? null;
     const sessionModel = parseAgentModel(session?.model);
     let nextKey: string;
     if (sessionModel) {
-      if (isDeepInfraModel(sessionModel) && findModel(models, modelKey(sessionModel))) {
+      const matched = findModel(models, modelKey(sessionModel));
+      if (matched) {
+        nextKey = modelKey(matched);
+        setModelNotice('');
+      } else if (isDeepInfraModel(sessionModel) && modelsError) {
+        // The catalog could not be read, so keep the DeepInfra model this chat
+        // already uses instead of claiming it is unavailable.
+        setModels(previous => ensureModel(previous, sessionModel));
         nextKey = modelKey(sessionModel);
         setModelNotice('');
       } else {
         const fallback = resolveDefaultModel(models);
         nextKey = modelKey(fallback);
-        setModelNotice(`This chat was using ${modelKey(sessionModel)}, which isn't available here. Switched to ${fallback.name}.`);
+        setModelNotice(sameModel(sessionModel, fallback)
+          ? ''
+          : `This chat was using ${modelKey(sessionModel)}, which isn't available here. Switched to ${fallback.name}.`);
       }
     } else {
       const stored = readModelSelection(modelStorage, selected?.id)
         ?? (selected?.id ? readModelSelection(modelStorage, null) : null);
-      nextKey = stored && findModel(models, stored) ? stored : modelKey(resolveDefaultModel(models));
+      const storedModel = findModel(models, stored);
+      nextKey = storedModel ? modelKey(storedModel) : modelKey(resolveDefaultModel(models));
       setModelNotice('');
     }
     if (nextKey !== selectedModelId) setSelectedModelId(nextKey);
     writeModelSelection(modelStorage, selected?.id, nextKey);
     appliedModelContext.current = modelContext;
-  }, [modelContext, models, sessions, selectedModelId, selected?.id, sessionId, modelStorage]);
+  }, [modelContext, models, modelsError, modelsLoaded, sessions, selectedModelId, selected?.id, sessionId, modelStorage]);
 
   useEffect(() => {
     if (!selected || selected.status !== 'stopped' || busy) return;
@@ -1075,6 +1098,14 @@ export function AgentWorkspaces() {
         const raw = errorText(properties.error);
         if (isModelNotFoundError(raw)) {
           const fallback = resolveDefaultModel(modelsRef.current);
+          const current = findModel(modelsRef.current, selectedModelRef.current) ?? fallback;
+          if (sameModel(current, fallback)) {
+            // Already on the default model; a stale or spurious model error must
+            // not claim the chat was switched.
+            setModelNotice('');
+            setChatError(raw || 'The agent could not complete this turn.');
+            return;
+          }
           const fallbackKey = modelKey(fallback);
           setSelectedModelId(fallbackKey);
           writeModelSelection(modelStorage, selected?.id, fallbackKey);
@@ -1494,11 +1525,19 @@ export function AgentWorkspaces() {
         const raw = messageOf(cause, 'Could not send the prompt.');
         if (isModelNotFoundError(raw)) {
           const fallback = resolveDefaultModel(modelsRef.current);
-          const fallbackKey = modelKey(fallback);
-          setSelectedModelId(fallbackKey);
-          writeModelSelection(modelStorage, workspace?.id ?? selected?.id, fallbackKey);
-          setModelNotice(`That model isn't available in this workspace. Switched to ${fallback.name}. Send again to retry.`);
-          setChatError('');
+          const current = findModel(modelsRef.current, selectedModelRef.current) ?? fallback;
+          if (sameModel(current, fallback)) {
+            // There is nothing safer to switch to, so report the error instead
+            // of showing a misleading "switched" notice.
+            setModelNotice('');
+            setChatError(raw);
+          } else {
+            const fallbackKey = modelKey(fallback);
+            setSelectedModelId(fallbackKey);
+            writeModelSelection(modelStorage, workspace?.id ?? selected?.id, fallbackKey);
+            setModelNotice(`That model isn't available in this workspace. Switched to ${fallback.name}. Send again to retry.`);
+            setChatError('');
+          }
         } else {
           setChatError(raw);
         }

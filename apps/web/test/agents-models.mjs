@@ -15,13 +15,18 @@ async function capture(page, name) {
   await page.screenshot({ path: `artifacts/ui/agents/${name}.png`, animations: 'disabled' });
 }
 
-async function ready(t, options = {}) {
+async function openWith(t, options = {}, prepare) {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const fixture = await agentsFixture(t, browser, options);
+  await prepare?.(fixture);
   await fixture.openAgents();
   await fixture.page.getByText('let n = 1;', { exact: true }).waitFor();
   return { browser, ...fixture };
+}
+
+async function ready(t, options = {}) {
+  return openWith(t, options);
 }
 
 test('model selector lists DeepInfra only, filters, favorites, and sends the selected model', async t => {
@@ -135,6 +140,72 @@ test('the selector shows a clear fallback state when the provider catalog fails'
   await dialog.getByRole('button', { name: 'Retry' }).click();
   await dialog.getByRole('status').waitFor({ state: 'hidden' });
   assert.equal(await dialog.locator('.agent-model-option').count(), 2);
+});
+
+test('a loaded catalog keeps the current DeepInfra model without a false fallback', async t => {
+  let providers;
+  const { page, state } = await openWith(t, { sessionModel: defaultModel, providerModelPrefix: true }, fixture => {
+    providers = fixture.page.waitForResponse(response => response.url().includes('/config/providers'));
+  });
+  await providers;
+  await page.waitForTimeout(50);
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Confirm the current model');
+  const prompt = page.waitForResponse(response => response.url().includes('/s1/prompt_async'));
+  await page.keyboard.press('Enter');
+  await prompt;
+  assert.deepEqual(state.promptBodies.at(-1).model, defaultModel);
+});
+
+test('does not fall back while the provider catalog is loading', async t => {
+  let release;
+  let providers;
+  const { page } = await openWith(t, { sessionModel: defaultModel }, fixture => {
+    fixture.state.heldProviders = new Promise(resolve => { release = resolve; });
+    providers = fixture.page.waitForResponse(response => response.url().includes('/config/providers'));
+  });
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+  release();
+  await providers;
+  await page.waitForTimeout(50);
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+});
+
+test('catalog failure keeps a valid DeepInfra model without a false notice', async t => {
+  let providers;
+  const { page } = await openWith(t, { sessionModel: defaultModel }, fixture => {
+    fixture.state.failProviders = true;
+    providers = fixture.page.waitForResponse(response => response.url().includes('/config/providers'));
+  });
+  await providers;
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Model selector' });
+  await dialog.getByRole('status').filter({ hasText: /Could not load the workspace model list/ }).waitFor();
+  assert.equal(await dialog.locator('.agent-model-option').count(), 2);
+});
+
+test('an unavailable DeepInfra model falls back to the default', async t => {
+  const missing = { providerID: 'deepinfra', modelID: 'deepseek-ai/DeepSeek-V5-Missing' };
+  const { page } = await ready(t, { sessionModel: missing });
+  const notice = page.getByRole('status').filter({ hasText: "isn't available here" });
+  await notice.waitFor();
+  assert.match(await notice.innerText(), /DeepSeek V4\.1 Flash/);
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+});
+
+test('a model error on the default model does not claim a switch', async t => {
+  const { page, emit } = await ready(t, { sessionModel: defaultModel });
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  await emit('session.error', { sessionID: 's1', error: { name: 'ProviderModelNotFoundError', data: { message: 'ProviderModelNotFoundError: model not found' } } });
+  await page.getByRole('alert').filter({ hasText: 'ProviderModelNotFoundError' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: 'Switched to' }).count(), 0);
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
 });
 
 test('the model selector is keyboard and touch usable on mobile', async t => {
