@@ -4,7 +4,6 @@
   "autoupdate": false,
   "default_agent": "dispatcher",
   "enabled_providers": ["deepinfra"],
-  "disabled_providers": ["github-copilot"],
   "share": "disabled",
   "permission": {
     "edit": "allow",
