@@ -131,6 +131,63 @@ const PRE_PUSH_HOOK = [
   '',
 ].join('\n');
 
+export function repoCacheUpdateScript(): string {
+  return [
+    'set -eu',
+    'umask 022',
+    'mkdir -p "$CACHE_ROOT/${REPO%/*}"',
+    'exec 9>"$CACHE_ROOT/$REPO.lock"',
+    'flock 9',
+    'if [ -d "$CACHE_ROOT/$REPO.git" ]; then',
+    '  git -C "$CACHE_ROOT/$REPO.git" fetch --prune "$REMOTE_URL" "+refs/heads/*:refs/heads/*"',
+    'else',
+    '  git clone --mirror "$REMOTE_URL" "$CACHE_ROOT/$REPO.git" || { rm -rf "$CACHE_ROOT/$REPO.git"; exit 1; }',
+    'fi',
+    'git -C "$CACHE_ROOT/$REPO.git" remote set-url origin "$PUBLIC_REMOTE_URL"',
+    'git -C "$CACHE_ROOT/$REPO.git" config gc.pruneExpire never',
+  ].join('\n');
+}
+
+export function workspaceCloneScript(): string {
+  return [
+    'set -eu',
+    'umask 022',
+    'target="$WORKSPACE_ROOT/$NAME"',
+    'cache="$CACHE_ROOT/$REPO.git"',
+    '# The shared cache can retain a ref that was deleted on origin between the',
+    '# cache update and this checkout. Ask origin, not the cache, before using',
+    '# --branch, and fall back to creating the task branch from its base.',
+    'remote_status=0',
+    'git ls-remote --exit-code --heads "$REMOTE_URL" "$BRANCH" >/dev/null 2>&1 || remote_status=$?',
+    'if [ "$remote_status" -eq 0 ]; then',
+    '  git clone --reference "$cache" --branch "$BRANCH" "$REMOTE_URL" "$target"',
+    'else',
+    '  if [ "$remote_status" -ne 2 ]; then',
+    '    printf \'Could not check remote branch %s on %s\\n\' "$BRANCH" "$REPO" >&2',
+    '    exit 1',
+    '  fi',
+    '  git clone --reference "$cache" "$REMOTE_URL" "$target"',
+    '  if git -C "$target" show-ref --verify --quiet "refs/heads/$BRANCH"; then',
+    '    git -C "$target" switch "$BRANCH"',
+    '  else',
+    '    git -C "$target" switch -c "$BRANCH" "origin/$BASE_BRANCH"',
+    '  fi',
+    '  if [ "$BRANCH" != "$BASE_BRANCH" ]; then',
+    '    # A task branch must exist on origin before the workspace starts. Push',
+    '    # without force; if another writer won the race, check out its branch.',
+    '    if git -C "$target" push "$REMOTE_URL" "refs/heads/$BRANCH:refs/heads/$BRANCH"; then',
+    '      git -C "$target" fetch "$REMOTE_URL" "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"',
+    '      git -C "$target" branch --set-upstream-to="origin/$BRANCH" "$BRANCH"',
+    '    else',
+    '      git -C "$target" fetch "$REMOTE_URL" "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"',
+    '      git -C "$target" switch -C "$BRANCH" "origin/$BRANCH"',
+    '    fi',
+    '  fi',
+    'fi',
+    'git -C "$target" remote set-url origin "$PUBLIC_REMOTE_URL"',
+  ].join('\n');
+}
+
 function validateName(value: unknown, fallback: string): string {
   if (value === undefined) return fallback;
   if (typeof value !== 'string') throw new HttpError(400, 'Workspace name must be a string.');
@@ -382,6 +439,10 @@ export class DockerWorkspaceService implements WorkspaceService {
         `NAME=${repo.name}`,
         `BRANCH=${repo.branch}`,
         `BASE_BRANCH=${repo.baseBranch ?? repo.branch}`,
+        `REMOTE_URL=https://x-access-token:${token}@github.com/${repo.fullName}.git`,
+        `PUBLIC_REMOTE_URL=https://github.com/${repo.fullName}.git`,
+        'CACHE_ROOT=/repo-cache',
+        'WORKSPACE_ROOT=/workspace',
         'HOME=/home/agent',
         'GIT_TERMINAL_PROMPT=0',
         '',
@@ -389,20 +450,7 @@ export class DockerWorkspaceService implements WorkspaceService {
       try {
         await this.docker.run([
           'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
-          [
-            'set -eu',
-            'umask 022',
-            'mkdir -p "/repo-cache/${REPO%/*}"',
-            'exec 9>"/repo-cache/$REPO.lock"',
-            'flock 9',
-            'if [ -d "/repo-cache/$REPO.git" ]; then',
-            '  git -C "/repo-cache/$REPO.git" fetch --prune "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "+refs/heads/*:refs/heads/*"',
-            'else',
-            '  git clone --mirror "https://x-access-token:${GITHUB_TOKEN}@github.com/$REPO.git" "/repo-cache/$REPO.git" || { rm -rf "/repo-cache/$REPO.git"; exit 1; }',
-            'fi',
-            'git -C "/repo-cache/$REPO.git" remote set-url origin "https://github.com/$REPO.git"',
-            'git -C "/repo-cache/$REPO.git" config gc.pruneExpire never',
-          ].join('\n'),
+          repoCacheUpdateScript(),
         ], 180_000);
       } catch (error) {
         const detail = error instanceof HttpError ? ` ${error.message}` : '';
@@ -411,16 +459,7 @@ export class DockerWorkspaceService implements WorkspaceService {
       try {
         await this.docker.run([
           'exec', '--user', 'agent', '--env-file', envFile, container, 'sh', '-lc',
-          [
-            'set -eu',
-            'if git -C "/repo-cache/$REPO.git" show-ref --verify --quiet "refs/heads/$BRANCH"; then',
-            '  git clone --reference "/repo-cache/$REPO.git" --branch "$BRANCH" "https://x-access-token:${GITHUB_TOKEN}" "/workspace/$NAME"',
-            'else',
-            '  git clone --reference "/repo-cache/$REPO.git" "https://x-access-token:${GITHUB_TOKEN}" "/workspace/$NAME"',
-            '  git -C "/workspace/$NAME" switch -c "$BRANCH" "origin/$BASE_BRANCH"',
-            'fi',
-            'git -C "/workspace/$NAME" remote set-url origin "https://github.com/$REPO.git"',
-          ].join('\n'),
+          workspaceCloneScript(),
         ], 180_000);
       } catch (error) {
         const detail = error instanceof HttpError ? ` ${error.message}` : '';

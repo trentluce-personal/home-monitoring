@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   cleanupTaskBranches,
+  ensureTaskBranches,
   isProtectedBranch,
   taskBranchName,
   validateTaskId,
@@ -218,6 +219,8 @@ export function createAgentWorkspaceService(
   tokenProvider?: () => Promise<string>,
   providerAuthProvider?: () => Promise<ProviderAuth | null>,
   audit: (entry: Record<string, unknown>) => Promise<void> | void = defaultAudit,
+  githubFetch: typeof fetch = fetch,
+  githubApiBase = 'https://api.github.com',
 ): AgentWorkspaceService {
   function requireStore(): AgentWorkspaceStore {
     if (!store) throw new HttpError(503, 'Agent workspaces require the Neo4j store.');
@@ -287,6 +290,18 @@ export function createAgentWorkspaceService(
       if (specs.length && tokenProvider) {
         gitToken = (await tokenProvider().catch(() => '')).trim();
         if (!gitToken) throw new HttpError(409, 'GitHub is not connected. Connect GitHub to create an agent with a repository.');
+      }
+      if (task) {
+        if (!gitToken) throw new HttpError(409, 'GitHub is not connected. Connect GitHub to create a task workspace.');
+        await ensureTaskBranches({
+          taskId: task.taskId,
+          slug: task.taskSlug,
+          repos: specs.map(({ fullName, branch }) => ({ fullName, branch })),
+          baseBranch: 'main',
+          token: gitToken,
+          fetchImpl: githubFetch,
+          apiBase: githubApiBase,
+        });
       }
       const providerAuth = providerAuthProvider ? await providerAuthProvider() : null;
       const live = await client.create({
