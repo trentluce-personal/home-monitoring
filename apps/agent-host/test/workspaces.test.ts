@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import type { AgentHostConfig } from '../src/config.ts';
 import type { ContainerInfo, ContainerSummary, Docker } from '../src/docker.ts';
-import { DockerWorkspaceService, mergeProviderAuth } from '../src/workspaces.ts';
+import { DockerWorkspaceService, mergeProviderAuth, workspaceCloneScript } from '../src/workspaces.ts';
 import { close, listen } from './helpers.ts';
+
+const execFileAsync = promisify(execFile);
 
 class FakeDocker {
   runs: string[][] = [];
@@ -489,18 +493,18 @@ test('updates the shared mirror and clones every repository with the token env-f
       const script = args.at(-1)!;
       assert.match(script, /flock 9/);
       assert.match(script, /fetch --prune/);
-      assert.match(script, /remote set-url origin "https:\/\/github\.com\/\$REPO\.git"/);
+      assert.match(script, /remote set-url origin "\$PUBLIC_REMOTE_URL"/);
       assert.match(script, /gc\.pruneExpire never/);
-      assert.match(script, /\/repo-cache\/\$REPO\.lock/);
+      assert.match(script, /\$CACHE_ROOT\/\$REPO\.lock/);
     }
 
     const clones = execs.filter(args => args.some(arg => arg.includes('git clone --reference')));
     assert.equal(clones.length, 2);
     for (const args of clones) {
       const script = args.at(-1)!;
-      assert.match(script, /git clone --reference "\/repo-cache\/\$REPO\.git"/);
+      assert.match(script, /git clone --reference "\$cache"/);
       assert.match(script, /--branch "\$BRANCH"/);
-      assert.match(script, /remote set-url origin "https:\/\/github\.com\/\$REPO\.git"/);
+      assert.match(script, /remote set-url origin "\$PUBLIC_REMOTE_URL"/);
       assert.ok(!script.includes('flock'), 'the per-repo lock must not be held across the workspace clone');
     }
 
@@ -524,7 +528,7 @@ test('updates the shared mirror and clones every repository with the token env-f
         `--reference for ${name} has no REPO env`,
       );
       assert.ok(
-        clones.every(args => args.at(-1)!.includes('git clone --reference "/repo-cache/$REPO.git"')),
+        clones.every(args => args.at(-1)!.includes('git clone --reference "$cache"')),
         '--reference template changed',
       );
     }
@@ -1006,6 +1010,68 @@ test('creates a task workspace on the task branch based on main', async () => {
     );
   } finally {
     close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('checks out and recreates a task branch that only exists in the shared cache', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-clone-'));
+  const remote = join(root, 'remote.git');
+  const source = join(root, 'source');
+  const cacheRoot = join(root, 'cache');
+  const cache = join(cacheRoot, 'owner', 'repo.git');
+  const workspaceRoot = join(root, 'workspace');
+  const branch = 'agent/9bb87b32-3d24-4592-9460-232af70defcf/hello';
+  const git = async (args: string[], cwd?: string) => {
+    const result = await execFileAsync('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    return result.stdout.trim();
+  };
+  try {
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(dirname(cache), { recursive: true });
+    await git(['init', '--bare', '--initial-branch=main', remote]);
+    await git(['init', '--initial-branch=main', source]);
+    await writeFile(join(source, 'README.md'), 'hello\n');
+    await git(['add', '.'], source);
+    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'init'], source);
+    await git(['remote', 'add', 'origin', remote], source);
+    await git(['push', 'origin', 'main'], source);
+
+    await git(['switch', '-c', branch], source);
+    await writeFile(join(source, 'branch.txt'), 'task\n');
+    await git(['add', '.'], source);
+    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'task'], source);
+    await git(['push', 'origin', branch], source);
+    await git(['clone', '--mirror', remote, cache]);
+
+    // The cache still has the ref, but origin no longer does. The old script
+    // chose `clone --branch` from the cache and failed with
+    // "Remote branch ... not found in upstream origin".
+    await git(['--git-dir', remote, 'update-ref', '-d', `refs/heads/${branch}`]);
+    await git(['--git-dir', cache, 'show-ref', '--verify', `refs/heads/${branch}`]);
+
+    await execFileAsync('sh', ['-lc', workspaceCloneScript()], {
+      env: {
+        ...process.env,
+        REPO: 'owner/repo',
+        NAME: 'repo',
+        BRANCH: branch,
+        BASE_BRANCH: 'main',
+        REMOTE_URL: remote,
+        PUBLIC_REMOTE_URL: remote,
+        CACHE_ROOT: cacheRoot,
+        WORKSPACE_ROOT: workspaceRoot,
+        HOME: root,
+        GIT_TERMINAL_PROMPT: '0',
+      },
+    });
+
+    const checkout = join(workspaceRoot, 'repo');
+    assert.equal(await git(['branch', '--show-current'], checkout), branch);
+    const localHead = await git(['rev-parse', 'HEAD'], checkout);
+    assert.equal(await git(['--git-dir', remote, 'rev-parse', `refs/heads/${branch}`]), localHead);
+    assert.match(workspaceCloneScript(), /git ls-remote[^\n]*\$BRANCH[\s\S]*--branch "\$BRANCH"/);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -328,6 +328,7 @@ test('does not require a GitHub token for an empty workspace', async () => {
 
 const taskId = 'd50fac17-3913-4797-8d6c-0b69db70a65a';
 const taskSlug = 'task-workspaces';
+const existingBranchFetch = (async () => new Response(JSON.stringify({ object: { sha: 'base-sha' } }), { status: 200 })) as typeof fetch;
 
 async function createTaskWorkspace(service: ReturnType<typeof createAgentWorkspaceService>) {
   return service.create({
@@ -347,6 +348,9 @@ test('creates task workspaces on agent/<task>/<slug> branches based on main', as
     undefined,
     undefined,
     async () => 'token',
+    undefined,
+    undefined,
+    existingBranchFetch,
   );
   const created = await createTaskWorkspace(service);
   assert.equal(captured?.taskId, taskId);
@@ -359,6 +363,65 @@ test('creates task workspaces on agent/<task>/<slug> branches based on main', as
   assert.equal(store.records.get(liveId)?.taskId, taskId);
   assert.equal(store.records.get(liveId)?.taskSlug, taskSlug);
   assert.equal(created.repos[0]?.branch, `agent/${taskId}/${taskSlug}`);
+});
+
+test('creates the remote task branch before starting the workspace', async () => {
+  const store = new FakeAgentStore();
+  const events: string[] = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).includes(`/git/ref/heads/agent/${taskId}/${taskSlug}`)) {
+      events.push('check-branch');
+      return new Response('{}', { status: 404 });
+    }
+    if (String(url).includes('/git/ref/heads/main')) {
+      events.push('read-base');
+      return new Response(JSON.stringify({ object: { sha: 'base-sha' } }), { status: 200 });
+    }
+    if (String(url).endsWith('/git/refs') && init?.method === 'POST') {
+      events.push('create-branch');
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        ref: `refs/heads/agent/${taskId}/${taskSlug}`,
+        sha: 'base-sha',
+      });
+      return new Response('{}', { status: 201 });
+    }
+    events.push('unexpected');
+    return new Response('{}', { status: 500 });
+  }) as typeof fetch;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async () => { events.push('agent-host-create'); return live; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+    undefined,
+    undefined,
+    fetchImpl,
+  );
+  await createTaskWorkspace(service);
+  assert.deepEqual(events, ['check-branch', 'read-base', 'create-branch', 'agent-host-create']);
+});
+
+test('does not start a task workspace when the remote branch cannot be created', async () => {
+  const store = new FakeAgentStore();
+  let created = false;
+  const fetchImpl = (async (url: string | URL | Request) => {
+    if (String(url).includes('/git/ref/heads/agent/')) return new Response('{}', { status: 404 });
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async () => { created = true; return live; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+    undefined,
+    undefined,
+    fetchImpl,
+  );
+  await assert.rejects(() => createTaskWorkspace(service), /base branch main was not found/);
+  assert.equal(created, false);
+  assert.equal(store.records.size, 0);
 });
 
 test('requires task id and slug together and a repository', async () => {
@@ -374,7 +437,7 @@ test('requires task id and slug together and a repository', async () => {
 
 test('refuses to remove a task workspace without cleanup', async () => {
   const store = new FakeAgentStore();
-  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token', undefined, undefined, existingBranchFetch);
   const created = await createTaskWorkspace(service);
   await assert.rejects(() => service.remove(created.id), /cleaned up/);
 });
@@ -388,7 +451,7 @@ test('cleanup refuses a workspace without task metadata', async () => {
 
 test('cleanup refuses merged branches that are not merged', async () => {
   const store = new FakeAgentStore();
-  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token', undefined, undefined, existingBranchFetch);
   const created = await createTaskWorkspace(service);
   const original = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ ahead_by: 2 }), { status: 200 })) as typeof fetch;
@@ -412,6 +475,7 @@ test('cleanup deletes task branches and the workspace with audit', async () => {
     async () => 'token',
     undefined,
     entry => { calls.push(String(entry.action)); },
+    existingBranchFetch,
   );
   const created = await createTaskWorkspace(service);
   const original = globalThis.fetch;
@@ -438,7 +502,7 @@ test('cleanup deletes task branches and the workspace with audit', async () => {
 test('abandon cleanup skips the merge check', async () => {
   const store = new FakeAgentStore();
   let compared = false;
-  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token');
+  const service = createAgentWorkspaceService(store, client(), undefined, undefined, async () => 'token', undefined, undefined, existingBranchFetch);
   const created = await createTaskWorkspace(service);
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -464,6 +528,9 @@ test('refuses a second workspace for the same task', async () => {
     undefined,
     undefined,
     async () => 'token',
+    undefined,
+    undefined,
+    existingBranchFetch,
   );
   await createTaskWorkspace(service);
   await assert.rejects(() => createTaskWorkspace(service), /already has a workspace/);

@@ -29,6 +29,23 @@ export interface TaskBranchCleanupResult {
   alreadyMissing: boolean;
 }
 
+export interface TaskBranchEnsureInput {
+  taskId: string;
+  slug: string;
+  repos: TaskBranchRepo[];
+  baseBranch?: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+  apiBase?: string;
+}
+
+export interface TaskBranchEnsureResult {
+  repo: string;
+  branch: string;
+  created: boolean;
+  existed: boolean;
+}
+
 export function validateTaskId(value: unknown): string {
   if (typeof value !== 'string' || !TASK_ID_PATTERN.test(value.trim())) {
     throw new HttpError(400, 'Task id must be 1-64 characters of letters, digits, dot, underscore, or hyphen.');
@@ -85,10 +102,92 @@ async function githubJson<T>(
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    throw new HttpError(502, 'Could not reach GitHub to clean up task branches.');
+    throw new HttpError(502, 'Could not reach GitHub.');
   }
   const body = response.status === 204 ? null : await response.json().catch(() => null) as T | null;
   return { status: response.status, body };
+}
+
+async function ensureRemoteTaskBranch(
+  fetchImpl: typeof fetch,
+  apiBase: string,
+  token: string,
+  repo: string,
+  baseBranch: string,
+  branch: string,
+): Promise<boolean> {
+  const existing = await githubJson<unknown>(
+    fetchImpl,
+    apiBase,
+    token,
+    `/repos/${repo}/git/ref/heads/${encodeBranch(branch)}`,
+  );
+  if (existing.status === 200) return false;
+  if (existing.status !== 404) {
+    throw new HttpError(502, `GitHub could not verify ${repo} ${branch} (${existing.status}).`);
+  }
+
+  const base = await githubJson<{ object?: { sha?: string } }>(
+    fetchImpl,
+    apiBase,
+    token,
+    `/repos/${repo}/git/ref/heads/${encodeBranch(baseBranch)}`,
+  );
+  if (base.status === 404) {
+    throw new HttpError(409, `${repo} base branch ${baseBranch} was not found on GitHub.`);
+  }
+  if (base.status !== 200 || !base.body?.object?.sha) {
+    throw new HttpError(502, `GitHub could not read ${repo} ${baseBranch} (${base.status}).`);
+  }
+
+  const created = await githubJson<unknown>(
+    fetchImpl,
+    apiBase,
+    token,
+    `/repos/${repo}/git/refs`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: base.body.object.sha }),
+    },
+  );
+  if (created.status === 201) return true;
+  if (created.status === 422) {
+    // A concurrent writer may have created the same branch. Accept it only if
+    // it now exists; never overwrite an existing ref.
+    const raced = await githubJson<unknown>(
+      fetchImpl,
+      apiBase,
+      token,
+      `/repos/${repo}/git/ref/heads/${encodeBranch(branch)}`,
+    );
+    if (raced.status === 200) return false;
+    throw new HttpError(409, `GitHub refused to create ${repo} ${branch}.`);
+  }
+  if (created.status === 403) {
+    throw new HttpError(409, `GitHub refused to create ${repo} ${branch}; the token may lack write access.`);
+  }
+  throw new HttpError(502, `GitHub could not create ${repo} ${branch} (${created.status}).`);
+}
+
+export async function ensureTaskBranches(input: TaskBranchEnsureInput): Promise<TaskBranchEnsureResult[]> {
+  const taskId = validateTaskId(input.taskId);
+  const slug = validateTaskSlug(input.slug);
+  const baseBranch = input.baseBranch || 'main';
+  if (baseBranch !== 'main' && baseBranch !== 'master') {
+    throw new HttpError(400, `Task base branch must be main or master, not ${baseBranch}.`);
+  }
+  const token = input.token;
+  if (!token) throw new HttpError(409, 'GitHub is not connected; cannot create remote task branches.');
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const apiBase = (input.apiBase || 'https://api.github.com').replace(/\/+$/, '');
+
+  const results: TaskBranchEnsureResult[] = [];
+  for (const repo of input.repos) {
+    const branch = verifyTaskBranch(repo.branch, taskId, slug);
+    const created = await ensureRemoteTaskBranch(fetchImpl, apiBase, token, repo.fullName, baseBranch, branch);
+    results.push({ repo: repo.fullName, branch, created, existed: !created });
+  }
+  return results;
 }
 
 async function assertMerged(

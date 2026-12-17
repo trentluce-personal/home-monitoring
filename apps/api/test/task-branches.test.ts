@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cleanupTaskBranches,
+  ensureTaskBranches,
   isProtectedBranch,
   taskBranchName,
   validateTaskId,
@@ -139,5 +140,105 @@ test('merged cleanup refuses an unmerged pull request', async () => {
       fetchImpl,
     }),
     /no merged pull request/,
+  );
+});
+
+test('creates a missing task branch from the base branch', async () => {
+  const calls: string[] = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${String(url)}`);
+    if (String(url).endsWith(`/git/ref/heads/agent/${taskId}/${slug}`)) {
+      return new Response('{}', { status: 404 });
+    }
+    if (String(url).endsWith('/git/ref/heads/main')) {
+      return new Response(JSON.stringify({ object: { sha: 'base-sha' } }), { status: 200 });
+    }
+    if (String(url).endsWith('/git/refs') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ ref: `refs/heads/agent/${taskId}/${slug}` }), { status: 201 });
+    }
+    return new Response('{}', { status: 500 });
+  }) as typeof fetch;
+  const result = await ensureTaskBranches({
+    taskId,
+    slug,
+    repos: [{ fullName: 'a/one', branch: `agent/${taskId}/${slug}` }],
+    token: 'token',
+    fetchImpl,
+  });
+  assert.deepEqual(result, [{
+    repo: 'a/one',
+    branch: `agent/${taskId}/${slug}`,
+    created: true,
+    existed: false,
+  }]);
+  assert.deepEqual(calls, [
+    `GET https://api.github.com/repos/a/one/git/ref/heads/agent/${taskId}/${slug}`,
+    'GET https://api.github.com/repos/a/one/git/ref/heads/main',
+    'POST https://api.github.com/repos/a/one/git/refs',
+  ]);
+});
+
+test('leaves an existing task branch untouched', async () => {
+  let posted = false;
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'POST') posted = true;
+    return new Response(JSON.stringify({ object: { sha: 'existing-sha' } }), { status: 200 });
+  }) as typeof fetch;
+  const result = await ensureTaskBranches({
+    taskId,
+    slug,
+    repos: [{ fullName: 'a/one', branch: `agent/${taskId}/${slug}` }],
+    token: 'token',
+    fetchImpl,
+  });
+  assert.equal(result[0]?.created, false);
+  assert.equal(result[0]?.existed, true);
+  assert.equal(posted, false);
+});
+
+test('reports a missing base branch clearly', async () => {
+  const fetchImpl = (async () => new Response('{}', { status: 404 })) as typeof fetch;
+  await assert.rejects(
+    () => ensureTaskBranches({
+      taskId,
+      slug,
+      repos: [{ fullName: 'a/one', branch: `agent/${taskId}/${slug}` }],
+      token: 'token',
+      fetchImpl,
+    }),
+    /base branch main was not found/,
+  );
+});
+
+test('accepts a concurrent branch creation without overwriting it', async () => {
+  let branchChecks = 0;
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'POST') return new Response('{}', { status: 422 });
+    if (String(url).includes('/git/ref/heads/main')) {
+      return new Response(JSON.stringify({ object: { sha: 'base-sha' } }), { status: 200 });
+    }
+    branchChecks += 1;
+    return new Response('{}', { status: branchChecks === 1 ? 404 : 200 });
+  }) as typeof fetch;
+  const result = await ensureTaskBranches({
+    taskId,
+    slug,
+    repos: [{ fullName: 'a/one', branch: `agent/${taskId}/${slug}` }],
+    token: 'token',
+    fetchImpl,
+  });
+  assert.equal(result[0]?.created, false);
+  assert.equal(result[0]?.existed, true);
+});
+
+test('requires a token before creating remote task branches', async () => {
+  await assert.rejects(
+    () => ensureTaskBranches({
+      taskId,
+      slug,
+      repos: [{ fullName: 'a/one', branch: `agent/${taskId}/${slug}` }],
+      token: '',
+    }),
+    (error: unknown) => error instanceof HttpError && error.status === 409,
   );
 });
