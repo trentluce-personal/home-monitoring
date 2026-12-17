@@ -69,4 +69,5 @@
 
 @media (max-width: 600px) {
   .auth-card { padding: 24px 20px; }
+  .auth-badge .text-button { min-height: 36px; padding: 6px; }
 }

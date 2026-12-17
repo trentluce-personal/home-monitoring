@@ -123,6 +123,8 @@ button:disabled, input:disabled, select:disabled { cursor: wait; opacity: .55; }
 button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 button { -webkit-tap-highlight-color: transparent; }
+a, button, input, select, textarea, label, [role="button"] { -webkit-tap-highlight-color: transparent; }
+button, a, [role="button"], label { touch-action: manipulation; }
 button, input, select, textarea { border-radius: 7px; }
 h1, h2, h3, p { margin: 0; }
 fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
@@ -801,4 +803,22 @@ body {
   border: 0;
   background: var(--backdrop);
   cursor: pointer;
+}
+
+@media (max-width: 420px) {
+  .form-grid,
+  .form-fields > .task-form-grid { grid-template-columns: 1fr; }
+  .form-grid > div:last-child,
+  .form-fields > .task-form-grid > div:last-child { grid-column: auto; }
+}
+/* iOS Safari zooms the page when a focused form control is under 16px.
+   Raise text controls to 16px on iOS touch devices only; keep pinch-zoom intact. */
+@supports (-webkit-touch-callout: none) {
+  @media (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
 }

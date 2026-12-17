@@ -137,6 +137,17 @@ export function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [mobileNavOpen]);
   useEffect(() => {
+    if (!mobileNavOpen) return;
+    const body = document.body.style.overflow;
+    const root = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = body;
+      document.documentElement.style.overflow = root;
+    };
+  }, [mobileNavOpen]);
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
       if (editor || deletion || tagManagerOpen || modelDialog) return;
