@@ -183,7 +183,7 @@ function sharedFlag(value: unknown): boolean | undefined {
   return value;
 }
 
-function isForgeEnvironment(environment: SecretEnvironment): boolean {
+export function isForgeEnvironment(environment: { name: string }): boolean {
   return environment.name.toLowerCase() === sharedEnvironmentName.toLowerCase();
 }
 

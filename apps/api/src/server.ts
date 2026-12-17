@@ -16,7 +16,7 @@ import { createGitHubService } from './github.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
-import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
+import { assertSecretsKeyAllowed, isForgeEnvironment, SecretsService } from './secrets.ts';
 import { createSharedSecretsSync } from './shared-secrets-sync.ts';
 import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
@@ -398,17 +398,33 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const modelPath = options.modelPath ?? resolve(root, 'data/models/model.json');
   const namedModelStore = openNamedModelStore(modelPath, { documents: store.modelDocuments?.graphs });
   const modelStore = openModelStore(modelPath, namedModelStore);
-  const github = createGitHubService({
-    env,
-    auth: backlog.githubAuth,
-    keyPath: resolve(dirname(options.dbPath), 'github-auth.key'),
-  });
   const secrets = backlog.secrets
     ? new SecretsService(backlog.secrets, {
         keyPath: secretsKeyPath,
         canShare,
       })
     : undefined;
+  async function forgeSecretValue(key: string): Promise<string | null> {
+    if (!secrets) return null;
+    const forge = (await secrets.environments()).find(isForgeEnvironment);
+    if (!forge) return null;
+    const wanted = key.toLowerCase();
+    const secret = (await secrets.secrets(forge.id)).find(item => item.key.toLowerCase() === wanted);
+    if (!secret) return null;
+    return (await secrets.revealSecret(secret.id)).value;
+  }
+  const github = createGitHubService({
+    env,
+    auth: backlog.githubAuth,
+    keyPath: resolve(dirname(options.dbPath), 'github-auth.key'),
+    fallbackToken: async () => {
+      try {
+        return await forgeSecretValue('GITHUB_TOKEN');
+      } catch {
+        return null;
+      }
+    },
+  });
   const sharedSecretsSync = secrets && !canShare
     ? createSharedSecretsSync(secrets, {
         prodApiUrl: env.PROD_API_URL,
@@ -453,10 +469,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     ? new BrowserProdService(backlog.browserProd, browserClient, releaseClient)
     : undefined;
   async function agentSecretFiles(): Promise<Record<string, string>> {
-    if (!secrets) return {};
-    const environments = await secrets.environments();
-    const forge = environments.find(environment => environment.name.toLowerCase() === 'forge');
-    if (!forge) return {};
     const wanted: Record<string, string> = {
       GITHUB_TOKEN: 'github-token',
       GITHUB_PUSH_TOKEN: 'github-push-token',
@@ -465,10 +477,9 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       FORGE_AGENT_TOKEN: 'forge-agent-token',
     };
     const files: Record<string, string> = {};
-    for (const secret of await secrets.secrets(forge.id)) {
-      const name = wanted[secret.key];
-      if (!name) continue;
-      files[name] = (await secrets.revealSecret(secret.id)).value;
+    for (const [key, name] of Object.entries(wanted)) {
+      const value = await forgeSecretValue(key);
+      if (value !== null) files[name] = value;
     }
     return files;
   }

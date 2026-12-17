@@ -288,3 +288,154 @@ test('OAuth start rejects unsafe return URLs and requires a client secret', asyn
   });
   await assert.rejects(deviceOnly.beginWebFlow('/'), (error: unknown) => error instanceof HttpError && error.status === 503);
 });
+
+test('Forge fallback token is used for status, repos and token when account and env tokens are absent', async (t) => {
+  const path = await keyPath(t);
+  const auth = new MemoryAuth();
+  const fake = fakeFetch((url, init) => {
+    if (authorization(init) !== 'Bearer forge-token') {
+      return new Response('{}', { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === 'https://api.github.com/user') {
+      return jsonResponse({ login: 'forge-user', name: 'Forge' }, { 'x-oauth-scopes': 'repo' });
+    }
+    if (url.startsWith('https://api.github.com/user/repos')) {
+      return jsonResponse([{
+        id: 2,
+        name: 'home-monitoring',
+        full_name: 'trentluce-personal/home-monitoring',
+        private: true,
+        clone_url: 'https://github.com/trentluce-personal/home-monitoring.git',
+        default_branch: 'main',
+        updated_at: '2026-12-01T00:00:00Z',
+        owner: { login: 'trentluce-personal' },
+      }]);
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  let fallbackCalls = 0;
+  const github = createGitHubService({
+    env: {},
+    auth,
+    keyPath: path,
+    fetch: fake.impl,
+    fallbackToken: async () => {
+      fallbackCalls += 1;
+      return 'forge-token';
+    },
+  });
+
+  const status = await github.status();
+  assert.equal(status.connected, true);
+  assert.equal(status.login, 'forge-user');
+  assert.equal(status.source, 'environment');
+  assert.equal(await github.token(), 'forge-token');
+  const repos = await github.repos();
+  assert.equal(repos[0]?.fullName, 'trentluce-personal/home-monitoring');
+  assert.equal(fallbackCalls >= 1, true);
+});
+
+test('account and API environment tokens take precedence over the Forge fallback', async (t) => {
+  const path = await keyPath(t);
+  const auth = new MemoryAuth();
+  const fake = fakeFetch((url, init) => {
+    if (url !== 'https://api.github.com/user') throw new Error(`Unexpected request: ${url}`);
+    const token = authorization(init);
+    if (token === 'Bearer account-token') return jsonResponse({ login: 'account-user' }, { 'x-oauth-scopes': 'repo' });
+    if (token === 'Bearer env-token') return jsonResponse({ login: 'env-user' }, { 'x-oauth-scopes': 'repo' });
+    return new Response('{}', { status: 401, headers: { 'Content-Type': 'application/json' } });
+  });
+  let fallbackCalls = 0;
+  const fallbackToken = async () => {
+    fallbackCalls += 1;
+    return 'forge-token';
+  };
+  const account = createGitHubService({ env: {}, auth, keyPath: path, fetch: fake.impl, fallbackToken });
+  await account.signInWithToken('account-token');
+  const accountStatus = await account.status();
+  assert.equal(accountStatus.source, 'account');
+  assert.equal(accountStatus.login, 'account-user');
+  assert.equal(await account.token(), 'account-token');
+  assert.equal(fallbackCalls, 0);
+
+  await auth.clear();
+  const environment = createGitHubService({ env: { GITHUB_TOKEN: 'env-token' }, auth, keyPath: path, fetch: fake.impl, fallbackToken });
+  const envStatus = await environment.status();
+  assert.equal(envStatus.source, 'environment');
+  assert.equal(envStatus.login, 'env-user');
+  assert.equal(await environment.token(), 'env-token');
+  assert.equal(fallbackCalls, 0);
+});
+
+test('an invalid Forge fallback token reports invalid-token without leaking the value', async (t) => {
+  const path = await keyPath(t);
+  const auth = new MemoryAuth();
+  const fake = fakeFetch((url) => {
+    if (url === 'https://api.github.com/user') {
+      return new Response('{}', { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  const github = createGitHubService({
+    env: {},
+    auth,
+    keyPath: path,
+    fetch: fake.impl,
+    fallbackToken: async () => 'forge-invalid-token',
+  });
+
+  const status = await github.status();
+  assert.equal(status.connected, false);
+  assert.equal(status.reason, 'invalid-token');
+  assert.equal(status.message, 'GitHub rejected GITHUB_TOKEN from Forge secrets.');
+  assert.equal(status.message?.includes('forge-invalid-token'), false);
+  assert.equal(JSON.stringify(status).includes('forge-invalid-token'), false);
+});
+
+test('a rejected API environment token keeps the environment-specific message', async (t) => {
+  const path = await keyPath(t);
+  const fake = fakeFetch((url) => {
+    if (url === 'https://api.github.com/user') {
+      return new Response('{}', { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  let fallbackCalls = 0;
+  const github = createGitHubService({
+    env: { GITHUB_TOKEN: 'env-invalid-token' },
+    auth: new MemoryAuth(),
+    keyPath: path,
+    fetch: fake.impl,
+    fallbackToken: async () => {
+      fallbackCalls += 1;
+      return 'forge-token';
+    },
+  });
+
+  const status = await github.status();
+  assert.equal(status.reason, 'invalid-token');
+  assert.equal(status.message, 'GitHub rejected GITHUB_TOKEN.');
+  assert.equal(fallbackCalls, 0);
+  assert.equal(JSON.stringify(status).includes('env-invalid-token'), false);
+});
+
+test('a missing Forge fallback preserves the disconnected status and names the secret', async (t) => {
+  const path = await keyPath(t);
+  const auth = new MemoryAuth();
+  const fake = fakeFetch(() => {
+    throw new Error('No GitHub request should be made.');
+  });
+  const github = createGitHubService({
+    env: {},
+    auth,
+    keyPath: path,
+    fetch: fake.impl,
+    fallbackToken: async () => null,
+  });
+
+  const status = await github.status();
+  assert.equal(status.connected, false);
+  assert.equal(status.reason, 'not-configured');
+  assert.match(status.message ?? '', /GITHUB_TOKEN in the API environment or Forge secrets/);
+  await assert.rejects(github.token(), (error: unknown) => error instanceof HttpError && error.status === 503 && /Forge secrets/.test(error.message));
+});

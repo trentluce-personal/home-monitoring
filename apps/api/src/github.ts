@@ -53,6 +53,7 @@ export interface GitHubServiceOptions {
   fetch?: typeof fetch;
   now?: () => number;
   randomId?: () => string;
+  fallbackToken?: () => Promise<string | null>;
 }
 
 interface PendingFlow {
@@ -104,6 +105,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const newId = options.randomId ?? randomUUID;
+  const fallbackToken = options.fallbackToken;
   const clientId = env.GITHUB_CLIENT_ID?.trim() ?? '';
   const clientSecret = env.GITHUB_CLIENT_SECRET?.trim() ?? '';
   const redirectUri = env.GITHUB_OAUTH_REDIRECT_URI?.trim() || `http://127.0.0.1:${env.PORT ?? '3001'}/api/github/oauth/callback`;
@@ -217,6 +219,16 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     return { connected: false, reason, message, ...(source ? { source } : {}), webFlowAvailable, deviceFlowAvailable };
   }
 
+  async function fallback(): Promise<string | null> {
+    if (!fallbackToken) return null;
+    try {
+      const value = (await fallbackToken())?.trim();
+      return value || null;
+    } catch {
+      return null;
+    }
+  }
+
   async function status(): Promise<GitHubStatus> {
     const stored = await readStored();
     if (stored) {
@@ -226,19 +238,27 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
       else return disconnected('unreachable', user.message, 'account');
     }
     const envToken = env.GITHUB_TOKEN?.trim() ?? '';
-    if (envToken) {
-      const user = await fetchUser(envToken);
+    const token = envToken || await fallback();
+    if (token) {
+      const user = await fetchUser(token);
       if (user.ok) return statusFor(user, 'environment');
-      return disconnected(user.status === 401 ? 'invalid-token' : 'unreachable', user.status === 401 ? 'GitHub rejected GITHUB_TOKEN.' : user.message, 'environment');
+      if (user.status === 401) {
+        return disconnected(
+          'invalid-token',
+          envToken ? 'GitHub rejected GITHUB_TOKEN.' : 'GitHub rejected GITHUB_TOKEN from Forge secrets.',
+          'environment',
+        );
+      }
+      return disconnected('unreachable', user.message, 'environment');
     }
     if (!auth) return disconnected('store-unavailable', 'GitHub sign-in requires the Neo4j store.');
     return disconnected(
       clientId ? 'missing-token' : 'not-configured',
       clientId
         ? clientSecret
-          ? 'Connect a GitHub account to list repositories.'
-          : 'Set GITHUB_CLIENT_SECRET for one-click sign-in, or use the device code or a personal access token.'
-        : 'Set GITHUB_CLIENT_ID (and GITHUB_CLIENT_SECRET for one-click sign-in), or set GITHUB_TOKEN.',
+          ? 'Connect a GitHub account to list repositories, or set GITHUB_TOKEN in Forge secrets.'
+          : 'Set GITHUB_CLIENT_SECRET for one-click sign-in, or use the device code or a personal access token, or set GITHUB_TOKEN in Forge secrets.'
+        : 'Set GITHUB_CLIENT_ID (and GITHUB_CLIENT_SECRET for one-click sign-in), or set GITHUB_TOKEN in the API environment or Forge secrets.',
     );
   }
 
@@ -247,7 +267,9 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     if (stored) return stored.token;
     const envToken = env.GITHUB_TOKEN?.trim() ?? '';
     if (envToken) return envToken;
-    throw new HttpError(503, 'GitHub is not connected. Connect a GitHub account in Agents.');
+    const forgeToken = await fallback();
+    if (forgeToken) return forgeToken;
+    throw new HttpError(503, 'GitHub is not connected. Connect a GitHub account in Agents or set GITHUB_TOKEN in Forge secrets.');
   }
 
   async function repos(page = 1, perPage = 100): Promise<GitHubRepo[]> {
