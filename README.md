@@ -335,9 +335,29 @@ Forge integration (M3): set `AGENT_HOST_URL=http://192.168.1.12:3003`,
 `AGENT_HOST_TOKEN`, and `AGENT_WORKSPACES_ENABLED=true` in the Forge env.
 `AGENT_DEFAULT_REPO` optionally overrides
 the default clone target (`trentluce-personal/application-workbench`). Forge
-also writes the Workbench MCP `.secrets` from the `Forge` environment into the
-cloned repo, stores `(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*`
-and `/preview/:id/*`.
+also writes the Forge MCP credentials into the workspace tooling home, stores
+`(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*` and `/preview/:id/*`.
+
+Task workspaces clone only the repositories the task touches. Push tooling does
+not come from a harness repo: the agent image provides
+`/usr/local/bin/git-credential-forge` and `/usr/local/bin/git-push`; agents
+should push with `git-push`, while the per-repo pre-push hook remains the
+enforcement. The agent-host creates `/workspace/.secrets` (host
+`<workspaceDir>/.secrets`) mode `0700`. Every repository's `credential.helper`
+points at `!/usr/local/bin/git-credential-forge`; secret files are written under
+`/workspace/.secrets` (`0600`), never into a repo `.secrets` directory. When a
+push token is configured, the container receives
+`FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token` and
+`GIT_TERMINAL_PROMPT=0`. A workspace without a harness still gets the workspace
+secrets directory, helper, and token; harness-only linking remains when a
+harness is present. The Forge MCP config uses absolute
+`/workspace/.secrets/...` paths. The injected `OPENCODE_CONFIG_CONTENT` wins over
+a repo `opencode.json` for the `forge` MCP server; a repo config that references
+relative `.secrets` is still resolved against that repo and must exist, but it
+does not override the injected Forge headers.
+
+The agent image currently does not bake the global OpenCode agents/skills; that
+remains part of the separate global-config migration.
 
 ### Deploy on `agent-host`
 

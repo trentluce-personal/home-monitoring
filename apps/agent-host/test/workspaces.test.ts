@@ -269,9 +269,9 @@ test('injects the Forge MCP server URL into OPENCODE_CONFIG_CONTENT', async () =
           url: 'https://forge.example.com/mcp',
           oauth: false,
           headers: {
-            'CF-Access-Client-Id': '{file:.secrets/forge-access-client-id}',
-            'CF-Access-Client-Secret': '{file:.secrets/forge-access-client-secret}',
-            'Authorization': 'Bearer {file:.secrets/forge-agent-token}',
+            'CF-Access-Client-Id': '{file:/workspace/.secrets/forge-access-client-id}',
+            'CF-Access-Client-Secret': '{file:/workspace/.secrets/forge-access-client-secret}',
+            'Authorization': 'Bearer {file:/workspace/.secrets/forge-agent-token}',
           },
         },
       },
@@ -326,17 +326,23 @@ test('clones a repository through the injected clone function', async () => {
     assert.equal(clones[0]!.token, 'token');
     assert.equal(clones[0]!.container, `forge-agent-${view.id}`);
     assert.deepEqual(view.repos, [{ fullName: 'owner/repo', branch: 'dev', folder: '/workspace/repo' }]);
-    assert.equal(view.harnessRepoFullName, 'owner/repo');
-    assert.equal(view.harnessRepoBranch, 'dev');
-    assert.equal(view.repoFullName, 'owner/repo');
-    assert.equal(view.repoBranch, 'dev');
-    assert.equal(view.folder, '/workspace/repo');
-    assert.equal(view.name, 'repo');
+    assert.equal(view.harnessRepoFullName, null);
+    assert.equal(view.harnessRepoBranch, null);
+    assert.equal(view.repoFullName, null);
+    assert.equal(view.repoBranch, null);
+    assert.equal(view.folder, '/workspace');
+    assert.equal(view.name, 'workspace');
 
     const run = docker.runs.find(args => args[0] === 'run');
     assert.ok(run, 'docker run was not called');
-    assert.ok(run.includes('forge.agent.repo=owner/repo'));
-    assert.ok(run.includes('forge.agent.branch=dev'));
+    assert.ok(!run.includes('forge.agent.repo=owner/repo'));
+    assert.ok(!run.includes('forge.agent.branch=dev'));
+    assert.ok(
+      docker.runs.some(args => args[0] === 'exec' && args.includes('credential.helper')
+        && args.includes('!/usr/local/bin/git-credential-forge')),
+      'the image helper must be configured without a harness or push token',
+    );
+    assert.ok(!docker.runs.some(args => args[0] === 'exec' && args.includes('-x')));
     const reposLabel = run.find(arg => arg.startsWith('forge.agent.repos='));
     assert.ok(reposLabel, 'multi-repo label was not set');
     assert.deepEqual(JSON.parse(reposLabel.slice('forge.agent.repos='.length)), view.repos);
@@ -438,11 +444,16 @@ test('creates a multi-repo workspace with clones, labels, symlinks, secrets, and
       'symlink commands must verify the link resolves',
     );
 
-    const secretFile = join(root, view.id, 'workspace', 'application-workbench', '.secrets', 'github-token');
+    const secretFile = join(root, view.id, 'workspace', '.secrets', 'github-token');
     assert.equal(await readFile(secretFile, 'utf8'), 'token-value');
     assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
+    assert.equal((await stat(join(root, view.id, 'workspace', '.secrets'))).mode & 0o777, 0o700);
     await assert.rejects(
-      () => stat(join(root, view.id, 'workspace', 'home-monitoring', '.secrets', 'github-token')),
+      () => stat(join(root, view.id, 'workspace', 'application-workbench', '.secrets')),
+      /ENOENT/,
+    );
+    await assert.rejects(
+      () => stat(join(root, view.id, 'workspace', 'home-monitoring', '.secrets')),
       /ENOENT/,
     );
   } finally {
@@ -533,7 +544,7 @@ test('updates the shared mirror and clones every repository with the token env-f
       );
     }
     assert.ok(!docker.runs.some(args => args.some(arg => arg.includes('GITHUB_TOKEN=token'))));
-    assert.equal(view.folder, '/workspace/one');
+    assert.equal(view.folder, '/workspace');
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
@@ -595,7 +606,7 @@ test('configures the Git credential helper and push env without leaking the toke
       harnessRepo: 'owner/application-workbench',
       secrets: { 'github-push-token': 'push-secret-value' },
     });
-    const helper = '/workspace/application-workbench/scripts/git-credential-forge';
+    const helper = '/usr/local/bin/git-credential-forge';
     const configs = docker.runs.filter(args => args[0] === 'exec' && args.includes('credential.helper'));
     assert.equal(configs.length, 2);
     assert.ok(configs.every(args => args.includes(`!${helper}`)));
@@ -610,14 +621,71 @@ test('configures the Git credential helper and push env without leaking the toke
 
     const run = docker.runs.find(args => args[0] === 'run');
     assert.ok(run, 'docker run was not called');
-    assert.ok(run.includes('FORGE_GIT_TOKEN_FILE=/workspace/application-workbench/.secrets/github-push-token'));
+    assert.ok(run.includes('FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token'));
     assert.ok(run.includes('GIT_TERMINAL_PROMPT=0'));
     assert.ok(!run.some(arg => arg.includes('push-secret-value')), 'push token must not be passed to docker run');
     assert.ok(!run.some(arg => arg.includes('clone-secret-value')), 'clone token must not be passed to docker run');
 
-    const pushFile = join(root, view.id, 'workspace', 'application-workbench', '.secrets', 'github-push-token');
+    const pushFile = join(root, view.id, 'workspace', '.secrets', 'github-push-token');
     assert.equal(await readFile(pushFile, 'utf8'), 'push-secret-value');
     assert.equal((await stat(pushFile)).mode & 0o777, 0o600);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('configures the image helper and workspace secrets for a no-harness task workspace', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token' },
+    async () => {},
+  );
+  const taskId = '33333333-3333-4333-8333-333333333333';
+  const taskSlug = 'tooling-home';
+  const branch = `agent/${taskId}/${taskSlug}`;
+  try {
+    const view = await service.create({
+      taskId,
+      taskSlug,
+      repos: [{ fullName: 'trentluce-personal/home-monitoring', branch, baseBranch: 'main' }],
+      secrets: { 'github-push-token': 'push-secret-value' },
+    });
+    assert.equal(view.taskId, taskId);
+    assert.equal(view.taskSlug, taskSlug);
+    assert.equal(view.harnessRepoFullName, null);
+    assert.equal(view.folder, '/workspace');
+    const helper = '/usr/local/bin/git-credential-forge';
+    const configs = docker.runs.filter(args => args[0] === 'exec' && args.includes('credential.helper'));
+    assert.equal(configs.length, 1);
+    assert.equal(configs[0]?.[configs[0].indexOf('-C') + 1], '/workspace/home-monitoring');
+    assert.ok(configs[0]?.includes(`!${helper}`));
+    assert.ok(
+      docker.runs.some(args => args[0] === 'exec' && args.includes('-x') && args.includes(helper)),
+      'the image helper was not verified',
+    );
+    assert.ok(
+      !docker.runs.some(args => args.some(arg => arg.includes('/workspace/home-monitoring/scripts/git-credential-forge'))),
+      'no harness helper path should be used',
+    );
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes('FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token'));
+    assert.ok(run.includes('GIT_TERMINAL_PROMPT=0'));
+    const pushFile = join(root, view.id, 'workspace', '.secrets', 'github-push-token');
+    assert.equal(await readFile(pushFile, 'utf8'), 'push-secret-value');
+    assert.equal((await stat(pushFile)).mode & 0o777, 0o600);
+    await assert.rejects(
+      () => stat(join(root, view.id, 'workspace', 'home-monitoring', '.secrets')),
+      /ENOENT/,
+    );
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
@@ -681,7 +749,7 @@ test('rejects duplicate repositories and more than six repositories', async () =
   }
 });
 
-test('defaults the harness to application-workbench or the first repository', async () => {
+test('defaults the harness to application-workbench or null', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const health = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -709,9 +777,11 @@ test('defaults the harness to application-workbench or the first repository', as
     const first = await service.create({
       repos: [{ fullName: 'owner/first' }, { fullName: 'owner/second' }],
     });
-    assert.equal(first.harnessRepoFullName, 'owner/first');
-    assert.equal(first.folder, '/workspace/first');
-    assert.equal(first.name, 'first');
+    assert.equal(first.harnessRepoFullName, null);
+    assert.equal(first.harnessRepoBranch, null);
+    assert.equal(first.repoFullName, null);
+    assert.equal(first.folder, '/workspace');
+    assert.equal(first.name, 'workspace');
 
     const preferred = await service.create({
       repo: { fullName: 'owner/legacy' },
@@ -784,7 +854,7 @@ test('falls back to single-repository labels for older containers', async () => 
   }
 });
 
-test('writes provided secrets into the cloned repository', async () => {
+test('writes provided secrets into the workspace tooling home', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const health = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -795,7 +865,7 @@ test('writes provided secrets into the cloned repository', async () => {
   const service = new DockerWorkspaceService(docker as unknown as Docker, config(root), async () => {});
   try {
     const view = await service.create({ repo: { fullName: 'owner/repo' }, secrets: { 'github-token': 'token-value' } });
-    const file = join(root, view.id, 'workspace', 'repo', '.secrets', 'github-token');
+    const file = join(root, view.id, 'workspace', '.secrets', 'github-token');
     assert.equal(await readFile(file, 'utf8'), 'token-value');
     assert.equal((await stat(file)).mode & 0o777, 0o600);
   } finally {
@@ -841,6 +911,7 @@ test('cleans up the container and workspace root when linking fails', async () =
     await assert.rejects(
       () => service.create({
         repos: [{ fullName: 'owner/harness' }, { fullName: 'owner/other' }],
+        harnessRepo: 'owner/harness',
       }),
       /Could not link the workspace repositories/,
     );
@@ -864,7 +935,7 @@ test('cleans up the container and workspace root when workspace setup fails', as
         workspaceDir = join(root, id!, 'workspace');
       }
       await mkdir(join(workspaceDir, repo.name), { recursive: true });
-      await writeFile(join(workspaceDir, repo.name, '.secrets'), 'not a directory');
+      await writeFile(join(workspaceDir, '.secrets'), 'not a directory');
     },
   );
   try {

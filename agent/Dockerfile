@@ -23,7 +23,9 @@ RUN runuser -u agent -- env HOME=/home/agent bash -lc "\
  && /home/agent/.opencode/bin/opencode --version
 
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
-RUN chmod 755 /usr/local/bin/agent-entrypoint
+COPY agent/git-credential-forge /usr/local/bin/git-credential-forge
+COPY agent/git-push /usr/local/bin/git-push
+RUN chmod 755 /usr/local/bin/agent-entrypoint /usr/local/bin/git-credential-forge /usr/local/bin/git-push
 
 WORKDIR /workspace
 EXPOSE 4096 5173

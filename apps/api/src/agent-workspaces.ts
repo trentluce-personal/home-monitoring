@@ -131,7 +131,7 @@ function selectHarness(repos: RepoSpec[], requested: string | undefined, default
     if (!harness) throw new HttpError(400, 'Harness repository must be one of the workspace repositories.');
     return harness;
   }
-  return repos.find(repo => repo.name === 'application-workbench' || repo.fullName === defaultRepo) ?? repos[0]!;
+  return repos.find(repo => repo.name === 'application-workbench' || repo.fullName === defaultRepo) ?? null;
 }
 
 function resolveTask(input: AgentWorkspaceCreateInput): { taskId: string; taskSlug: string; branch: string } | null {
@@ -169,7 +169,7 @@ function liveRepos(live: AgentHostWorkspace, fallback: AgentWorkspaceRepo[]): Ag
 
 function liveHarness(live: AgentHostWorkspace, fallback: AgentWorkspaceRepo | null, repos: AgentWorkspaceRepo[]): AgentWorkspaceRepo | null {
   const harnessFullName = live.harnessRepoFullName?.trim();
-  const fullName = harnessFullName || live.repoFullName || fallback?.fullName || repos[0]?.fullName;
+  const fullName = harnessFullName || live.repoFullName || fallback?.fullName;
   if (!fullName) return null;
   const branch = harnessFullName === fullName && live.harnessRepoBranch
     ? live.harnessRepoBranch

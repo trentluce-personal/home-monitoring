@@ -172,8 +172,8 @@ test('accepts multi-repository agents and validates repository input', async (t)
   assert.deepEqual(single.data.workspace.repos, [
     { fullName: 'trentluce-personal/Graph', branch: 'dev', folder: '/workspace/Graph' },
   ]);
-  assert.equal(single.data.workspace.harnessRepoFullName, 'trentluce-personal/Graph');
-  assert.equal(single.data.workspace.repoFullName, 'trentluce-personal/Graph');
+  assert.equal(single.data.workspace.harnessRepoFullName, null);
+  assert.equal(single.data.workspace.repoFullName, null);
 
   const duplicate = await request('/api/agents', 'POST', {
     name: 'duplicate',

@@ -186,7 +186,7 @@ test('creates a multi-repository workspace and persists the harness', async () =
   assert.deepEqual(created.repos, stored?.repos);
 });
 
-test('keeps the single-repository path and records it as the harness', async () => {
+test('keeps the single-repository path without a harness fallback', async () => {
   const store = new FakeAgentStore();
   let captured: AgentHostCreateInput | undefined;
   const service = createAgentWorkspaceService(store, client({
@@ -200,10 +200,10 @@ test('keeps the single-repository path and records it as the harness', async () 
   assert.deepEqual(stored?.repos, [
     { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
   ]);
-  assert.equal(stored?.harnessRepoFullName, 'trentluce-personal/home-monitoring');
-  assert.equal(stored?.harnessRepoBranch, 'dev');
-  assert.equal(stored?.repoFullName, 'trentluce-personal/home-monitoring');
-  assert.equal(stored?.repoBranch, 'dev');
+  assert.equal(stored?.harnessRepoFullName, null);
+  assert.equal(stored?.harnessRepoBranch, null);
+  assert.equal(stored?.repoFullName, null);
+  assert.equal(stored?.repoBranch, null);
 });
 
 test('rejects duplicate, invalid, and mismatched harness repositories', async () => {
@@ -243,7 +243,7 @@ test('rejects duplicate, invalid, and mismatched harness repositories', async ()
   assert.equal(calls, 0);
 });
 
-test('defaults the harness to application-workbench or the first repository', async () => {
+test('defaults the harness to application-workbench or null', async () => {
   const store = new FakeAgentStore();
   const harnesses: string[] = [];
   const service = createAgentWorkspaceService(store, client({
@@ -257,7 +257,7 @@ test('defaults the harness to application-workbench or the first repository', as
     name: 'workbench',
     repos: [{ fullName: 'a/other' }, { fullName: 'trentluce-personal/application-workbench' }],
   });
-  assert.deepEqual(harnesses, ['a/one', 'trentluce-personal/application-workbench']);
+  assert.deepEqual(harnesses, ['', 'trentluce-personal/application-workbench']);
 });
 
 test('auto-names repeated default agents', async () => {
@@ -407,9 +407,12 @@ test('creates task workspaces on agent/<task>/<slug> branches based on main', as
     branch: `agent/${taskId}/${taskSlug}`,
     baseBranch: 'main',
   }]);
+  assert.equal(captured?.harnessRepo, undefined);
   assert.equal(store.records.get(liveId)?.taskId, taskId);
   assert.equal(store.records.get(liveId)?.taskSlug, taskSlug);
+  assert.equal(store.records.get(liveId)?.harnessRepoFullName, null);
   assert.equal(created.repos[0]?.branch, `agent/${taskId}/${taskSlug}`);
+  assert.equal(created.harnessRepoFullName, null);
 });
 
 test('creates the remote task branch before starting the workspace', async () => {
