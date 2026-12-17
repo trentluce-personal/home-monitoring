@@ -1,9 +1,10 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "github-copilot/gpt-6.1-sol",
+  "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
   "autoupdate": false,
   "default_agent": "dispatcher",
-  "enabled_providers": ["github-copilot", "deepinfra"],
+  "enabled_providers": ["deepinfra"],
+  "disabled_providers": ["github-copilot"],
   "share": "disabled",
   "permission": {
     "edit": "allow",
