@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { AgentHostConfig } from './config.ts';
 import { Docker } from './docker.ts';
 import { HttpError, json, readJson } from './http.ts';
+import { parseLogLines, readOpencodeLog, validateWorkspaceId } from './logs.ts';
 import { proxyHttp, proxyUpgrade } from './proxy.ts';
 import {
   DockerWorkspaceService,
@@ -75,6 +76,26 @@ export function createAgentHostServer(
       if (path === '/workspaces' && method === 'POST') {
         const payload = await readJson(request) as CreateWorkspaceInput;
         json(response, 201, { workspace: await service.create(payload) });
+        return;
+      }
+
+      const logMatch = /^\/workspaces\/([^/]+)\/logs\/opencode$/.exec(path);
+      if (logMatch) {
+        if (method !== 'GET') throw new HttpError(404, 'Not found.');
+        let id: string;
+        try {
+          id = validateWorkspaceId(decodeURIComponent(logMatch[1]!));
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(400, 'Invalid workspace id.');
+        }
+        const lines = parseLogLines(url.searchParams.get('lines'));
+        // Validate the id against the workspace store first; the file read is
+        // independent of container state so stopped workspaces still work.
+        await service.get(id);
+        const log = await readOpencodeLog(config.workspaceRoot, id, lines);
+        if (!log) throw new HttpError(404, 'OpenCode log not found for this workspace.');
+        json(response, 200, { log });
         return;
       }
 

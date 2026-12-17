@@ -302,8 +302,26 @@ Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 - `GET /healthz`
 - `GET /workspaces`, `POST /workspaces`
 - `GET /workspaces/:id`, `POST /workspaces/:id/start|stop`, `DELETE /workspaces/:id`
+- `GET /workspaces/:id/logs/opencode?lines=200` returns the last OpenCode log
+  lines (default 200, hard cap 500 lines / 256 KB) from
+  `/srv/agents/<id>/opencode/log/opencode.log`
 - `/api/agents/:id/*` proxies to the workspace OpenCode server (HTTP/SSE/WS) and injects its Basic auth
 - `/preview/:id/*` proxies to the workspace preview server (HTTP/WS)
+
+The OpenCode log route is read-only and file-based, so it also works while the
+workspace container is stopped. Missing logs return 404 and empty logs return an
+empty line list. Responses include `truncated` and `truncatedBy` (`lines` or
+`bytes`) so the UI can explain which cap applied. The id is validated against the workspace store and the path is
+resolved under `AGENT_WORKSPACE_ROOT`; traversal and reserved ids are rejected.
+The service never logs the returned content. Logs can contain provider errors,
+model ids, and prompt metadata, so treat them as private and do not paste them
+into public issues or chats.
+
+Forge proxies the same data to the owner-authenticated
+`GET /api/agents/:id/logs/opencode?lines=200` route. In the Agents view, open a
+task, choose **Logs** (or **Developer → Logs**), then use **Refresh** and the
+line-count selector. The panel is read-only and does not affect the terminal or
+preview.
 
 Workspace data lives in `/srv/agents/<id>/workspace` and
 `/srv/agents/<id>/opencode`; the generated OpenCode password is

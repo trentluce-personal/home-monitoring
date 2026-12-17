@@ -82,6 +82,11 @@ export async function agentsFixture(t, browser, {
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
     busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
     promptBodies: [], failProviders: false, failPromptModel: false, heldProviders: null,
+    logs: [
+      '2026-12-16T00:00:00Z INFO service=session model=deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
+      '2026-12-16T00:00:01Z ERROR service=session ProviderModelNotFoundError: model not found',
+    ],
+    failLogs: false, logRequests: [], logTruncatedBy: null,
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -228,6 +233,24 @@ export async function agentsFixture(t, browser, {
         state.storedAnswers = req.postDataJSON().answers;
         // Both successful actions clear the pending question.
       case 'POST question/q1/reject': state.pending = []; return json(true);
+      case 'GET logs/opencode': {
+        const requestedLines = Number(u.searchParams.get('lines') ?? 200);
+        state.logRequests.push(requestedLines);
+        if (state.failLogs) return json({ error: 'OpenCode log not found for this workspace.' }, 404);
+        const lines = state.logs;
+        return json({
+          log: {
+            lines,
+            lineCount: lines.length,
+            requestedLines,
+            maxLines: 500,
+            maxBytes: 262_144,
+            truncated: state.logTruncatedBy !== null,
+            truncatedBy: state.logTruncatedBy,
+            empty: lines.length === 0,
+          },
+        });
+      }
       case 'POST pty': state.ptyDirectories.push(req.postDataJSON()?.cwd ?? null); return json({ id: 'p1' });
       case 'POST pty/p1/connect-token':
         if (state.failTicket) { state.failTicket = false; return json({ error: 'Fixture terminal unavailable' }, 503); }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Cpu, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Star, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Cpu, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, ScrollText, Search, Send, Square, Star, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -11,6 +11,7 @@ import {
   agentApi,
   agentWorkspacesApi,
   type AgentWorkspace,
+  type AgentWorkspaceLog,
   type AgentQuestion,
   type OpenCodeMessage,
   type OpenCodePart,
@@ -662,6 +663,7 @@ export function AgentWorkspaces() {
   const taskPanel = useResizablePanel({ id: 'agents-task-details', label: 'task details', defaultSize: 250, minSize: 140, maxSize: 520, axis: 'y', side: 'top', enabled: !isMobile && !taskMaximized });
   const [creating, setCreating] = useState(false);
   const [developer, setDeveloper] = useState(false);
+  const [developerTab, setDeveloperTab] = useState<'terminal' | 'logs'>('terminal');
   const [terminalCollapsed, setTerminalCollapsed] = usePersistentCollapse('agents-terminal', false);
   const [terminalMaximized, setTerminalMaximized] = usePersistentFlag('agents-terminal', 'maximized', false);
   const terminalCollapsedNow = !isMobile && terminalCollapsed;
@@ -702,6 +704,11 @@ export function AgentWorkspaces() {
   const [previewAvailable, setPreviewAvailable] = useState<boolean | null>(null);
   const [terminalKey, setTerminalKey] = useState(0);
   const [terminalError, setTerminalError] = useState('');
+  const [logLines, setLogLines] = useState(200);
+  const [log, setLog] = useState<AgentWorkspaceLog | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
+  const [logError, setLogError] = useState('');
+  const [logKey, setLogKey] = useState(0);
   const [models, setModels] = useState<AgentModel[]>(FALLBACK_DEEPINFRA_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsLoaded, setModelsLoaded] = useState(false);
@@ -776,9 +783,16 @@ export function AgentWorkspaces() {
     setTerminalCollapsed(value => !value);
   }
   function toggleDeveloper() {
-    if (!developer) { setDeveloper(true); return; }
+    if (!developer) { setDeveloper(true); setDeveloperTab('terminal'); return; }
+    if (developerTab !== 'terminal') { setDeveloperTab('terminal'); if (!isMobile) setTerminalCollapsed(false); return; }
     if (isMobile) { setDeveloper(false); return; }
     toggleTerminalCollapsed();
+  }
+  function toggleLogs() {
+    if (developer && developerTab === 'logs') { setDeveloper(false); return; }
+    setDeveloper(true);
+    setDeveloperTab('logs');
+    if (!isMobile) setTerminalCollapsed(false);
   }
   function toggleTerminalMaximized() {
     if (terminalCollapsedNow) { setTerminalCollapsed(false); setTerminalMaximized(true); return; }
@@ -1177,7 +1191,7 @@ export function AgentWorkspaces() {
   }, [selected?.id, running, previewVisible, previewKey]);
 
   useEffect(() => {
-    if (!selected || !running || !developer) return;
+    if (!selected || !running || !developer || developerTab !== 'terminal') return;
     const container = terminalRef.current;
     if (!container) return;
     let disposed = false;
@@ -1235,7 +1249,32 @@ export function AgentWorkspaces() {
       if (ptyId) void agentApi.removePty(selected.id, ptyId).catch(() => {});
       term.dispose();
     };
-  }, [selected?.id, selectedFolder, running, developer, terminalKey]);
+  }, [selected?.id, selectedFolder, running, developer, developerTab, terminalKey]);
+
+  useEffect(() => {
+    setLog(null);
+    setLogError('');
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (!selected || !developer || developerTab !== 'logs') return;
+    let cancelled = false;
+    setLogLoading(true);
+    setLogError('');
+    agentWorkspacesApi.logs(selected.id, logLines)
+      .then(result => {
+        if (!cancelled) setLog(result.log);
+      })
+      .catch(cause => {
+        if (cancelled) return;
+        setLog(null);
+        setLogError(messageOf(cause, 'Could not load the OpenCode log.'));
+      })
+      .finally(() => {
+        if (!cancelled) setLogLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [selected?.id, developer, developerTab, logLines, logKey]);
 
   async function start(id: string) {
     setBusy(id);
@@ -1747,7 +1786,8 @@ export function AgentWorkspaces() {
               loading={modelsLoading} error={modelsError} onSelect={selectModel} onToggleFavorite={toggleModelFavorite}
               onRetry={() => setModelsKey(key => key + 1)} />
             <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} aria-controls="agent-task-drawer" onClick={toggleTaskDrawer}><Icon icon={GitBranch} /> Task details</button>
-            <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} aria-expanded={developer} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-developer-toggle${developer && developerTab === 'terminal' ? ' active' : ''}`} type="button" aria-pressed={developer && developerTab === 'terminal'} aria-expanded={developer && developerTab === 'terminal'} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-logs-toggle${developer && developerTab === 'logs' ? ' active' : ''}`} type="button" aria-pressed={developer && developerTab === 'logs'} aria-expanded={developer && developerTab === 'logs'} aria-controls="agent-terminal-panel" onClick={toggleLogs}><Icon icon={ScrollText} /> Logs</button>
             <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-label={previewOpen ? 'Hide preview' : 'Preview'} aria-pressed={previewOpen} aria-controls="agent-preview-panel" onClick={togglePreview}><Icon icon={previewOpen ? EyeOff : Eye} /><span className="agent-preview-toggle-label">{previewOpen ? 'Hide preview' : 'Preview'}</span></button>
           </div>
         </header>
@@ -1837,20 +1877,66 @@ export function AgentWorkspaces() {
           </aside>
         </div>
         {developer && (
-          <section id="agent-terminal-panel" className={`agent-terminal-drawer${terminalCollapsedNow ? ' collapsed' : ''}${terminalMaximizedNow ? ' maximized' : ''}`} aria-label="Terminal" style={!isMobile && !terminalCollapsedNow && !terminalMaximizedNow ? { height: terminalPanel.size, maxHeight: 'none' } : undefined}>
+          <section id="agent-terminal-panel" className={`agent-terminal-drawer${terminalCollapsedNow ? ' collapsed' : ''}${terminalMaximizedNow ? ' maximized' : ''}`} aria-label={developerTab === 'logs' ? 'OpenCode log' : 'Terminal'} style={!isMobile && !terminalCollapsedNow && !terminalMaximizedNow ? { height: terminalPanel.size, maxHeight: 'none' } : undefined}>
             {!isMobile && !terminalCollapsedNow && !terminalMaximizedNow && <PanelResizeHandle side="top" separator={terminalPanel.separatorProps} />}
             <div className="agent-terminal-head">
-              <strong><Icon icon={TerminalIcon} /> Terminal</strong>
+              <div className="agent-developer-tabs" role="tablist" aria-label="Developer panel">
+                <button className={`agent-developer-tab${developerTab === 'terminal' ? ' active' : ''}`} type="button" role="tab" aria-selected={developerTab === 'terminal'} aria-controls="agent-terminal-body" onClick={() => { setDeveloperTab('terminal'); if (!isMobile) setTerminalCollapsed(false); }}><Icon icon={TerminalIcon} /> Terminal</button>
+                <button className={`agent-developer-tab${developerTab === 'logs' ? ' active' : ''}`} type="button" role="tab" aria-selected={developerTab === 'logs'} aria-controls="agent-opencode-log" onClick={() => { setDeveloperTab('logs'); if (!isMobile) setTerminalCollapsed(false); }}><Icon icon={ScrollText} /> Logs</button>
+              </div>
               <div className="agent-terminal-actions">
-                {!isMobile && <button className="icon-button" type="button" aria-label={terminalCollapsedNow ? 'Expand terminal' : 'Collapse terminal'} title={terminalCollapsedNow ? 'Expand' : 'Collapse'} aria-expanded={!terminalCollapsedNow} aria-controls="agent-terminal-body" onClick={toggleTerminalCollapsed}><Icon icon={terminalCollapsedNow ? ChevronUp : ChevronDown} /></button>}
-                {!isMobile && <button className="icon-button" type="button" aria-label={terminalMaximizedNow ? 'Restore terminal' : 'Maximize terminal'} title={terminalMaximizedNow ? 'Restore' : 'Maximize'} onClick={toggleTerminalMaximized}><Icon icon={terminalMaximizedNow ? Minimize2 : Maximize2} /></button>}
-                <button className="icon-button" type="button" aria-label="Close terminal" title="Close" onClick={closeTerminal}><Icon icon={X} /></button>
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalCollapsedNow ? `Expand ${developerTab}` : `Collapse ${developerTab}`} title={terminalCollapsedNow ? 'Expand' : 'Collapse'} aria-expanded={!terminalCollapsedNow} aria-controls={developerTab === 'terminal' ? 'agent-terminal-body' : 'agent-opencode-log'} onClick={toggleTerminalCollapsed}><Icon icon={terminalCollapsedNow ? ChevronUp : ChevronDown} /></button>}
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalMaximizedNow ? `Restore ${developerTab}` : `Maximize ${developerTab}`} title={terminalMaximizedNow ? 'Restore' : 'Maximize'} onClick={toggleTerminalMaximized}><Icon icon={terminalMaximizedNow ? Minimize2 : Maximize2} /></button>}
+                <button className="icon-button" type="button" aria-label={developerTab === 'logs' ? 'Close logs' : 'Close terminal'} title="Close" onClick={closeTerminal}><Icon icon={X} /></button>
               </div>
             </div>
-            {terminalError && !terminalCollapsedNow && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
-            {!selected || !running
-              ? (!terminalCollapsedNow && <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div>)
-              : <div id="agent-terminal-body" className="agent-terminal-body" ref={terminalRef} hidden={terminalCollapsedNow} />}
+            {developerTab === 'terminal' ? (
+              <>
+                {terminalError && !terminalCollapsedNow && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
+                {!selected || !running
+                  ? (!terminalCollapsedNow && <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div>)
+                  : <div id="agent-terminal-body" className="agent-terminal-body" ref={terminalRef} hidden={terminalCollapsedNow} />}
+              </>
+            ) : (
+              <div id="agent-opencode-log" className="agent-log-body" hidden={terminalCollapsedNow}>
+                <div className="agent-log-toolbar">
+                  <span className="agent-log-title"><Icon icon={ScrollText} /> OpenCode log</span>
+                  <span className="agent-log-hint">Read-only</span>
+                  <span className="agent-log-spacer" />
+                  <label className="agent-log-lines">
+                    <span>Lines</span>
+                    <select aria-label="Log line count" value={logLines} onChange={event => setLogLines(Number(event.target.value))} disabled={logLoading}>
+                      <option value={100}>100</option>
+                      <option value={200}>200</option>
+                      <option value={500}>500</option>
+                    </select>
+                  </label>
+                  <button className="button secondary" type="button" disabled={!selected || logLoading} onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} className={logLoading ? 'spin' : ''} /> Refresh</button>
+                </div>
+                {!selected ? (
+                  <div className="state-panel agent-empty"><h2>No log selected</h2><p>Select a task to view its OpenCode log.</p></div>
+                ) : logError ? (
+                  <div className="state-panel agent-empty" role="alert"><h2>Log unavailable</h2><p>{logError}</p><button className="button secondary" type="button" onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} /> Try again</button></div>
+                ) : logLoading && !log ? (
+                  <div className="state-panel agent-empty"><Icon icon={LoaderCircle} className="spin" /><p>Loading log…</p></div>
+                ) : log && log.lines.length > 0 ? (
+                  <>
+                    <pre className="agent-log-output" aria-label="OpenCode log">{log.lines.join('\n')}</pre>
+                    {log.truncated && (
+                      <p className="agent-log-note">
+                        {log.truncatedBy === 'bytes'
+                          ? `Showing the last ${log.lineCount} lines; output is capped at ${Math.round(log.maxBytes / 1024)} KB.`
+                          : log.truncatedBy === 'lines'
+                            ? `Showing the last ${log.lineCount} lines; output is capped at ${log.maxLines} lines.`
+                            : `Showing the last ${log.lineCount} lines; output is truncated.`}
+                      </p>
+                    )}
+                  </>
+                ) : log ? (
+                  <div className="state-panel agent-empty"><h2>No log lines yet</h2><p>The workspace has not written an OpenCode log.</p><button className="button secondary" type="button" onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} /> Refresh</button></div>
+                ) : null}
+              </div>
+            )}
           </section>
         )}
       </section>

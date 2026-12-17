@@ -150,6 +150,22 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
       response.end();
       return;
     }
+    if (url.startsWith(`/workspaces/${state.workspace.id}/logs/opencode`) && request.method === 'GET') {
+      const lines = Number(new URL(url, 'http://localhost').searchParams.get('lines') ?? 200);
+      response.end(JSON.stringify({
+        log: {
+          lines: ['ProviderModelNotFoundError'],
+          lineCount: 1,
+          requestedLines: lines,
+          maxLines: 500,
+          maxBytes: 262_144,
+          truncated: false,
+          truncatedBy: null,
+          empty: false,
+        },
+      }));
+      return;
+    }
     if (url.startsWith(`/api/agents/${state.workspace.id}/`)) {
       response.end(JSON.stringify({ healthy: true }));
       return;

@@ -28,6 +28,16 @@ function client(overrides: Partial<AgentHostClient> = {}): AgentHostClient {
     start: async () => ({ ...live, status: 'running' }),
     stop: async () => ({ ...live, status: 'stopped', opencodePort: 0, previewPort: 0 }),
     remove: async () => {},
+    logs: async () => ({
+      lines: ['one', 'two'],
+      lineCount: 2,
+      requestedLines: 200,
+      maxLines: 500,
+      maxBytes: 262_144,
+      truncated: false,
+      truncatedBy: null,
+      empty: false,
+    }),
     ...overrides,
   } as unknown as AgentHostClient;
 }
@@ -72,6 +82,43 @@ test('marks stored workspaces that the agent host no longer knows as missing', a
   const service = createAgentWorkspaceService(store, client());
   const listed = await service.list();
   assert.equal(listed.workspaces.find(item => item.id === 'missing')?.status, 'missing');
+});
+
+test('reads a workspace OpenCode log through the agent host', async () => {
+  const store = new FakeAgentStore();
+  store.records.set(liveId, record({ id: liveId }));
+  let captured: { id: string; lines: number } | null = null;
+  const service = createAgentWorkspaceService(store, client({
+    logs: async (id, lines) => {
+      captured = { id, lines };
+      return {
+        lines: ['ProviderModelNotFoundError'],
+        lineCount: 1,
+        requestedLines: lines,
+        maxLines: 500,
+        maxBytes: 262_144,
+        truncated: false,
+        truncatedBy: null,
+        empty: false,
+      };
+    },
+  }));
+  const log = await service.logs(liveId, 50);
+  assert.deepEqual(captured, { id: liveId, lines: 50 });
+  assert.deepEqual(log.lines, ['ProviderModelNotFoundError']);
+});
+
+test('does not fetch logs for an unknown workspace', async () => {
+  const store = new FakeAgentStore();
+  let called = false;
+  const service = createAgentWorkspaceService(store, client({
+    logs: async () => { called = true; throw new Error('unexpected'); },
+  }));
+  await assert.rejects(
+    () => service.logs('missing', 50),
+    (error: unknown) => error instanceof HttpError && error.status === 404,
+  );
+  assert.equal(called, false);
 });
 
 test('returns a degraded list when the agent host is offline', async () => {

@@ -1,5 +1,5 @@
 import type { AgentWorkspace, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore } from './backlog-store.ts';
-import type { AgentHostClient, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
+import type { AgentHostClient, AgentHostOpencodeLog, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
 import { HttpError } from './validation.ts';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -43,6 +43,8 @@ export interface AgentWorkspaceUpdateInput {
   description?: string;
 }
 
+export type AgentWorkspaceLog = AgentHostOpencodeLog;
+
 export interface AgentWorkspaceCleanupResult {
   id: string;
   taskId: string;
@@ -62,6 +64,7 @@ export interface AgentWorkspaceService {
   start(id: string): Promise<AgentWorkspaceView>;
   stop(id: string): Promise<AgentWorkspaceView>;
   open(id: string): Promise<AgentWorkspaceView>;
+  logs(id: string, lines: number): Promise<AgentWorkspaceLog>;
 }
 
 interface RepoSpec {
@@ -255,6 +258,11 @@ export function createAgentWorkspaceService(
         if (unavailable(error)) return view(record, 'unknown');
         throw error;
       }
+    },
+
+    async logs(id: string, lines: number) {
+      await requireStore().get(id);
+      return client.logs(id, lines);
     },
 
     async create(input: AgentWorkspaceCreateInput) {

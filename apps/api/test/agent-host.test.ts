@@ -59,6 +59,22 @@ test('calls the agent-host API with the bearer token', async () => {
       response.end();
       return;
     }
+    if (url.startsWith(`/workspaces/${workspace.id}/logs/opencode?`) && request.method === 'GET') {
+      const lines = Number(new URL(url, 'http://localhost').searchParams.get('lines') ?? 200);
+      response.end(JSON.stringify({
+        log: {
+          lines: ['one', 'two'],
+          lineCount: 2,
+          requestedLines: lines,
+          maxLines: 500,
+          maxBytes: 262_144,
+          truncated: false,
+          truncatedBy: null,
+          empty: false,
+        },
+      }));
+      return;
+    }
     response.writeHead(404);
     response.end();
   });
@@ -71,6 +87,10 @@ test('calls the agent-host API with the bearer token', async () => {
     assert.equal((await client.get(workspace.id)).id, workspace.id);
     assert.equal((await client.start(workspace.id)).status, 'running');
     assert.equal((await client.stop(workspace.id)).status, 'stopped');
+    const log = await client.logs(workspace.id, 50);
+    assert.deepEqual(log.lines, ['one', 'two']);
+    assert.equal(log.requestedLines, 50);
+    assert.equal(log.truncatedBy, null);
     await client.remove(workspace.id);
     assert.ok(seen.every(line => line.endsWith('Bearer secret')));
   } finally {

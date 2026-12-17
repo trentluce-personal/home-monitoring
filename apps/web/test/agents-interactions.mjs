@@ -71,6 +71,75 @@ test('Agents shows a friendly state when no preview server is running', async t 
   await page.getByRole('heading', { name: 'No preview server' }).waitFor();
 });
 
+test('Agents opens the read-only OpenCode log with refresh and a line cap', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser);
+  await openAgents();
+  const firstLog = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=200') && response.ok());
+  await b('Logs').click();
+  await firstLog;
+  const panel = page.getByRole('region', { name: 'OpenCode log' });
+  const output = panel.getByLabel('OpenCode log');
+  await output.waitFor();
+  assert.match(await output.innerText(), /ProviderModelNotFoundError/);
+  assert.equal(await panel.getByRole('textbox').count(), 0, 'the log panel is read-only');
+  assert.deepEqual(state.logRequests, [200]);
+
+  const capped = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.getByRole('combobox', { name: 'Log line count' }).selectOption('500');
+  await capped;
+  assert.deepEqual(state.logRequests, [200, 500]);
+
+  const refreshed = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await refreshed;
+  assert.deepEqual(state.logRequests, [200, 500, 500]);
+
+  state.logTruncatedBy = 'lines';
+  const lineNote = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await lineNote;
+  await panel.getByText('Showing the last 2 lines; output is capped at 500 lines.').waitFor();
+
+  state.logTruncatedBy = 'bytes';
+  const byteNote = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await byteNote;
+  await panel.getByText('Showing the last 2 lines; output is capped at 256 KB.').waitFor();
+  state.logTruncatedBy = null;
+
+  state.logs = [];
+  const empty = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await empty;
+  await panel.getByRole('heading', { name: 'No log lines yet' }).waitFor();
+
+  state.failLogs = true;
+  const failed = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500'));
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await failed;
+  await panel.getByRole('heading', { name: 'Log unavailable' }).waitFor();
+  await panel.getByText('OpenCode log not found for this workspace.').waitFor();
+
+  await page.frameLocator('iframe').getByText('Preview ready').waitFor();
+  await b('Close logs', panel).click();
+  await b('Developer').click();
+  await page.getByText('Fixture terminal unavailable').waitFor();
+  await b('Close terminal').click();
+
+  state.logs = ['mobile log line'];
+  state.failLogs = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileOpen = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await b('Logs').click();
+  await mobileOpen;
+  const mobileLog = page.getByRole('region', { name: 'OpenCode log' });
+  await mobileLog.getByLabel('OpenCode log').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await b('Close logs', mobileLog).click();
+});
+
 test('Agents task switcher shows a loading state while tasks load', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
