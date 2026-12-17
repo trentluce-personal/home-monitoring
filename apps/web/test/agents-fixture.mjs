@@ -29,7 +29,14 @@ const ledgerSessions = [
   },
 ];
 
-export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dark', viewport = { width: 1280, height: 900 }, github = { connected: true, login: 'fixture' } } = {}) {
+export async function agentsFixture(t, browser, {
+  scene = 'normal',
+  theme = 'dark',
+  viewport = { width: 1280, height: 900 },
+  github = { connected: true, login: 'fixture' },
+  sessionModel = { providerID: 'github-copilot', id: 'gpt-6.1-sol' },
+  providerModelPrefix = false,
+} = {}) {
   assert.ok(['normal', 'empty', 'question', 'error'].includes(scene));
   const context = await browser.newContext({ viewport, colorScheme: theme, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] });
   const errors = [], unknown = [];
@@ -62,7 +69,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     taskId, taskSlug, createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z', lastOpenedAt: null,
   };
   const sessionsByAgent = {
-    agent1: [{ id: 's1', title: 'First chat', model: { providerID: 'github-copilot', id: 'gpt-6.1-sol' } }],
+    agent1: [{ id: 's1', title: 'First chat', model: sessionModel }],
     agent2: [],
   };
   const state = {
@@ -72,7 +79,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, heldList: null, storedAnswers: null,
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
     busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
-    promptBodies: [], failProviders: false, failPromptModel: false,
+    promptBodies: [], failProviders: false, failPromptModel: false, heldProviders: null,
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -191,13 +198,18 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       }
       case 'POST session': state.sessionDirectories.push(u.searchParams.get('directory')); sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
       case 'GET session/status': return json(Object.fromEntries([...state.busySessions].map(id => [id, { type: 'busy' }])));
-      case 'GET config/providers':
+      case 'GET config/providers': {
+        const hold = state.heldProviders;
+        state.heldProviders = null;
+        if (hold) await hold;
         if (state.failProviders) return json({ error: 'Provider catalog unavailable' }, 503);
+        const prefix = providerModelPrefix ? 'deepinfra/' : '';
+        const deepinfraModel = (id, name) => ({ id: `${prefix}${id}`, name, providerID: 'deepinfra' });
         return json({
           providers: [
             { id: 'deepinfra', name: 'DeepInfra', models: {
-              'deepseek-ai/DeepSeek-V4.1-Flash-1017': { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', name: 'DeepSeek V4.1 Flash', providerID: 'deepinfra' },
-              'deepseek-ai/DeepSeek-V4-Flash-0731': { id: 'deepseek-ai/DeepSeek-V4-Flash-0731', name: 'DeepSeek V4 Flash', providerID: 'deepinfra' },
+              [`${prefix}deepseek-ai/DeepSeek-V4.1-Flash-1017`]: deepinfraModel('deepseek-ai/DeepSeek-V4.1-Flash-1017', 'DeepSeek V4.1 Flash'),
+              [`${prefix}deepseek-ai/DeepSeek-V4-Flash-0731`]: deepinfraModel('deepseek-ai/DeepSeek-V4-Flash-0731', 'DeepSeek V4 Flash'),
             } },
             { id: 'github-copilot', name: 'GitHub Copilot', models: {
               'gpt-6.1-sol': { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', providerID: 'github-copilot' },
@@ -207,6 +219,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
             } },
           ],
         });
+      }
       case 'GET question': return json(state.pending);
       case 'POST question/q1/reply':
         if (state.rejectReply) { state.rejectReply = false; return json({ error: 'Answer refused' }, 503); }
