@@ -36,6 +36,7 @@ export async function agentsFixture(t, browser, {
   github = { connected: true, login: 'fixture' },
   sessionModel = { providerID: 'github-copilot', id: 'gpt-6.1-sol' },
   providerModelPrefix = false,
+  storedSelection = null,
 } = {}) {
   assert.ok(['normal', 'empty', 'question', 'error'].includes(scene));
   const context = await browser.newContext({ viewport, colorScheme: theme, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] });
@@ -46,8 +47,9 @@ export async function agentsFixture(t, browser, {
   });
   context.on('page', page => page.on('pageerror', e => errors.push(e.message)));
   await context.exposeBinding('unexpectedStream', (_, url) => unknown.push(`EventSource ${url}`));
-  await context.addInitScript(({ origin, theme }) => {
+  await context.addInitScript(({ origin, theme, storedSelection }) => {
     if (location.origin === origin) localStorage.setItem('home-monitoring-theme', theme);
+    if (location.origin === origin && storedSelection) localStorage.setItem('home-monitoring-agent-model:agent1', storedSelection);
     window.EventSource = class extends EventTarget {
       constructor(url) {
         super();
@@ -57,7 +59,7 @@ export async function agentsFixture(t, browser, {
       }
       close() {}
     };
-  }, { origin, theme });
+  }, { origin, theme, storedSelection });
   const taskId = '11111111-1111-4111-8111-111111111111';
   const taskSlug = 'first-chat';
   const taskBranch = `agent/${taskId}/${taskSlug}`;

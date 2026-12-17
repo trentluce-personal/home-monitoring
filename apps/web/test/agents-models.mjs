@@ -160,6 +160,49 @@ test('a loaded catalog keeps the current DeepInfra model without a false fallbac
   assert.deepEqual(state.promptBodies.at(-1).model, defaultModel);
 });
 
+test('a provider-prefixed session model and catalog still prompt with the relative model id', async t => {
+  // Exact prod case: OpenCode rejected `deepinfra/deepseek-ai/...` as modelID.
+  const prefixed = { providerID: 'deepinfra', modelID: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017' };
+  const { page, state } = await ready(t, { sessionModel: prefixed, providerModelPrefix: true });
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Use the default model');
+  const prompt = page.waitForResponse(response => response.url().includes('/s1/prompt_async'));
+  await page.keyboard.press('Enter');
+  await prompt;
+  assert.deepEqual(state.promptBodies.at(-1).model, defaultModel);
+});
+
+test('the config default provider/model string is converted to a relative model id', async t => {
+  const { page, state } = await ready(t, { sessionModel: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017' });
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: /isn't available|Switched to/ }).count(), 0);
+
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Use the config default');
+  const prompt = page.waitForResponse(response => response.url().includes('/s1/prompt_async'));
+  await page.keyboard.press('Enter');
+  await prompt;
+  assert.deepEqual(state.promptBodies.at(-1).model, defaultModel);
+});
+
+test('a stored provider-prefixed selection resolves to the relative default', async t => {
+  const { page, state } = await ready(t, {
+    sessionModel: null,
+    storedSelection: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
+  });
+  await page.getByRole('button', { name: 'Model, current DeepSeek V4.1 Flash' }).waitFor();
+
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Use the stored default');
+  const prompt = page.waitForResponse(response => response.url().includes('/s1/prompt_async'));
+  await page.keyboard.press('Enter');
+  await prompt;
+  assert.deepEqual(state.promptBodies.at(-1).model, defaultModel);
+});
+
 test('does not fall back while the provider catalog is loading', async t => {
   let release;
   let providers;
