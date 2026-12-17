@@ -244,7 +244,11 @@ Forge, and signs in with one click. Register the app callback URL
 device flow (set the ID and enable Device Flow); a personal access token remains
 available as a fallback. The token is stored encrypted in Neo4j; the browser
 never receives it. `GITHUB_TOKEN` remains available as a server-side fallback
-for automation and is labeled as the server account.
+for automation and is labeled as the server account. When neither an account
+token nor the API process environment `GITHUB_TOKEN` is set, the API also falls
+back to the `GITHUB_TOKEN` secret in the Forge `Forge` environment for status,
+repository listing, and agent workspace clones. `GITHUB_PUSH_TOKEN` stays
+push-only and is never used for reads or clones.
 
 | Variable | Meaning |
 | --- | --- |
@@ -252,7 +256,7 @@ for automation and is labeled as the server account.
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret; enables one-click sign-in |
 | `GITHUB_OAUTH_REDIRECT_URI` | OAuth callback; defaults to `http://127.0.0.1:3001/api/github/oauth/callback` |
 | `GITHUB_OAUTH_SCOPES` | Scopes requested by OAuth and device flow; defaults to `repo read:org` |
-| `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account takes precedence |
+| `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account and the API environment value take precedence, then the Forge `Forge` environment secret |
 
 To enable one-click sign-in, create a GitHub OAuth App (Settings → Developer
 settings → OAuth Apps → New OAuth App), set its authorization callback URL to
@@ -265,7 +269,7 @@ The signed-in account token is encrypted at rest in `(:GitHubAuth)`; the AES key
 lives in `data/github-auth.key` (mode `0600`) and is created on first sign-in.
 Back up the data volume together with that key, or sign in again after restoring
 the database. The account dialog shows whether GitHub is using a signed-in
-account or the server `GITHUB_TOKEN`.
+account, the server `GITHUB_TOKEN`, or the Forge `GITHUB_TOKEN` secret.
 
 ## Agent host
 
@@ -816,7 +820,7 @@ Optional environment variables for the API:
 | `GITHUB_CLIENT_SECRET` | none | GitHub OAuth App client secret; enables one-click sign-in |
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://127.0.0.1:3001/api/github/oauth/callback` | OAuth callback registered on the GitHub OAuth App |
 | `GITHUB_OAUTH_SCOPES` | `repo read:org` | Scopes requested during OAuth or device-flow sign-in |
-| `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories |
+| `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories; falls back to the Forge `Forge` environment secret |
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
 | `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |
