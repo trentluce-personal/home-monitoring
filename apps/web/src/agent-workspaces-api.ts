@@ -1,3 +1,5 @@
+import { toPromptModel } from './agent-models';
+
 export interface AgentWorkspaceRepo {
   fullName: string;
   branch: string;
@@ -209,7 +211,9 @@ export const agentApi = {
   prompt: (id: string, sessionId: string, text: string, directory?: string, model?: { providerID: string; modelID: string }) =>
     agentRequest<void>(id, withDirectory(`/session/${encodeURIComponent(sessionId)}/prompt_async`, directory), 'POST', {
       parts: [{ type: 'text', text }],
-      ...(model ? { model } : {}),
+      // Guard at the transport boundary: never send the provider-prefixed form
+      // as `modelID`; OpenCode resolves it as an unknown model.
+      ...(model ? { model: toPromptModel(model) } : {}),
     }, undefined, true),
   createPty: (id: string, cwd?: string) =>
     agentRequest<{ id: string }>(id, '/pty', 'POST', {

@@ -47,6 +47,18 @@ export function canonicalModelID(providerID: string, modelID: string): string {
   return trimmed;
 }
 
+/**
+ * Shape an agent model for the OpenCode prompt body. The prompt API expects the
+ * relative `modelID`; sending the provider-prefixed form (for example
+ * `deepinfra/deepseek-ai/...`) makes OpenCode fail with ProviderModelNotFound.
+ */
+export function toPromptModel(model: Pick<AgentModel, 'providerID' | 'modelID'>): { providerID: string; modelID: string } {
+  return {
+    providerID: normalizeProviderID(model.providerID),
+    modelID: canonicalModelID(model.providerID, model.modelID),
+  };
+}
+
 /** Stable, case-insensitive identity used only for comparison and dedupe. */
 export function modelIdentity(model: Pick<AgentModel, 'providerID' | 'modelID'>): string {
   return `${normalizeProviderID(model.providerID)}/${canonicalModelID(model.providerID, model.modelID).toLowerCase()}`;

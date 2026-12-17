@@ -30,6 +30,7 @@ import {
   readModelSelection,
   resolveDefaultModel,
   sameModel,
+  toPromptModel,
   writeModelFavorites,
   writeModelSelection,
   type AgentModel,
@@ -1510,7 +1511,7 @@ export function AgentWorkspaces() {
         target = session.id;
       }
       const promptModel = findModel(modelsRef.current, selectedModelRef.current) ?? resolveDefaultModel(modelsRef.current);
-      await agentApi.prompt(workspace.id, target, text, directory, { providerID: promptModel.providerID, modelID: promptModel.modelID });
+      await agentApi.prompt(workspace.id, target, text, directory, toPromptModel(promptModel));
     } catch (cause) {
       updatePending(null);
       if (createdTask && workspace) {
