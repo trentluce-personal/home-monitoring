@@ -61,7 +61,10 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     harnessRepoFullName: 'trentluce-personal/home-monitoring', harnessRepoBranch: taskBranch,
     taskId, taskSlug, createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z', lastOpenedAt: null,
   };
-  const sessionsByAgent = { agent1: [{ id: 's1', title: 'First chat' }], agent2: [] };
+  const sessionsByAgent = {
+    agent1: [{ id: 's1', title: 'First chat', model: { providerID: 'github-copilot', id: 'gpt-6.1-sol' } }],
+    agent2: [],
+  };
   const state = {
     workspaces: scene === 'empty' ? [] : [workspace], sessionsByAgent,
     pending: scene === 'question' ? [asked] : [], failList: scene === 'error',
@@ -69,6 +72,7 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
     previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, heldList: null, storedAnswers: null,
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
     busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
+    promptBodies: [], failProviders: false, failPromptModel: false,
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -161,6 +165,11 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       }
       if (action === 'prompt_async' && method === 'POST') {
         if (state.failPrompt) return json({ error: 'Prompt refused' }, 400);
+        state.promptBodies.push(req.postDataJSON());
+        if (state.failPromptModel) {
+          state.failPromptModel = false;
+          return json({ error: 'ProviderModelNotFoundError: model not found' }, 400);
+        }
         state.promptDirectories.push(u.searchParams.get('directory'));
         state.busySessions.add(id);
         return ack(state.posts.filter(([, op]) => op.endsWith('/prompt_async')).length === 1 ? 204 : 202);
@@ -182,6 +191,22 @@ export async function agentsFixture(t, browser, { scene = 'normal', theme = 'dar
       }
       case 'POST session': state.sessionDirectories.push(u.searchParams.get('directory')); sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
       case 'GET session/status': return json(Object.fromEntries([...state.busySessions].map(id => [id, { type: 'busy' }])));
+      case 'GET config/providers':
+        if (state.failProviders) return json({ error: 'Provider catalog unavailable' }, 503);
+        return json({
+          providers: [
+            { id: 'deepinfra', name: 'DeepInfra', models: {
+              'deepseek-ai/DeepSeek-V4.1-Flash-1017': { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', name: 'DeepSeek V4.1 Flash', providerID: 'deepinfra' },
+              'deepseek-ai/DeepSeek-V4-Flash-0731': { id: 'deepseek-ai/DeepSeek-V4-Flash-0731', name: 'DeepSeek V4 Flash', providerID: 'deepinfra' },
+            } },
+            { id: 'github-copilot', name: 'GitHub Copilot', models: {
+              'gpt-6.1-sol': { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', providerID: 'github-copilot' },
+            } },
+            { id: 'openai', name: 'OpenAI', models: {
+              'gpt-5': { id: 'gpt-5', name: 'GPT-5', providerID: 'openai' },
+            } },
+          ],
+        });
       case 'GET question': return json(state.pending);
       case 'POST question/q1/reply':
         if (state.rejectReply) { state.rejectReply = false; return json({ error: 'Answer refused' }, 503); }

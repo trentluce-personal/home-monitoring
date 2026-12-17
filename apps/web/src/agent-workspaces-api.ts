@@ -55,6 +55,28 @@ export interface AgentWorkspaceCleanup {
 export interface OpenCodeSession {
   id: string;
   title?: string;
+  model?: { id?: string; providerID?: string; modelID?: string; name?: string; [key: string]: unknown } | null;
+  [key: string]: unknown;
+}
+
+export interface AgentProviderModelInfo {
+  id?: string;
+  name?: string;
+  providerID?: string;
+  modelID?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentProviderInfo {
+  id?: string;
+  name?: string;
+  models?: Record<string, AgentProviderModelInfo> | AgentProviderModelInfo[];
+  [key: string]: unknown;
+}
+
+export interface AgentProvidersResponse {
+  providers?: AgentProviderInfo[];
+  default?: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -168,6 +190,7 @@ function withDirectory(path: string, directory?: string): string {
 }
 
 export const agentApi = {
+  providers: (id: string) => agentRequest<AgentProvidersResponse>(id, '/config/providers'),
   questions: (id: string, directory?: string) => agentRequest<AgentQuestion[]>(id, withDirectory('/question', directory)),
   answer: (id: string, requestId: string, answers: string[][] | null, directory?: string) =>
     agentRequest<boolean>(id, withDirectory(`/question/${encodeURIComponent(requestId)}/${answers === null ? 'reject' : 'reply'}`, directory), 'POST', answers === null ? undefined : { answers }),

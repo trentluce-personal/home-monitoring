@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Cpu, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Star, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -16,6 +16,22 @@ import {
   type OpenCodePart,
   type OpenCodeSession,
 } from '../agent-workspaces-api';
+import {
+  FALLBACK_DEEPINFRA_MODELS,
+  deepInfraModelsFromProviders,
+  findModel,
+  isDeepInfraModel,
+  matchesModelQuery,
+  modelKey,
+  orderedModels,
+  parseAgentModel,
+  readModelFavorites,
+  readModelSelection,
+  resolveDefaultModel,
+  writeModelFavorites,
+  writeModelSelection,
+  type AgentModel,
+} from '../agent-models';
 import { AgentQuestionForm } from './AgentQuestionForm';
 import { AgentChatRow } from './AgentChatRow';
 import { Dialog } from './Dialog';
@@ -272,6 +288,180 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
   );
 }
 
+function AgentModelSelector({ models, currentKey, favorites, loading, error, onSelect, onToggleFavorite, onRetry }: {
+  models: AgentModel[];
+  currentKey: string;
+  favorites: ReadonlySet<string>;
+  loading: boolean;
+  error: string;
+  onSelect: (model: AgentModel) => void;
+  onToggleFavorite: (key: string) => void;
+  onRetry: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef(new Map<string, HTMLButtonElement>());
+  const listId = useId();
+  const current = findModel(models, currentKey) ?? resolveDefaultModel(models);
+  const ordered = useMemo(() => orderedModels(models, favorites), [models, favorites]);
+  const filtered = useMemo(() => ordered.filter(model => matchesModelQuery(model, query)), [ordered, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open && !filtered.some(model => modelKey(model) === activeKey)) {
+      setActiveKey(filtered[0] ? modelKey(filtered[0]) : null);
+    }
+  }, [open, filtered, activeKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      const target = filtered.find(model => modelKey(model) === currentKey) ?? filtered[0];
+      if (target) focusModel(modelKey(target));
+      else searchRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+    // Move focus only when the popover opens; filtering and navigation focus explicitly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  function focusModel(key: string) {
+    setActiveKey(key);
+    optionRefs.current.get(key)?.focus();
+  }
+
+  function openMenu() {
+    setQuery('');
+    setActiveKey(currentKey);
+    setOpen(true);
+  }
+
+  function closeMenu(returnFocus = false) {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus();
+  }
+
+  function choose(model: AgentModel) {
+    setOpen(false);
+    onSelect(model);
+    triggerRef.current?.focus();
+  }
+
+  function moveActive(direction: 1 | -1 | 'home' | 'end') {
+    if (!filtered.length) return;
+    const index = filtered.findIndex(model => modelKey(model) === activeKey);
+    let next: number;
+    if (direction === 'home') next = 0;
+    else if (direction === 'end') next = filtered.length - 1;
+    else if (index < 0) next = direction > 0 ? 0 : filtered.length - 1;
+    else next = (index + direction + filtered.length) % filtered.length;
+    focusModel(modelKey(filtered[next]!));
+  }
+
+  function onPopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const tag = (event.target as HTMLElement).tagName;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveActive(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (tag !== 'INPUT' && event.key === 'Home') { event.preventDefault(); moveActive('home'); return; }
+    if (tag !== 'INPUT' && event.key === 'End') { event.preventDefault(); moveActive('end'); return; }
+  }
+
+  const hasModels = models.length > 0;
+
+  return (
+    <div className="agent-model-switcher" ref={containerRef}>
+      <button ref={triggerRef} className="agent-model-trigger" type="button" aria-haspopup="dialog" aria-expanded={open}
+        aria-controls={open && filtered.length > 0 ? listId : undefined} aria-label={`Model, current ${current.name}`}
+        onClick={() => { if (open) closeMenu(); else openMenu(); }}
+        onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); openMenu(); } }}>
+        <Icon icon={Cpu} className="agent-model-trigger-icon" />
+        <span className="agent-model-trigger-copy">
+          <span className="agent-model-trigger-label">{current.name}</span>
+          <span className="agent-model-trigger-meta">DeepInfra</span>
+        </span>
+        <Icon icon={ChevronDown} className={`agent-task-chevron${open ? ' open' : ''}`} />
+      </button>
+      {open && (
+        <div className="agent-model-popover" role="dialog" aria-label="Model selector" onKeyDown={onPopoverKeyDown}>
+          <label className="agent-model-search">
+            <Icon icon={Search} />
+            <input ref={searchRef} aria-label="Filter models" placeholder="Filter DeepInfra models" value={query} onChange={event => setQuery(event.target.value)} />
+          </label>
+          {loading && !hasModels
+            ? <p className="agent-model-state"><Icon icon={LoaderCircle} className="spin" /> Loading models…</p>
+            : error && !hasModels
+              ? <div className="agent-model-state error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={onRetry}>Try again</button></div>
+              : !hasModels
+                ? <p className="agent-model-state">No DeepInfra models are available.</p>
+                : filtered.length === 0
+                  ? <p className="agent-model-state">No models match “{query.trim()}”.</p>
+                  : <>
+                    {error && <p className="agent-model-status" role="status">{error} <button className="text-button" type="button" onClick={onRetry}>Retry</button></p>}
+                    <ul className="agent-model-list" id={listId} aria-label="DeepInfra models">
+                      {filtered.map(model => {
+                        const key = modelKey(model);
+                        const isCurrent = key === currentKey;
+                        const favorite = favorites.has(key);
+                        return (
+                          <li key={key} className="agent-model-row">
+                            <button ref={element => { if (element) optionRefs.current.set(key, element); else optionRefs.current.delete(key); }}
+                              className={`agent-model-option${isCurrent ? ' current' : ''}${key === activeKey ? ' active' : ''}`}
+                              type="button" aria-pressed={isCurrent}
+                              onClick={() => choose(model)} onFocus={() => setActiveKey(key)} onMouseEnter={() => setActiveKey(key)}>
+                              <span className="agent-model-option-copy">
+                                <span className="agent-model-option-name">{model.name}</span>
+                                <code className="agent-model-option-id">{model.modelID}</code>
+                              </span>
+                              {isCurrent && <Icon icon={Check} className="agent-model-option-check" />}
+                            </button>
+                            <button className={`agent-model-favorite${favorite ? ' favorited' : ''}`} type="button"
+                              aria-label={`${favorite ? 'Remove' : 'Add'} ${model.name} ${favorite ? 'from' : 'to'} favorites`}
+                              aria-pressed={favorite} onFocus={() => setActiveKey(key)}
+                              onClick={event => { event.stopPropagation(); onToggleFavorite(key); }}>
+                              <Icon icon={Star} />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function slugFromPrompt(text: string): string {
   const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
   return slug || 'task';
@@ -316,6 +506,10 @@ function errorText(error: unknown): string {
     if (typeof value.name === 'string') return value.name;
   }
   return 'The agent reported an error.';
+}
+
+function isModelNotFoundError(text: string): boolean {
+  return /ProviderModelNotFound|provider\s*model\s*not\s*found|unknown\s*model|model\s*(?:is\s*)?not\s*found/i.test(text);
 }
 
 function displayTitle(title: string | undefined): string {
@@ -419,7 +613,9 @@ function ChatMessage({ entry, streaming, questionPending }: { entry: OpenCodeMes
     <article className={`agent-message ${user ? 'user' : 'assistant'}${streaming ? ' streaming' : ''}`}>
       <div className="agent-avatar" aria-hidden="true"><Icon icon={user ? User : Bot} /></div>
       <div className="agent-message-body">
-        {entry.info.error ? <div className="error-banner" role="alert"><p>{errorText(entry.info.error)}</p></div> : null}
+        {entry.info.error ? (isModelNotFoundError(errorText(entry.info.error))
+          ? <p className="agent-model-error">This turn used a model that isn't available in this workspace.</p>
+          : <div className="error-banner" role="alert"><p>{errorText(entry.info.error)}</p></div>) : null}
         {entry.parts.map((part, index) => {
           const key = part.id ?? `${part.type}-${index}`;
           if (part.type === 'tool') return <ToolRow key={key} part={part} waiting={questionPending && part.tool === 'question' && part.state?.status === 'running'} />;
@@ -503,6 +699,13 @@ export function AgentWorkspaces() {
   const [previewAvailable, setPreviewAvailable] = useState<boolean | null>(null);
   const [terminalKey, setTerminalKey] = useState(0);
   const [terminalError, setTerminalError] = useState('');
+  const [models, setModels] = useState<AgentModel[]>(FALLBACK_DEEPINFRA_MODELS);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState('');
+  const [modelsKey, setModelsKey] = useState(0);
+  const [selectedModelId, setSelectedModelId] = useState(() => modelKey(resolveDefaultModel(FALLBACK_DEEPINFRA_MODELS)));
+  const [modelFavorites, setModelFavorites] = useState<Set<string>>(() => readModelFavorites(typeof localStorage === 'undefined' ? null : localStorage));
+  const [modelNotice, setModelNotice] = useState('');
   const conversation = useRef(0);
   const manualDraft = useRef(false);
   const skipLoad = useRef<{ workspaceId: string; sessionId: string } | null>(null);
@@ -522,6 +725,10 @@ export function AgentWorkspaces() {
   const prevSelectedId = useRef<string | null>(null);
   const prevDevice = useRef(false);
   const focusComposer = useRef(false);
+  const modelsRef = useRef(models);
+  const selectedModelRef = useRef(selectedModelId);
+  const appliedModelContext = useRef<string | null>(null);
+  const modelStorage = typeof localStorage === 'undefined' ? null : localStorage;
   const draftKey = JSON.stringify([draft ? 'draft' : selectedId, sessionId]);
 
   function updatePending(message: OpenCodeMessage | null) {
@@ -583,6 +790,8 @@ export function AgentWorkspaces() {
   const selectedFolder = workspaceDirectory(selected);
   const selectedRepos = selected ? workspaceRepos(selected) : [];
   const running = selected?.status === 'running';
+  const selectedModel = findModel(models, selectedModelId) ?? resolveDefaultModel(models);
+  const modelContext = `${selected?.id ?? 'draft'}|${sessionId}`;
   const previewVisible = previewOpen;
   const githubConfigured = Boolean(github?.webFlowAvailable || github?.deviceFlowAvailable);
   const githubCardState = device ? 'waiting' : connectError ? 'error' : githubConfigured ? 'ready' : 'muted';
@@ -645,6 +854,64 @@ export function AgentWorkspaces() {
   }
 
   useEffect(() => { void load(); }, []);
+
+  useEffect(() => { modelsRef.current = models; }, [models]);
+  useEffect(() => { selectedModelRef.current = selectedModelId; }, [selectedModelId]);
+
+  useEffect(() => {
+    if (!selected || !running) {
+      setModels(FALLBACK_DEEPINFRA_MODELS);
+      setModelsError('');
+      setModelsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setModelsLoading(true);
+    setModelsError('');
+    void agentApi.providers(selected.id).then(payload => {
+      if (cancelled) return;
+      const discovered = deepInfraModelsFromProviders(payload);
+      if (discovered.length) {
+        setModels(discovered);
+      } else {
+        setModels(FALLBACK_DEEPINFRA_MODELS);
+        setModelsError('No DeepInfra models were returned by this workspace. Showing the configured set.');
+      }
+    }).catch(() => {
+      if (cancelled) return;
+      setModels(FALLBACK_DEEPINFRA_MODELS);
+      setModelsError('Could not load the workspace model list. Showing the configured DeepInfra set.');
+    }).finally(() => {
+      if (!cancelled) setModelsLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [selected?.id, running, modelsKey]);
+
+  useEffect(() => {
+    const current = findModel(models, selectedModelId);
+    if (current && appliedModelContext.current === modelContext) return;
+    const session = sessions.find(item => item.id === sessionId) ?? null;
+    const sessionModel = parseAgentModel(session?.model);
+    let nextKey: string;
+    if (sessionModel) {
+      if (isDeepInfraModel(sessionModel) && findModel(models, modelKey(sessionModel))) {
+        nextKey = modelKey(sessionModel);
+        setModelNotice('');
+      } else {
+        const fallback = resolveDefaultModel(models);
+        nextKey = modelKey(fallback);
+        setModelNotice(`This chat was using ${modelKey(sessionModel)}, which isn't available here. Switched to ${fallback.name}.`);
+      }
+    } else {
+      const stored = readModelSelection(modelStorage, selected?.id)
+        ?? (selected?.id ? readModelSelection(modelStorage, null) : null);
+      nextKey = stored && findModel(models, stored) ? stored : modelKey(resolveDefaultModel(models));
+      setModelNotice('');
+    }
+    if (nextKey !== selectedModelId) setSelectedModelId(nextKey);
+    writeModelSelection(modelStorage, selected?.id, nextKey);
+    appliedModelContext.current = modelContext;
+  }, [modelContext, models, sessions, selectedModelId, selected?.id, sessionId, modelStorage]);
 
   useEffect(() => {
     if (!selected || selected.status !== 'stopped' || busy) return;
@@ -805,7 +1072,17 @@ export function AgentWorkspaces() {
         ++statusVersion;
         updatePending(null);
         setStreaming(false);
-        setChatError(errorText(properties.error) || 'The agent could not complete this turn.');
+        const raw = errorText(properties.error);
+        if (isModelNotFoundError(raw)) {
+          const fallback = resolveDefaultModel(modelsRef.current);
+          const fallbackKey = modelKey(fallback);
+          setSelectedModelId(fallbackKey);
+          writeModelSelection(modelStorage, selected?.id, fallbackKey);
+          setModelNotice(`This chat's model isn't available in this workspace. Switched to ${fallback.name}.`);
+          setChatError('');
+        } else {
+          setChatError(raw || 'The agent could not complete this turn.');
+        }
         return;
       }
       if (data.type === 'session.idle') {
@@ -1069,6 +1346,23 @@ export function AgentWorkspaces() {
     setMobilePreviewOpen(false);
   }
 
+  function selectModel(model: AgentModel) {
+    const key = modelKey(model);
+    setSelectedModelId(key);
+    writeModelSelection(modelStorage, selected?.id, key);
+    appliedModelContext.current = modelContext;
+    setModelNotice('');
+  }
+
+  function toggleModelFavorite(key: string) {
+    setModelFavorites(current => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      writeModelFavorites(modelStorage, next);
+      return next;
+    });
+  }
+
   function openChat(workspaceId: string, id: string) {
     manualDraft.current = false;
     setDraft(false);
@@ -1184,7 +1478,8 @@ export function AgentWorkspaces() {
         setMessages([]);
         target = session.id;
       }
-      await agentApi.prompt(workspace.id, target, text, directory);
+      const promptModel = findModel(modelsRef.current, selectedModelRef.current) ?? resolveDefaultModel(modelsRef.current);
+      await agentApi.prompt(workspace.id, target, text, directory, { providerID: promptModel.providerID, modelID: promptModel.modelID });
     } catch (cause) {
       updatePending(null);
       if (createdTask && workspace) {
@@ -1196,7 +1491,17 @@ export function AgentWorkspaces() {
       const key = JSON.stringify([workspace?.id ?? 'draft', target]);
       if (!draftByChat.current.has(key)) draftByChat.current.set(key, text);
       if (scope === conversation.current) {
-        setChatError(messageOf(cause, 'Could not send the prompt.'));
+        const raw = messageOf(cause, 'Could not send the prompt.');
+        if (isModelNotFoundError(raw)) {
+          const fallback = resolveDefaultModel(modelsRef.current);
+          const fallbackKey = modelKey(fallback);
+          setSelectedModelId(fallbackKey);
+          writeModelSelection(modelStorage, workspace?.id ?? selected?.id, fallbackKey);
+          setModelNotice(`That model isn't available in this workspace. Switched to ${fallback.name}. Send again to retry.`);
+          setChatError('');
+        } else {
+          setChatError(raw);
+        }
         setPrompt(current => current || text);
         setStreaming(false);
       }
@@ -1398,6 +1703,9 @@ export function AgentWorkspaces() {
           <div className="agent-main-actions">
             <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
               newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
+            <AgentModelSelector models={models} currentKey={modelKey(selectedModel)} favorites={modelFavorites}
+              loading={modelsLoading} error={modelsError} onSelect={selectModel} onToggleFavorite={toggleModelFavorite}
+              onRetry={() => setModelsKey(key => key + 1)} />
             <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} aria-controls="agent-task-drawer" onClick={toggleTaskDrawer}><Icon icon={GitBranch} /> Task details</button>
             <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} aria-expanded={developer} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
             <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-label={previewOpen ? 'Hide preview' : 'Preview'} aria-pressed={previewOpen} aria-controls="agent-preview-panel" onClick={togglePreview}><Icon icon={previewOpen ? EyeOff : Eye} /><span className="agent-preview-toggle-label">{previewOpen ? 'Hide preview' : 'Preview'}</span></button>
@@ -1420,6 +1728,13 @@ export function AgentWorkspaces() {
         <div className="agent-workbench">
           <div className="agent-chat">
             {!draft && selected && !running && <div className="agent-notice">{selected.status === 'stopped' ? 'Starting task…' : 'Task is unavailable.'}</div>}
+            {modelNotice && (
+              <div className="agent-model-notice" role="status">
+                <Icon icon={CircleAlert} />
+                <p>{modelNotice}</p>
+                <button className="text-button" type="button" onClick={() => setModelNotice('')}>Dismiss</button>
+              </div>
+            )}
             {chatError && <div className="error-banner" role="alert"><p>{chatError}</p><button className="text-button" onClick={() => { setChatError(''); setChatKey(key => key + 1); }}>Try again</button></div>}
             <div className="agent-messages" ref={messagesRef} onScroll={e => { const el = e.currentTarget; followMessages.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140; }}>
               {chatLoading && messages.length === 0 && (
