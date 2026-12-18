@@ -349,15 +349,32 @@ points at `!/usr/local/bin/git-credential-forge`; secret files are written under
 push token is configured, the container receives
 `FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token` and
 `GIT_TERMINAL_PROMPT=0`. A workspace without a harness still gets the workspace
-secrets directory, helper, and token; harness-only linking remains when a
-harness is present. The Forge MCP config uses absolute
+secrets directory and MCP credentials; repos get the image helper, and a push
+token/env only when repos and the token are present. Harness-only linking
+remains when a harness is present. The Forge MCP config uses absolute
 `/workspace/.secrets/...` paths. The injected `OPENCODE_CONFIG_CONTENT` wins over
 a repo `opencode.json` for the `forge` MCP server; a repo config that references
 relative `.secrets` is still resolved against that repo and must exist, but it
 does not override the injected Forge headers.
 
-The agent image currently does not bake the global OpenCode agents/skills; that
-remains part of the separate global-config migration.
+### Chats and tasks
+
+The Agents view is session-first. **New chat** creates or reuses a free-form
+workspace with no repositories, no `taskId`/`taskSlug`, and no harness, then
+creates a session. Free-form workspaces get the workspace `.secrets`/MCP
+credentials but no repo, credential helper, push token, or push env. The sidebar
+and switcher show free-form chats as **No task · Free-form**.
+
+**New task** opens the explicit task flow: choose repositories, then send the
+first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the
+tooling home, and per-repo push configuration. The sidebar and switcher list
+both free-form chats and tasks.
+
+The agent image does not bake the global OpenCode agents/skills; the agent-host
+omits a non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode
+uses its built-in default. This remains part of the separate global-config
+migration. A single chat cannot yet move between free-form and task contexts;
+session/task portability remains a follow-up.
 
 ### Deploy on `agent-host`
 

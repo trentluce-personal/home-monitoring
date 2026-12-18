@@ -217,7 +217,7 @@ test('does not create auth.json without provider auth', async () => {
   }
 });
 
-test('injects the configured model and default agent into OPENCODE_CONFIG_CONTENT', async () => {
+test('injects the configured model and a built-in default agent into OPENCODE_CONFIG_CONTENT', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const health = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -227,7 +227,7 @@ test('injects the configured model and default agent into OPENCODE_CONFIG_CONTEN
   const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
   const service = new DockerWorkspaceService(
     docker as unknown as Docker,
-    { ...config(root), model: 'deepinfra/custom-model', defaultAgent: 'builder' },
+    { ...config(root), model: 'deepinfra/custom-model', defaultAgent: 'build' },
   );
   try {
     await service.create({ name: 'demo' });
@@ -236,9 +236,63 @@ test('injects the configured model and default agent into OPENCODE_CONFIG_CONTEN
     assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
     assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), {
       model: 'deepinfra/custom-model',
-      default_agent: 'builder',
+      default_agent: 'build',
       experimental: { mcp_timeout: 15000 },
     });
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('omits a non-built-in default agent and creates a free-form workspace without push credentials', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), githubToken: 'token', defaultAgent: 'dispatcher', forgeMcpUrl: 'https://forge.example.com/mcp' },
+  );
+  try {
+    const view = await service.create({
+      name: 'free-form',
+      repos: [],
+      secrets: {
+        'forge-agent-token': 'forge-token-placeholder',
+        'github-push-token': 'push-token-placeholder',
+      },
+    });
+    assert.equal(view.status, 'running');
+    assert.deepEqual(view.repos, []);
+    assert.equal(view.harnessRepoFullName, null);
+    assert.equal(view.folder, '/workspace');
+    assert.ok(!docker.runs.some(args => args[0] === 'exec' && (args.includes('-x') || args.includes('credential.helper'))));
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    assert.ok(!run.some(arg => arg.startsWith('FORGE_GIT_TOKEN_FILE=')));
+    assert.ok(!run.includes('GIT_TERMINAL_PROMPT=0'));
+    const entry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    const openCodeConfig = JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
+      default_agent?: string;
+      mcp?: { servers?: { forge?: { headers?: Record<string, string> } } };
+    };
+    assert.equal(openCodeConfig.default_agent, undefined);
+    assert.deepEqual(openCodeConfig.mcp?.servers?.forge?.headers, {
+      'CF-Access-Client-Id': '{file:/workspace/.secrets/forge-access-client-id}',
+      'CF-Access-Client-Secret': '{file:/workspace/.secrets/forge-access-client-secret}',
+      'Authorization': 'Bearer {file:/workspace/.secrets/forge-agent-token}',
+    });
+    const secretsDir = join(root, view.id, 'workspace', '.secrets');
+    assert.equal((await stat(secretsDir)).mode & 0o777, 0o700);
+    const forgeToken = join(secretsDir, 'forge-agent-token');
+    assert.equal(await readFile(forgeToken, 'utf8'), 'forge-token-placeholder');
+    assert.equal((await stat(forgeToken)).mode & 0o777, 0o600);
+    await assert.rejects(() => stat(join(secretsDir, 'github-push-token')), /ENOENT/);
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });

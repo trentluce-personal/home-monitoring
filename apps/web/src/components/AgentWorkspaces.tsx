@@ -58,6 +58,14 @@ function taskLabel(workspace: AgentWorkspace): string {
   return workspace.taskSlug || workspace.taskId?.slice(0, 8) || workspace.name;
 }
 
+function contextLabel(workspace: AgentWorkspace): string {
+  return isTaskWorkspace(workspace) ? taskLabel(workspace) : 'No task';
+}
+
+function contextKindLabel(workspace: AgentWorkspace): string {
+  return isTaskWorkspace(workspace) ? `Task · ${taskLabel(workspace)}` : 'No task · Free-form';
+}
+
 function taskStatusLabel(status: AgentStatus): string {
   if (status === 'running') return 'Running';
   if (status === 'stopped') return 'Stopped';
@@ -89,15 +97,17 @@ function taskActivityLabel(workspace: AgentWorkspace): string | null {
   return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisabled, chooseTask, newChat, retry }: {
-  tasks: AgentWorkspace[];
+function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newChatDisabled, newTaskDisabled, chooseWorkspace, newChat, newTask, retry }: {
+  workspaces: AgentWorkspace[];
   selected: AgentWorkspace | null;
   draft: boolean;
   loading: boolean;
   error: string;
   newChatDisabled: boolean;
-  chooseTask: (id: string) => void;
+  newTaskDisabled: boolean;
+  chooseWorkspace: (id: string) => void;
   newChat: () => void;
+  newTask: () => void;
   retry: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -106,17 +116,25 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const newChatRef = useRef<HTMLButtonElement>(null);
+  const newTaskRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef(new Map<string, HTMLLIElement>());
   const listId = useId();
+  const newChatId = '__new_chat__';
+  const newTaskId = '__new_task__';
   const current = draft ? null : selected;
   const currentRepo = current ? repoContext(current) : null;
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return tasks;
-    return tasks.filter(task => [taskLabel(task), taskStatusLabel(task.status), ...workspaceRepos(task).flatMap(repo => [repo.fullName, repo.branch])]
-      .some(value => value.toLowerCase().includes(needle)));
-  }, [tasks, query]);
+    if (!needle) return workspaces;
+    return workspaces.filter(workspace => [
+      contextLabel(workspace),
+      contextKindLabel(workspace),
+      taskStatusLabel(workspace.status),
+      ...workspaceRepos(workspace).flatMap(repo => [repo.fullName, repo.branch]),
+    ].some(value => value.toLowerCase().includes(needle)));
+  }, [workspaces, query]);
+  const rovingIds = useMemo(() => [newChatId, newTaskId, ...filtered.map(workspace => workspace.id)], [filtered, newChatId, newTaskId]);
 
   useEffect(() => {
     if (!open) return;
@@ -138,15 +156,20 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
   }, [open]);
 
   useEffect(() => {
-    if (open && !filtered.some(task => task.id === activeId)) setActiveId(filtered[0]?.id ?? null);
-  }, [open, filtered, activeId]);
+    if (!open) return;
+    if (activeId === newChatId || activeId === newTaskId) return;
+    if (!filtered.some(workspace => workspace.id === activeId)) setActiveId(filtered[0]?.id ?? newChatId);
+  }, [open, filtered, activeId, newChatId, newTaskId]);
+
+  function focusId(id: string | null) {
+    if (id === newChatId) newChatRef.current?.focus();
+    else if (id === newTaskId) newTaskRef.current?.focus();
+    else if (id) optionRefs.current.get(id)?.focus();
+  }
 
   useEffect(() => {
     if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      if (activeId) optionRefs.current.get(activeId)?.focus();
-      else newChatRef.current?.focus();
-    });
+    const frame = requestAnimationFrame(() => focusId(activeId));
     return () => cancelAnimationFrame(frame);
     // Only move focus when the popover opens; navigation focuses explicitly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -154,7 +177,7 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
 
   function openMenu() {
     setQuery('');
-    setActiveId(selected?.id ?? tasks[0]?.id ?? null);
+    setActiveId(draft ? newTaskId : selected?.id ?? workspaces[0]?.id ?? newChatId);
     setOpen(true);
   }
 
@@ -165,26 +188,30 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
 
   function choose(id: string) {
     setOpen(false);
-    chooseTask(id);
+    chooseWorkspace(id);
     triggerRef.current?.focus();
   }
 
-  function startNew() {
+  function startNewChat() {
     setOpen(false);
     newChat();
   }
 
+  function startNewTask() {
+    setOpen(false);
+    newTask();
+  }
+
   function moveActive(direction: 1 | -1 | 'home' | 'end') {
-    if (!filtered.length) return;
-    const index = filtered.findIndex(task => task.id === activeId);
+    const index = rovingIds.findIndex(id => id === activeId);
     let next: number;
     if (direction === 'home') next = 0;
-    else if (direction === 'end') next = filtered.length - 1;
-    else if (index < 0) next = direction > 0 ? 0 : filtered.length - 1;
-    else next = (index + direction + filtered.length) % filtered.length;
-    const task = filtered[next]!;
-    setActiveId(task.id);
-    optionRefs.current.get(task.id)?.focus();
+    else if (direction === 'end') next = rovingIds.length - 1;
+    else if (index < 0) next = direction > 0 ? 0 : rovingIds.length - 1;
+    else next = (index + direction + rovingIds.length) % rovingIds.length;
+    const id = rovingIds[next]!;
+    setActiveId(id);
+    focusId(id);
   }
 
   function onPopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -206,7 +233,9 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
     if (event.key === 'Enter' || (event.key === ' ' && tag !== 'INPUT')) {
       if (tag === 'BUTTON') return;
       event.preventDefault();
-      if (activeId) choose(activeId);
+      if (activeId === newChatId) startNewChat();
+      else if (activeId === newTaskId) startNewTask();
+      else if (activeId) choose(activeId);
     }
   }
 
@@ -217,7 +246,9 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
     }
   }
 
-  const triggerName = current ? `Switch task, current ${taskLabel(current)}` : 'Switch task, no task selected';
+  const triggerName = current
+    ? `Switch chat, current ${contextLabel(current)}`
+    : draft ? 'Switch chat, new task' : 'Switch chat, no chat selected';
 
   return (
     <div className="agent-task-switcher" ref={containerRef}>
@@ -225,59 +256,65 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
         aria-controls={open && filtered.length > 0 ? listId : undefined} aria-label={triggerName}
         onClick={() => { if (open) closeMenu(); else openMenu(); }} onKeyDown={onTriggerKeyDown}>
         <span className="agent-task-trigger-copy">
-          <span className="agent-task-trigger-label">{current ? taskLabel(current) : 'New chat'}</span>
+          <span className="agent-task-trigger-label">{current ? contextLabel(current) : draft ? 'New task' : 'New chat'}</span>
           <span className="agent-task-trigger-meta">
             {current ? <>
               <span className={`agent-status ${current.status}`}>{taskStatusLabel(current.status)}</span>
-              {currentRepo && <>
+              {isTaskWorkspace(current) && currentRepo ? <>
                 <span className="agent-task-trigger-repo" title={currentRepo.fullName}>{shortRepoName(currentRepo.fullName)}</span>
                 {currentRepo.branch && <code className="agent-task-trigger-branch" title={currentRepo.branch}>{currentRepo.branch}</code>}
-              </>}
-            </> : <span className="agent-task-trigger-hint">Start a new task</span>}
+              </> : !isTaskWorkspace(current) && <span className="agent-task-trigger-hint">Free-form chat</span>}
+            </> : <span className="agent-task-trigger-hint">{draft ? 'Choose repositories and start a task' : 'Start a new chat'}</span>}
           </span>
         </span>
         <Icon icon={ChevronDown} className={`agent-task-chevron${open ? ' open' : ''}`} />
       </button>
       {open && (
-        <div className="agent-task-popover" role="dialog" aria-label="Task switcher" onKeyDown={onPopoverKeyDown}>
-          <button ref={newChatRef} className="agent-task-new" type="button" disabled={newChatDisabled} onClick={startNew}>
-            <Icon icon={Plus} /><span><strong>New chat</strong><small>Start a task with a new branch</small></span>
-          </button>
-          {tasks.length > 1 && (
+        <div className="agent-task-popover" role="dialog" aria-label="Chat switcher" onKeyDown={onPopoverKeyDown}>
+          <div className="agent-task-new-actions">
+            <button ref={newChatRef} className="agent-task-new" type="button" disabled={newChatDisabled} onFocus={() => setActiveId(newChatId)} onClick={startNewChat}>
+              <Icon icon={Plus} /><span><strong>New chat</strong><small>Chat without a task</small></span>
+            </button>
+            <button ref={newTaskRef} className="agent-task-new secondary" type="button" disabled={newTaskDisabled} onFocus={() => setActiveId(newTaskId)} onClick={startNewTask}>
+              <Icon icon={GitBranch} /><span><strong>New task</strong><small>Choose repositories and create a task</small></span>
+            </button>
+          </div>
+          {workspaces.length > 1 && (
             <label className="agent-task-search">
               <Icon icon={Search} />
-              <input aria-label="Filter tasks" placeholder="Filter tasks" value={query} onChange={event => setQuery(event.target.value)} />
+              <input aria-label="Filter chats" placeholder="Filter chats" value={query} onChange={event => setQuery(event.target.value)} />
             </label>
           )}
-          {loading && tasks.length === 0
-            ? <p className="agent-task-state"><Icon icon={LoaderCircle} className="spin" /> Loading tasks…</p>
+          {loading && workspaces.length === 0
+            ? <p className="agent-task-state"><Icon icon={LoaderCircle} className="spin" /> Loading chats…</p>
             : error
               ? <div className="agent-task-state error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={retry}>Try again</button></div>
-              : tasks.length === 0
-                ? <p className="agent-task-state">No tasks yet. Start a new chat to create one.</p>
+              : workspaces.length === 0
+                ? <p className="agent-task-state">No chats yet. Start a new chat or task.</p>
                 : filtered.length === 0
-                  ? <p className="agent-task-state">No tasks match “{query.trim()}”.</p>
+                  ? <p className="agent-task-state">No chats match “{query.trim()}”.</p>
                   : (
-                    <ul className="agent-task-list" id={listId} role="listbox" aria-label="Tasks">
-                      {filtered.map(task => {
-                        const repo = repoContext(task);
-                        const activity = taskActivityLabel(task);
-                        const isCurrent = !draft && task.id === selected?.id;
+                    <ul className="agent-task-list" id={listId} role="listbox" aria-label="Chats and tasks">
+                      {filtered.map(workspace => {
+                        const repo = repoContext(workspace);
+                        const activity = taskActivityLabel(workspace);
+                        const isCurrent = !draft && workspace.id === selected?.id;
+                        const task = isTaskWorkspace(workspace);
                         return (
-                          <li key={task.id} id={`${listId}-${task.id}`} ref={element => { if (element) optionRefs.current.set(task.id, element); else optionRefs.current.delete(task.id); }}
+                          <li key={workspace.id} id={`${listId}-${workspace.id}`} ref={element => { if (element) optionRefs.current.set(workspace.id, element); else optionRefs.current.delete(workspace.id); }}
                             role="option" aria-selected={isCurrent} tabIndex={-1}
-                            className={`agent-task-option${isCurrent ? ' current' : ''}${task.id === activeId ? ' active' : ''}`}
-                            onClick={() => choose(task.id)} onMouseEnter={() => setActiveId(task.id)}>
+                            className={`agent-task-option${isCurrent ? ' current' : ''}${workspace.id === activeId ? ' active' : ''}`}
+                            onClick={() => choose(workspace.id)} onMouseEnter={() => setActiveId(workspace.id)} onFocus={() => setActiveId(workspace.id)}>
                             <span className="agent-task-option-head">
-                              <span className="agent-task-option-label">{taskLabel(task)}</span>
-                              <span className={`agent-status ${task.status}`}>{taskStatusLabel(task.status)}</span>
+                              <span className="agent-task-option-label">{contextLabel(workspace)}</span>
+                              <span className={`agent-status ${workspace.status}`}>{taskStatusLabel(workspace.status)}</span>
                             </span>
                             <span className="agent-task-option-meta">
-                              {repo ? <>
+                              {task && repo ? <>
                                 <span className="agent-task-option-repo" title={repo.fullName}>{repo.fullName}</span>
                                 {repo.branch && <code title={repo.branch}>{repo.branch}</code>}
                                 {repo.extra > 0 && <span className="agent-task-option-more">+{repo.extra}</span>}
-                              </> : <span className="agent-task-option-repo">No repository</span>}
+                              </> : <span className="agent-task-option-repo">{task ? 'No repository' : 'Free-form · no repository'}</span>}
                             </span>
                             <span className="agent-task-option-activity">{activity ? `Last active ${activity}` : 'No recent activity'}</span>
                             {isCurrent && <Icon icon={Check} className="agent-task-option-check" />}
@@ -803,9 +840,9 @@ export function AgentWorkspaces() {
   }
 
   const tasks = useMemo(() => workspaces.filter(isTaskWorkspace), [workspaces]);
-  const orderedTasks = useMemo(() => [...tasks].sort((a, b) =>
-    (b.lastOpenedAt ?? b.updatedAt ?? '').localeCompare(a.lastOpenedAt ?? a.updatedAt ?? '')), [tasks]);
-  const selected = tasks.find(item => item.id === selectedId) ?? null;
+  const orderedWorkspaces = useMemo(() => [...workspaces].sort((a, b) =>
+    (b.lastOpenedAt ?? b.updatedAt ?? '').localeCompare(a.lastOpenedAt ?? a.updatedAt ?? '')), [workspaces]);
+  const selected = workspaces.find(item => item.id === selectedId) ?? null;
   const selectedFolder = workspaceDirectory(selected);
   const selectedRepos = selected ? workspaceRepos(selected) : [];
   const running = selected?.status === 'running';
@@ -819,7 +856,7 @@ export function AgentWorkspaces() {
     () => [...messages].reverse().find(entry => entry.info.role === 'assistant')?.info.id,
     [messages],
   );
-  const visibleChats = chatIndex.filter(item => tasks.some(task => task.id === item.workspaceId));
+  const visibleChats = chatIndex.filter(item => workspaces.some(workspace => workspace.id === item.workspaceId));
   const composerReady = agentHost.ok && !creating && !creatingChat && (draft || running);
 
   useEffect(() => {
@@ -838,17 +875,12 @@ export function AgentWorkspaces() {
   }, []);
 
   useEffect(() => {
-    if (loading || creating) return;
-    if (tasks.length === 0) {
-      if (!draft) { setDraft(true); setSelectedId(''); }
-      return;
-    }
-    if (!draft && !tasks.some(task => task.id === selectedId)) { setSelectedId(tasks[0]!.id); return; }
-    if (draft && !manualDraft.current && !selectedId) {
-      setDraft(false);
-      setSelectedId(tasks[0]!.id);
-    }
-  }, [tasks, loading, selectedId, draft, creating]);
+    if (loading || creating || draft) return;
+    if (selectedId && workspaces.some(item => item.id === selectedId)) return;
+    const next = orderedWorkspaces[0];
+    if (next) setSelectedId(next.id);
+    else if (selectedId) setSelectedId('');
+  }, [loading, creating, draft, selectedId, workspaces, orderedWorkspaces]);
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
@@ -858,8 +890,8 @@ export function AgentWorkspaces() {
       setWorkspaces(result.workspaces);
       setAgentHost(result.agentHost);
       void (async () => {
-        const runningTasks = result.workspaces.filter(item => isTaskWorkspace(item) && item.status === 'running');
-        const lists = await Promise.all(runningTasks.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
+        const runningWorkspaces = result.workspaces.filter(item => item.status === 'running');
+        const lists = await Promise.all(runningWorkspaces.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
         const index = lists
           .flatMap(({ workspace, sessions: list }) => list.map(session => ({ workspaceId: workspace.id, session })))
           .sort((a, b) => sessionUpdated(b.session) - sessionUpdated(a.session));
@@ -1386,7 +1418,57 @@ export function AgentWorkspaces() {
     setRepoError('');
   }
 
-  function newChat() {
+  async function newChat() {
+    if (!agentHost.ok || creatingChat || creating) return;
+    const pendingPrompt = prompt;
+    ++conversation.current;
+    setCreatingChat(true);
+    setActionError('');
+    try {
+      let workspace = workspaces.find(item => !isTaskWorkspace(item) && workspaceRepos(item).length === 0);
+      if (!workspace) {
+        const created = await agentWorkspacesApi.create({ name: '', repos: [] });
+        workspace = created.workspace;
+        setWorkspaces(current => [workspace!, ...current.filter(item => item.id !== workspace!.id)]);
+      }
+      if (workspace.status !== 'running') {
+        const started = await agentWorkspacesApi.start(workspace.id);
+        workspace = started.workspace;
+        setWorkspaces(current => current.map(item => item.id === workspace!.id ? workspace! : item));
+      }
+      const directory = workspaceDirectory(workspace);
+      const session = await agentApi.createSession(workspace.id, directory);
+      manualDraft.current = false;
+      skipLoad.current = { workspaceId: workspace.id, sessionId: session.id };
+      setDraft(false);
+      setSelectedId(workspace.id);
+      setSessionId(session.id);
+      setSessions([session]);
+      setChatIndex(current => [{ workspaceId: workspace!.id, session }, ...current.filter(item => !(item.workspaceId === workspace!.id && item.session.id === session.id))]);
+      setMessages([]);
+      updatePending(null);
+      setChatError('');
+      setStreaming(false);
+      setChatDirectory(directory);
+      setTaskDrawerOpen(false);
+      setDeveloper(false);
+      setMobilePreviewOpen(false);
+      setPreviewAvailable(null);
+      followMessages.current = true;
+      focusComposer.current = true;
+      if (pendingPrompt) {
+        draftByChat.current.set(JSON.stringify([workspace.id, session.id]), pendingPrompt);
+        setPrompt(pendingPrompt);
+      }
+      lastChat.current.set(workspace.id, session.id);
+    } catch (cause) {
+      setActionError(messageOf(cause, 'Could not start a new chat.'));
+    } finally {
+      setCreatingChat(false);
+    }
+  }
+
+  function newTask() {
     ++conversation.current;
     manualDraft.current = true;
     if (prompt) draftByChat.current.set(JSON.stringify(['draft', '']), prompt);
@@ -1399,7 +1481,10 @@ export function AgentWorkspaces() {
     setStreaming(false);
     setChatDirectory(undefined);
     setDraftTaskId(crypto.randomUUID());
-    setTaskDrawerOpen(false);
+    setDraftRepos([defaultRepo]);
+    setRepoInput('');
+    setRepoError('');
+    setTaskDrawerOpen(true);
     setDeveloper(false);
     setMobilePreviewOpen(false);
     setPreviewAvailable(null);
@@ -1407,12 +1492,12 @@ export function AgentWorkspaces() {
     focusComposer.current = true;
   }
 
-  function chooseTask(id: string) {
-    const task = tasks.find(item => item.id === id);
-    if (!task) return;
+  function chooseWorkspace(id: string) {
+    const workspace = workspaces.find(item => item.id === id);
+    if (!workspace) return;
     manualDraft.current = false;
     setDraft(false);
-    setSelectedId(task.id);
+    setSelectedId(workspace.id);
     setTaskDrawerOpen(false);
     setMobilePreviewOpen(false);
   }
@@ -1470,7 +1555,7 @@ export function AgentWorkspaces() {
 
   async function deleteChat(workspaceId: string, id: string) {
     if (busy) return;
-    const workspace = tasks.find(item => item.id === workspaceId);
+    const workspace = workspaces.find(item => item.id === workspaceId);
     if (!workspace) return;
     const directory = workspaceDirectory(workspace);
     setBusy(workspaceId);
@@ -1692,7 +1777,7 @@ export function AgentWorkspaces() {
     </>
   );
 
-  const taskContext = draft || !selected ? (
+  const taskContext = draft ? (
     <div className="agent-task-draft">
       <div className="agent-task-field"><span>Task ID</span><code>{draftTaskId}</code></div>
       <div className="agent-task-field">
@@ -1717,7 +1802,7 @@ export function AgentWorkspaces() {
         <p className="agent-task-hint">Branches are created automatically when you send the first message.</p>
       </div>
     </div>
-  ) : (
+  ) : selected && isTaskWorkspace(selected) ? (
     <div className="agent-task-existing">
       <div className="agent-task-field"><span>Task ID</span><code>{selected.taskId}</code></div>
       <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
@@ -1736,6 +1821,23 @@ export function AgentWorkspaces() {
         <button className="button secondary" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
           <Icon icon={GitBranch} /> Merge / clean up
         </button>
+      </div>
+    </div>
+  ) : selected ? (
+    <div className="agent-task-existing">
+      <div className="agent-task-field"><span>Task</span><strong>No task</strong></div>
+      <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
+      <p className="agent-task-hint">Free-form chats have no task or repository.</p>
+      <div className="agent-task-actions">
+        <button className="button secondary" type="button" title="Starts a separate task; this chat stays free-form." aria-description="Starts a separate task; this chat stays free-form." onClick={newTask}><Icon icon={Plus} /> New task</button>
+      </div>
+    </div>
+  ) : (
+    <div className="agent-task-existing">
+      <div className="agent-task-field"><span>Chat</span><strong>No chat selected</strong></div>
+      <p className="agent-task-hint">Start a free-form chat or create a task.</p>
+      <div className="agent-task-actions">
+        <button className="button secondary" type="button" disabled={creatingChat || !agentHost.ok} onClick={() => void newChat()}><Icon icon={Plus} /> New chat</button>
       </div>
     </div>
   );
@@ -1758,9 +1860,9 @@ export function AgentWorkspaces() {
           {loading ? <div className="agent-list-loading"><Icon icon={LoaderCircle} className="spin" /> Loading</div>
             : visibleChats.length === 0 ? <div className="agent-list-empty">No chats yet.</div>
               : visibleChats.map(({ workspaceId, session: chat }) => {
-                const workspace = tasks.find(item => item.id === workspaceId);
+                const workspace = workspaces.find(item => item.id === workspaceId);
                 const isActive = workspaceId === selectedId && chat.id === sessionId;
-                return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} active={isActive}
+                return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} workspaceLabel={workspace ? contextKindLabel(workspace) : undefined} active={isActive}
                   disabled={!!busy || creatingChat || chatLoading || (isActive && (sending || streaming || questions.length > 0))}
                   select={() => openChat(workspaceId, chat.id)} remove={() => deleteChat(workspaceId, chat.id)} rename={async title => {
                     const updated = await agentApi.renameSession(workspaceId, chat.id, title, workspaceDirectory(workspace));
@@ -1776,12 +1878,13 @@ export function AgentWorkspaces() {
         <header className="agent-main-head">
           {!listOpen && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
           <div className="agent-main-title">
-            <h2>{draft ? 'New chat' : currentTitle || 'New chat'}</h2>
+            <h2>{draft ? 'New task' : currentTitle || 'New chat'}</h2>
             {draft ? <span className="agent-status draft">New task</span> : selected && <span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span>}
           </div>
           <div className="agent-main-actions">
-            <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
-              newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
+            <AgentTaskSwitcher workspaces={orderedWorkspaces} selected={selected} draft={draft} loading={loading} error={error}
+              newChatDisabled={creatingChat || creating || !agentHost.ok} newTaskDisabled={creatingChat || creating || !agentHost.ok}
+              chooseWorkspace={chooseWorkspace} newChat={() => void newChat()} newTask={newTask} retry={() => void load()} />
             <AgentModelSelector models={models} currentKey={modelKey(selectedModel)} favorites={modelFavorites}
               loading={modelsLoading} error={modelsError} onSelect={selectModel} onToggleFavorite={toggleModelFavorite}
               onRetry={() => setModelsKey(key => key + 1)} />

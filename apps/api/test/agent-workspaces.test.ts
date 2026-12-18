@@ -76,6 +76,39 @@ test('creates and lists a workspace', async () => {
   assert.equal(listed.workspaces[0]?.status, 'running');
 });
 
+test('creates and lists a free-form workspace without repos, harness, GitHub, or push credentials', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  let tokenCalls = 0;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return { ...live, name: 'free' }; } }),
+    undefined,
+    async () => ({ 'forge-agent-token': 'forge-placeholder', 'github-push-token': 'push-placeholder' }),
+    async () => { tokenCalls += 1; return 'token'; },
+  );
+  const created = await service.create({ name: 'free', repos: [] });
+  assert.deepEqual(captured?.repos, []);
+  assert.equal(captured?.harnessRepo, undefined);
+  assert.equal(captured?.taskId, undefined);
+  assert.equal(captured?.taskSlug, undefined);
+  assert.deepEqual(captured?.secrets, { 'forge-agent-token': 'forge-placeholder' });
+  assert.equal(tokenCalls, 0);
+  assert.equal(created.harnessRepoFullName, null);
+  assert.deepEqual(created.repos, []);
+  const stored = store.records.get(liveId);
+  assert.deepEqual(stored?.repos, []);
+  assert.equal(stored?.harnessRepoFullName, null);
+  assert.equal(stored?.taskId, null);
+  const listed = await service.list();
+  assert.equal(listed.workspaces[0]?.id, liveId);
+  assert.deepEqual(listed.workspaces[0]?.repos, []);
+  assert.equal(listed.workspaces[0]?.harnessRepoFullName, null);
+  const started = await service.start(created.id);
+  assert.equal(started.status, 'running');
+  assert.deepEqual(started.repos, []);
+});
+
 test('marks stored workspaces that the agent host no longer knows as missing', async () => {
   const store = new FakeAgentStore();
   store.records.set('missing', record({ id: 'missing', name: 'gone' }));

@@ -199,6 +199,7 @@ function validateName(value: unknown, fallback: string): string {
 }
 
 const MAX_REPOS = 6;
+const BUILT_IN_AGENTS = new Set(['build', 'plan', 'general', 'explore']);
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -527,9 +528,10 @@ export class DockerWorkspaceService implements WorkspaceService {
   }
 
   private opencodeConfigContent(repos: RepoSpec[], harness: RepoSpec | null, workspaceDir: string): string {
+    const defaultAgent = this.config.defaultAgent.trim();
     const config: Record<string, unknown> = {
       model: this.config.model,
-      default_agent: this.config.defaultAgent,
+      ...(BUILT_IN_AGENTS.has(defaultAgent) ? { default_agent: defaultAgent } : {}),
       experimental: { mcp_timeout: 15000 },
     };
     const instructions = repos
@@ -654,7 +656,8 @@ export class DockerWorkspaceService implements WorkspaceService {
     const password = randomBytes(24).toString('base64url');
     const token = input.gitToken?.trim() || this.config.githubToken;
     const repoViews = repos.map(repoView);
-    const pushTokenConfigured = input.secrets !== undefined
+    const pushTokenConfigured = repos.length > 0
+      && input.secrets !== undefined
       && Object.prototype.hasOwnProperty.call(input.secrets, 'github-push-token');
 
     await mkdir(workspaceDir, { recursive: true });
@@ -701,6 +704,7 @@ export class DockerWorkspaceService implements WorkspaceService {
       await chmod(secretsDir, 0o700);
       if (input.secrets) {
         for (const [secretName, value] of Object.entries(input.secrets)) {
+          if (repos.length === 0 && secretName === 'github-push-token') continue;
           await writeFile(join(secretsDir, secretName), value, { mode: 0o600 });
         }
       }

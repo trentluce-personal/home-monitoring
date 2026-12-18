@@ -293,7 +293,10 @@ export function createAgentWorkspaceService(
         for (let index = 2; taken.has(name.toLowerCase()); index += 1) name = `${base}-${index}`;
       }
       const description = validateDescription(input.description);
-      const secrets = secretProvider ? await secretProvider() : {};
+      const allSecrets = secretProvider ? await secretProvider() : {};
+      const secrets = !task && specs.length === 0 && Object.prototype.hasOwnProperty.call(allSecrets, 'github-push-token')
+        ? Object.fromEntries(Object.entries(allSecrets).filter(([name]) => name !== 'github-push-token'))
+        : allSecrets;
       let gitToken: string | undefined;
       if (specs.length && tokenProvider) {
         gitToken = (await tokenProvider().catch(() => '')).trim();

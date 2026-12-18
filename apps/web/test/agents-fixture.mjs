@@ -80,7 +80,7 @@ export async function agentsFixture(t, browser, {
     rejectReply: true, abortError: true, failTicket: true, failPrompt: false,
     previewLoads: 0, previewAvailable: true, posts: [], ptyClosed: false, heldHistory: null, heldSessions: null, heldList: null, storedAnswers: null,
     githubPollResult: { status: 'pending', interval: 1 }, githubPolls: 0, failGithubDeviceStart: false,
-    busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [],
+    busySessions: new Set(), workspaceCreates: [], sessionDirectories: [], promptDirectories: [], ptyDirectories: [], nextSessionId: 2,
     promptBodies: [], failProviders: false, failPromptModel: false, heldProviders: null,
     logs: [
       '2026-12-16T00:00:00Z INFO service=session model=deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
@@ -135,6 +135,19 @@ export async function agentsFixture(t, browser, {
     if (path === '/api/agents' && method === 'POST') {
       const input = req.postDataJSON();
       state.workspaceCreates.push(input);
+      if (!input?.taskId && !input?.taskSlug) {
+        const freeForm = state.workspaces.find(w => !w.taskId && (!w.repos || w.repos.length === 0));
+        if (freeForm) return json({ workspace: freeForm }, 201);
+        const created = {
+          ...workspace, id: 'agent2', name: input?.name || 'workspace', status: 'running', folder: '/workspace',
+          repoFullName: null, repoBranch: null, repos: [],
+          harnessRepoFullName: null, harnessRepoBranch: null, taskId: null, taskSlug: null,
+          createdAt: '2026-12-07T00:00:00Z', updatedAt: '2026-12-07T00:00:00Z', lastOpenedAt: null,
+        };
+        state.workspaces.unshift(created);
+        sessionsByAgent.agent2 = [];
+        return json({ workspace: created }, 201);
+      }
       const requestRepos = Array.isArray(input?.repos) ? input.repos : [];
       const multiRepo = requestRepos.length > 0;
       const repoFullName = multiRepo ? input?.harnessRepo ?? requestRepos[0]?.fullName ?? null : input?.repo?.fullName ?? null;
@@ -162,7 +175,7 @@ export async function agentsFixture(t, browser, {
     if (!state.workspaces.some(w => w.id === wid)) return deny();
     const sessions = sessionsByAgent[wid];
     if (method !== 'GET') state.posts.push([wid, op]);
-    const sessionOp = /^session\/(s[12])(?:\/(message|prompt_async|abort))?$/.exec(op);
+    const sessionOp = /^session\/(s\d+)(?:\/(message|prompt_async|abort))?$/.exec(op);
     if (sessionOp) {
       const [, id, action] = sessionOp;
       if (!action && method === 'PATCH') {
@@ -203,7 +216,12 @@ export async function agentsFixture(t, browser, {
         if (hold) await hold;
         return json(sessions);
       }
-      case 'POST session': state.sessionDirectories.push(u.searchParams.get('directory')); sessions.unshift({ id: 's2', title: 'Second chat' }); return json(sessions[0]);
+      case 'POST session': {
+        state.sessionDirectories.push(u.searchParams.get('directory'));
+        const id = `s${state.nextSessionId++}`;
+        sessions.unshift({ id, title: sessions.length === 0 ? 'Second chat' : `Chat ${sessions.length + 1}` });
+        return json(sessions[0]);
+      }
       case 'GET session/status': return json(Object.fromEntries([...state.busySessions].map(id => [id, { type: 'busy' }])));
       case 'GET config/providers': {
         const hold = state.heldProviders;
@@ -274,5 +292,12 @@ export async function agentsFixture(t, browser, {
     if (viewport.width <= 600) await menu.press('Enter');
     await b('Agents').press('Enter');
   }
-  return { page, context, state, b, emit, openAgents };
+  async function newTask() {
+    await page.getByRole('button', { name: /^Switch chat/ }).click();
+    const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
+    await switcher.waitFor();
+    await switcher.getByRole('button', { name: 'New task' }).click();
+    await switcher.waitFor({ state: 'hidden' });
+  }
+  return { page, context, state, b, emit, openAgents, newTask };
 }
