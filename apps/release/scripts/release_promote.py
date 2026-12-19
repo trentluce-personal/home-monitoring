@@ -87,6 +87,21 @@ def load_agent_image(tag):
     require(ssh_proc.returncode == 0, 'docker load failed: ' + (err or out))
 
 
+def agent_host_token():
+    token = os.getenv('AGENT_HOST_TOKEN', '').strip()
+    if token:
+        return token
+    env_file = Path(os.getenv('FORGE_RELEASE_ENV') or '/etc/forge-release/forge-release.env')
+    try:
+        lines = env_file.read_text().splitlines()
+    except OSError:
+        return ''
+    for line in lines:
+        if line.startswith('AGENT_HOST_TOKEN='):
+            return line.split('=', 1)[1].strip()
+    return ''
+
+
 def wait_agent_health(attempts=30):
     # The agent-host requires a bearer token on /healthz. Read it from the
     # agent-host env over SSH when permitted; otherwise fall back to the
@@ -101,9 +116,9 @@ if [ -z "$token" ]; then
   echo 'AGENT_HOST_TOKEN is unavailable: provision it in the release service environment or allow the agent-host SSH user to read /etc/agent-host/agent-host.env' >&2
   exit 3
 fi
-printf 'Authorization: Bearer %s\\n' "$token" | curl -fsS --header @- http://127.0.0.1:''' + str(AGENT_HOST_PORT) + '''/healthz
+printf 'Authorization: Bearer %s\n' "$token" | curl -fsS --header @- http://127.0.0.1:''' + str(AGENT_HOST_PORT) + '''/healthz
 '''
-    token = os.getenv('AGENT_HOST_TOKEN', '')
+    token = agent_host_token()
     last = None
     for _ in range(attempts):
         result = subprocess.run(agent_ssh_command() + ['bash', '-c', script],
