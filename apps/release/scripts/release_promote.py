@@ -88,9 +88,29 @@ def load_agent_image(tag):
 
 
 def wait_agent_health(attempts=30):
+    # The agent-host requires a bearer token on /healthz. Read it from the
+    # agent-host env over SSH when permitted; otherwise fall back to the
+    # release service environment. Send it over stdin so it never appears in
+    # local argv or logs, and pass it to curl via a header file on stdin.
+    script = '''set -euo pipefail
+token=$(sudo -n sed -n 's/^AGENT_HOST_TOKEN=//p' /etc/agent-host/agent-host.env 2>/dev/null | head -n1 || true)
+if [ -z "$token" ]; then
+  IFS= read -r token || true
+fi
+if [ -z "$token" ]; then
+  echo 'AGENT_HOST_TOKEN is unavailable: provision it in the release service environment or allow the agent-host SSH user to read /etc/agent-host/agent-host.env' >&2
+  exit 3
+fi
+printf 'Authorization: Bearer %s\\n' "$token" | curl -fsS --header @- http://127.0.0.1:''' + str(AGENT_HOST_PORT) + '''/healthz
+'''
+    token = os.getenv('AGENT_HOST_TOKEN', '')
     last = None
     for _ in range(attempts):
-        result = agent_ssh_or_fail('curl', '-fsS', 'http://127.0.0.1:' + str(AGENT_HOST_PORT) + '/healthz')
+        result = subprocess.run(agent_ssh_command() + ['bash', '-c', script],
+                                input=token + '\n', capture_output=True, text=True)
+        if result.returncode == 3:
+            raise ValueError('agent health auth unavailable on ' + AGENT_HOST_ADDR + ': '
+                             + (result.stderr.strip() or 'AGENT_HOST_TOKEN is unavailable'))
         if result.returncode == 0:
             try:
                 payload = json.loads(result.stdout)
