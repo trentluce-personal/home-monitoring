@@ -232,6 +232,10 @@ export function releaseScriptEnv(
     RELEASE_RESULT_FILE: resultFile,
     ...extraEnv,
   };
+  if (script === 'release_promote.py') {
+    const agentHostToken = process.env.AGENT_HOST_TOKEN;
+    if (agentHostToken) env.AGENT_HOST_TOKEN = agentHostToken;
+  }
   return env;
 }
 
@@ -466,7 +470,7 @@ export class ReleaseRunner implements ReleaseService {
 
   private baseEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
-    for (const key of ['HOME', 'PATH', 'LANG', 'LC_ALL', 'USER', 'LOGNAME', 'AGENT_HOST_TOKEN']) {
+    for (const key of ['HOME', 'PATH', 'LANG', 'LC_ALL', 'USER', 'LOGNAME']) {
       const value = process.env[key];
       if (value !== undefined) env[key] = value;
     }

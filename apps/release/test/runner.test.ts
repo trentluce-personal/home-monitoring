@@ -157,20 +157,19 @@ test('passes the shared release environment to scripts without a sudo password',
   }
 });
 
-test('passes AGENT_HOST_TOKEN to release scripts when configured', async () => {
+test('passes AGENT_HOST_TOKEN only to the promote script', async () => {
   const previous = process.env.AGENT_HOST_TOKEN;
   process.env.AGENT_HOST_TOKEN = 'agent-token';
   const { root, config: loaded } = await config();
   try {
-    let captured: { args: string[]; env: NodeJS.ProcessEnv } | undefined;
-    const runner = new ReleaseRunner(loaded, {
-      spawn: fakeSpawn({ dev: DEV_STATUS, fingerprint: FINGERPRINT }, (args, env) => {
-        captured = { args, env };
-      }),
-    });
-    await runner.devStatus();
-    assert.ok(captured);
-    assert.equal(captured.env.AGENT_HOST_TOKEN, 'agent-token');
+    const temp = join(root, 'tmp');
+    const result = join(root, 'result.json');
+    const promoteEnv = releaseScriptEnv('release_promote.py', loaded, {}, temp, result);
+    assert.equal(promoteEnv.AGENT_HOST_TOKEN, 'agent-token');
+    for (const script of ['release_build.py', 'release_deploy_dev.py', 'release_rollback.py']) {
+      const env = releaseScriptEnv(script, loaded, {}, temp, result);
+      assert.equal(env.AGENT_HOST_TOKEN, undefined);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
     if (previous === undefined) delete process.env.AGENT_HOST_TOKEN;
