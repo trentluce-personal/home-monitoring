@@ -71,10 +71,11 @@ def main(argv):
     subprocess.run(['mv', str(PROD_ROOT), failed], check=True)
     subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup], check=True)
     d.sudo_run(['systemctl', 'start', 'forge.service'])
+    mcp_health = d.restart_prod_mcp()
     status = verify_prod()
     print('restored ' + backup)
     print('status ' + json.dumps(status, sort_keys=True))
-    write_result({'backup': backup, 'restored': backup, 'status': status})
+    write_result({'backup': backup, 'restored': backup, 'status': status, 'mcpHealth': mcp_health})
 
 
 if __name__ == '__main__':

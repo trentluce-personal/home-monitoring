@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 
 HERE = Path(__file__).resolve().parent
@@ -35,8 +36,11 @@ DROP_IN = '/etc/systemd/system/forge-dev.service.d/10-staging.conf'
 HOSTOPS_ROOT = Path(os.getenv('HOSTOPS_ROOT') or '/srv/forge-hostops')
 HOSTOPS_PORT = int(os.getenv('HOSTOPS_PORT') or '3007')
 HOSTOPS_ENV = '/etc/forge-hostops/forge-hostops.env'
+PROD_FORGE_ENV = '/etc/forge/forge.env'
 DEV_HOSTOPS_ENV = '/etc/forge-dev/hostops.env'
 HOSTOPS_DROP_IN = '/etc/systemd/system/forge-dev.service.d/12-hostops.conf'
+MCP_SERVICE = 'forge-mcp.service'
+MCP_PORT = int(os.getenv('MCP_PORT') or '3002')
 BROWSER_SERVICE = 'forge-browser.service'
 BROWSER_PORT = int(os.getenv('BROWSER_PORT') or '3008')
 BROWSER_ENV = '/etc/forge-browser/forge-browser.env'
@@ -98,6 +102,165 @@ def wait_hostops_health(attempts=30):
             last = error
         time.sleep(1)
     raise ValueError('hostops health timeout on 127.0.0.1:' + str(HOSTOPS_PORT) + ': ' + str(last))
+
+
+def read_env_value(path, key):
+    env_path = Path(path)
+    require(env_path.is_file(), str(path) + ' is missing')
+    value = ''
+    for raw in env_path.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith(key + '='):
+            parsed = line[len(key) + 1:].strip()
+            if len(parsed) >= 2 and parsed[0] == parsed[-1] and parsed[0] in ('"', "'"):
+                parsed = parsed[1:-1]
+            value = parsed
+    return value
+
+
+def update_env_text(text, updates):
+    lines = text.splitlines()
+    found = {key: False for key in updates}
+    result = []
+    for line in lines:
+        stripped = line.strip()
+        matched = None
+        for key in updates:
+            if stripped.startswith(key + '='):
+                matched = key
+                break
+        if matched is not None:
+            if not found[matched]:
+                result.append(matched + '=' + updates[matched])
+                found[matched] = True
+            continue
+        result.append(line)
+    for key, value in updates.items():
+        if not found[key]:
+            result.append(key + '=' + value)
+    return '\n'.join(result) + '\n'
+
+
+def ensure_prod_hostops_wiring():
+    require(Path(HOSTOPS_ENV).is_file(),
+            HOSTOPS_ENV + ' is missing; it is required to wire prod host-ops')
+    require(Path(PROD_FORGE_ENV).is_file(),
+            PROD_FORGE_ENV + ' is missing; it is required by forge.service')
+    token = read_env_value(HOSTOPS_ENV, 'HOSTOPS_SERVICE_TOKEN')
+    require(token != '', HOSTOPS_ENV + ' is missing non-empty HOSTOPS_SERVICE_TOKEN')
+    require(not any(ord(char) < 32 for char in token),
+            HOSTOPS_ENV + ' HOSTOPS_SERVICE_TOKEN contains control characters')
+    updates = {
+        'HOSTOPS_SERVICE_URL': 'http://127.0.0.1:' + str(HOSTOPS_PORT),
+        'HOSTOPS_SERVICE_TOKEN': token,
+    }
+    current = Path(PROD_FORGE_ENV).read_text()
+    updated = update_env_text(current, updates)
+    changed = updated != current
+    if changed:
+        with open(PROD_FORGE_ENV, 'w', encoding='utf-8') as handle:
+            handle.write(updated)
+    os.chmod(PROD_FORGE_ENV, 0o600)
+    return {'env': PROD_FORGE_ENV, 'changed': changed,
+            'keys': ['HOSTOPS_SERVICE_URL', 'HOSTOPS_SERVICE_TOKEN']}
+
+
+def verify_prod_hostops_wiring():
+    keys = ('HOSTOPS_SERVICE_URL', 'HOSTOPS_SERVICE_TOKEN')
+    require(Path(PROD_FORGE_ENV).is_file(), PROD_FORGE_ENV + ' is missing')
+    file_keys = {key for key in keys if read_env_value(PROD_FORGE_ENV, key) != ''}
+    missing_file = [key for key in keys if key not in file_keys]
+    require(not missing_file,
+            PROD_FORGE_ENV + ' is missing non-empty ' + ', '.join(missing_file))
+    active = subprocess.run(
+        ['systemctl', 'is-active', 'forge.service'],
+        capture_output=True, text=True,
+    )
+    active_state = active.stdout.strip()
+    require(active.returncode == 0 and active_state == 'active',
+            'forge.service is not active (state=' + (active_state or 'unknown') + ')')
+    environment = subprocess.run(
+        ['systemctl', 'show', '-p', 'EnvironmentFiles', '--value', 'forge.service'],
+        capture_output=True, text=True,
+    )
+    require(environment.returncode == 0,
+            'could not read forge.service EnvironmentFiles: '
+            + (environment.stderr or '').strip()[:500])
+    environment_files = environment.stdout.strip()
+    configured = any(
+        token == PROD_FORGE_ENV or token.startswith(PROD_FORGE_ENV + '(')
+        for token in environment_files.split()
+    )
+    require(configured,
+            'forge.service EnvironmentFiles does not include ' + PROD_FORGE_ENV
+            + (': ' + environment_files[:500] if environment_files else ''))
+    return {'env': PROD_FORGE_ENV, 'keys': sorted(keys),
+            'environmentFiles': environment_files}
+
+
+def wait_mcp_health(attempts=30):
+    last = None
+    for _ in range(attempts):
+        try:
+            connection = http.client.HTTPConnection('127.0.0.1', MCP_PORT, timeout=5)
+            try:
+                connection.request('GET', '/health')
+                response = connection.getresponse()
+                body = response.read()
+                if response.status == 200:
+                    payload = json.loads(body)
+                    if payload.get('ok') is True and payload.get('service') == 'forge-mcp':
+                        return payload
+                    last = 'unexpected health payload: ' + body.decode(errors='replace')
+                else:
+                    last = 'HTTP ' + str(response.status)
+            finally:
+                connection.close()
+        except Exception as error:  # noqa: BLE001 - retry transient startup failures
+            last = error
+        time.sleep(1)
+    raise ValueError('mcp health timeout on 127.0.0.1:' + str(MCP_PORT) + ': ' + str(last))
+
+
+def restart_prod_mcp():
+    token = read_env_value(HOSTOPS_ENV, 'HOSTOPS_SERVICE_TOKEN')
+    require(token != '', HOSTOPS_ENV + ' is missing non-empty HOSTOPS_SERVICE_TOKEN')
+    request_id = 'release-mcp-' + uuid.uuid4().hex
+    approval_id = (os.getenv('RELEASE_APPROVAL_ID') or '').strip()
+    if approval_id == '':
+        approval_id = 'release-script-' + request_id
+    payload = {
+        'host': 'app-host',
+        'unit': MCP_SERVICE,
+        'requestId': request_id,
+        'approvalId': approval_id,
+    }
+    body = json.dumps(payload, sort_keys=True).encode()
+    connection = http.client.HTTPConnection('127.0.0.1', HOSTOPS_PORT, timeout=60)
+    try:
+        connection.request(
+            'POST', '/restart', body=body,
+            headers={
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + token,
+            })
+        response = connection.getresponse()
+        response_body = response.read()
+        status = response.status
+    finally:
+        connection.close()
+    require(status == 200,
+            'hostops restart failed: HTTP ' + str(status) + ': '
+            + response_body.decode(errors='replace')[:500])
+    try:
+        result = json.loads(response_body)
+    except ValueError as error:
+        raise ValueError('hostops restart returned invalid JSON: ' + str(error))
+    require(isinstance(result, dict) and result.get('ok') is True
+            and result.get('restarted') is True,
+            'hostops restart was not confirmed: '
+            + response_body.decode(errors='replace')[:500])
+    return wait_mcp_health()
 
 
 def wait_browser_health(attempts=30):
