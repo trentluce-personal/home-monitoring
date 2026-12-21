@@ -38,6 +38,7 @@ import {
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
 import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
+import { readDevVerifyCredential } from './dev-verify.ts';
 import { openModelStore, openNamedModelStore } from './model-store.ts';
 import { MODEL_BODY_LIMIT } from './model-schema.ts';
 import { candidate, compose } from './model-validation.ts';
@@ -1364,6 +1365,12 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const status = await requireReleases().devStatus(tokenReleaseActor(record), meta);
         await agentAudit(record, request, 'release.dev-status', null, 0);
         return json(response, 200, status);
+      }
+      if (url.pathname === '/api/agent/dev/verify-credential' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:use');
+        const credential = await readDevVerifyCredential(requireSecrets());
+        await agentAudit(record, request, 'dev.verify-credential', credential.environmentId, 1);
+        return json(response, 200, { username: credential.username, password: credential.password });
       }
       const agentDevMatch = /^\/api\/agent\/dev\/(up|down|refresh)$/.exec(url.pathname);
       if (agentDevMatch && method === 'POST') {
