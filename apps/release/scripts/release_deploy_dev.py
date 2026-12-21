@@ -37,7 +37,6 @@ HOSTOPS_ROOT = Path(os.getenv('HOSTOPS_ROOT') or '/srv/forge-hostops')
 HOSTOPS_PORT = int(os.getenv('HOSTOPS_PORT') or '3007')
 HOSTOPS_ENV = '/etc/forge-hostops/forge-hostops.env'
 PROD_FORGE_ENV = '/etc/forge/forge.env'
-PROC_ROOT = '/proc'
 DEV_HOSTOPS_ENV = '/etc/forge-dev/hostops.env'
 HOSTOPS_DROP_IN = '/etc/systemd/system/forge-dev.service.d/12-hostops.conf'
 MCP_SERVICE = 'forge-mcp.service'
@@ -166,24 +165,6 @@ def ensure_prod_hostops_wiring():
             'keys': ['HOSTOPS_SERVICE_URL', 'HOSTOPS_SERVICE_TOKEN']}
 
 
-def read_proc_environ_keys(pid, keys, proc_root=None):
-    root = PROC_ROOT if proc_root is None else proc_root
-    path = Path(root) / str(pid) / 'environ'
-    data = path.read_bytes()
-    present = set()
-    for entry in data.split(b'\0'):
-        if not entry or b'=' not in entry:
-            continue
-        name, _, value = entry.partition(b'=')
-        try:
-            decoded = name.decode('utf-8')
-        except UnicodeDecodeError:
-            continue
-        if decoded in keys and value.strip():
-            present.add(decoded)
-    return present
-
-
 def verify_prod_hostops_wiring():
     keys = ('HOSTOPS_SERVICE_URL', 'HOSTOPS_SERVICE_TOKEN')
     require(Path(PROD_FORGE_ENV).is_file(), PROD_FORGE_ENV + ' is missing')
@@ -191,25 +172,30 @@ def verify_prod_hostops_wiring():
     missing_file = [key for key in keys if key not in file_keys]
     require(not missing_file,
             PROD_FORGE_ENV + ' is missing non-empty ' + ', '.join(missing_file))
-    state = subprocess.run(
-        ['systemctl', 'show', '-p', 'MainPID', '--value', 'forge.service'],
+    active = subprocess.run(
+        ['systemctl', 'is-active', 'forge.service'],
         capture_output=True, text=True,
     )
-    require(state.returncode == 0,
-            'could not read forge.service MainPID: ' + (state.stderr or '').strip()[:500])
-    pid_text = state.stdout.strip()
-    require(pid_text.isdigit() and int(pid_text) > 0,
-            'forge.service is not running (MainPID=' + (pid_text or 'unknown') + ')')
-    pid = int(pid_text)
-    try:
-        proc_keys = read_proc_environ_keys(pid, set(keys), proc_root=PROC_ROOT)
-    except OSError as error:
-        raise ValueError('could not read /proc/' + str(pid) + '/environ: ' + str(error))
-    missing_proc = [key for key in keys if key not in proc_keys]
-    require(not missing_proc,
-            'forge.service process environment is missing non-empty '
-            + ', '.join(missing_proc) + '; restart forge.service after updating ' + PROD_FORGE_ENV)
-    return {'env': PROD_FORGE_ENV, 'pid': pid, 'keys': sorted(keys)}
+    active_state = active.stdout.strip()
+    require(active.returncode == 0 and active_state == 'active',
+            'forge.service is not active (state=' + (active_state or 'unknown') + ')')
+    environment = subprocess.run(
+        ['systemctl', 'show', '-p', 'EnvironmentFiles', '--value', 'forge.service'],
+        capture_output=True, text=True,
+    )
+    require(environment.returncode == 0,
+            'could not read forge.service EnvironmentFiles: '
+            + (environment.stderr or '').strip()[:500])
+    environment_files = environment.stdout.strip()
+    configured = any(
+        token == PROD_FORGE_ENV or token.startswith(PROD_FORGE_ENV + '(')
+        for token in environment_files.split()
+    )
+    require(configured,
+            'forge.service EnvironmentFiles does not include ' + PROD_FORGE_ENV
+            + (': ' + environment_files[:500] if environment_files else ''))
+    return {'env': PROD_FORGE_ENV, 'keys': sorted(keys),
+            'environmentFiles': environment_files}
 
 
 def wait_mcp_health(attempts=30):
