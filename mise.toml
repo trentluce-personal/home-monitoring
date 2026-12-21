@@ -26,24 +26,28 @@ description = "Build and exercise isolated browser interaction fixtures"
 run = "npm run test:ui"
 
 [tasks.offline]
-description = "Start local Neo4j with demo data and the app against it"
+description = "Start local Neo4j, offline mocks, and the app with demo data"
 run = "npm run offline"
 
 [tasks."offline:seed"]
-description = "Start local Neo4j and seed demo data without the app"
+description = "Start local Neo4j and seed demo data without the app or mocks"
 run = "npm run offline:seed"
 
 [tasks."offline:down"]
-description = "Stop the offline Neo4j container, preserving its volume"
+description = "Stop the offline app, mocks, and Neo4j container, preserving its volume"
 run = "npm run offline:down"
 
 [tasks."offline:reset"]
-description = "Delete the offline Neo4j container and volume"
+description = "Stop the offline stack and delete the Neo4j volume"
 run = "npm run offline:reset"
 
 [tasks."offline:logs"]
 description = "Follow offline Neo4j logs"
 run = "npm run offline:logs"
+
+[tasks."test:offline"]
+description = "Run offline mock service, Luce proxy, and GitHub override tests"
+run = "npm run test:offline"
 
 [tasks.start]
 description = "Serve the previously built app"

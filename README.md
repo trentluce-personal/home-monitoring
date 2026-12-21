@@ -68,6 +68,7 @@ resolved volume mapping.
 | `mise run offline:down` | `npm run offline:down` |
 | `mise run offline:reset` | `npm run offline:reset` |
 | `mise run offline:logs` | `npm run offline:logs` |
+| `mise run test:offline` | `npm run test:offline` |
 
 ## Setup and development (npm alternative)
 
@@ -209,29 +210,89 @@ Use the offline stack when you are away from the home network or want seeded
 demo data without touching production:
 
 ```sh
-mise run offline
+mise run offline   # or: npm run offline
 ```
 
-This starts a local `neo4j:5.26.33` container on `bolt://127.0.0.1:17687`
-(browser `http://127.0.0.1:17474`), seeds demo projects, tags, and tasks, and
-starts the app with `BACKLOG_STORE=neo4j` pointed at that container. It
-overrides the `NEO4J_*` values in `.env`; production credentials are not used.
-Docker must be running; the first run may pull the Neo4j image.
+One command starts the complete local stack. It binds API port `3001`, Vite
+port `5173`, and the local Luce proxy port `5174`, so stop any other local dev
+server using those ports first; do not run it alongside another local dev stack.
 
-Demo nodes are marked `seed: 'offline-demo'` and replaced on each seed; other
-data in the offline volume is preserved. The local default password is
-`forge-offline-dev` (local-only; override with `OFFLINE_NEO4J_PASSWORD`).
+- Local `neo4j:5.26.33` container (`forge-offline-neo4j-1`, Compose project
+  `forge-offline`) on `bolt://127.0.0.1:17687` (browser
+  `http://127.0.0.1:17474`). Docker must be running for Neo4j; the first run
+  may pull the image.
+- Loopback-only mock services (one local Node process, no extra dependencies)
+  for every optional integration:
+  `agent-host` `:13003`, `release` `:13005`, `hostops` `:13007`, `browser`
+  `:13008`, and `github` `:13009`.
+- The Forge API on `http://127.0.0.1:3001` and Vite on
+  `http://127.0.0.1:5173`, with `BACKLOG_STORE=neo4j` pointed at the local
+  container.
+- Local Luce Lab at `http://127.0.0.1:5174` (override with
+  `OFFLINE_LUCE_PORT`). `scripts/luce-dev.mjs` proxies all requests to the API
+  on loopback with `Host: thelucelab.com` (no `x-forwarded-host`/`x-forwarded-proto`),
+  so production auth/redirects and the real `site/` files apply. Edits to
+  `site/` show on refresh, sign-in is shared with Forge through the same
+  `127.0.0.1` cookie, and cross-links point to the local Forge/Luce URLs on
+  loopback hosts (`127.0.0.1`, `localhost`).
+- Seeded demo projects, tags, and tasks, an offline task workspace, and a
+  local-only demo owner: username `offline`, password `forge-offline-owner`
+  (override with `OFFLINE_OWNER_PASSWORD` before seeding). The owner role is
+  required to approve release, host restart, and prod-browser requests.
+
+Logs from the whole stack go to the ignored path `data/offline/offline-dev.log`.
+Runtime state lives under the ignored `data/offline/` directory: `stack.json`
+(tracked PIDs/ports), `backlog.sqlite`, `models/`, `secrets.key` (created with
+mode `0600`), `state/`, and the autonomy audit JSONL. Demo Neo4j nodes are
+marked `seed: 'offline-demo'` and replaced on each seed; other data in the
+offline volume is preserved. The local Neo4j password is `forge-offline-dev`
+(local-only; override with `OFFLINE_NEO4J_PASSWORD`).
 
 | Task | Purpose |
 | --- | --- |
-| `mise run offline` | Start local Neo4j, seed demo data, start the app |
-| `mise run offline:seed` | Start local Neo4j and seed data, no app |
-| `mise run offline:down` | Stop local Neo4j, preserve the volume |
-| `mise run offline:reset` | Stop local Neo4j and delete its volume |
-| `mise run offline:logs` | Follow local Neo4j logs |
+| `mise run offline` / `npm run offline` | Start Neo4j, mocks, API, Vite, and local Luce; seed demo data |
+| `mise run offline:seed` / `npm run offline:seed` | Start Neo4j and seed data only (no app or mocks) |
+| `mise run offline:down` / `npm run offline:down` | Stop app, Luce proxy, mocks, and Neo4j; preserve the volume |
+| `mise run offline:reset` / `npm run offline:reset` | Stop the stack and delete the Neo4j volume |
+| `mise run offline:logs` / `npm run offline:logs` | Follow Neo4j container logs (full stack log is `data/offline/offline-dev.log`) |
+| `mise run test:offline` / `npm run test:offline` | Run the offline mock, Luce proxy, link, and GitHub URL override tests |
 
-The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
-home tunnel or the dev instance.
+`offline-dev.mjs` handles SIGTERM cleanly, stops the app and mocks when a child
+exits unexpectedly, and leaves Neo4j running for the next start; `offline:down`
+stops the recorded app/mocks and runs `docker compose -p forge-offline ... down`
+so the `.env` `COMPOSE_PROJECT_NAME=backlog-tracker` value cannot redirect it.
+
+The offline environment is isolated from `.env`: it forces `ENVIRONMENT=dev`,
+`AUTH_MODE=required`, `BACKLOG_WRITE_MODE=direct`, a local `SECRETS_KEY_PATH`,
+local SQLite/model paths under `data/offline/`, autonomy flags off, the local
+Luce origin in `PUBLIC_ORIGINS`, empty single public/agent origins, and explicit
+mock service URLs and bearer tokens. It
+replaces prod-facing values with loopback mock endpoints: `PROD_API_URL` points
+at the release mock, `GITHUB_API_BASE_URL`/`GITHUB_OAUTH_BASE_URL` point at the
+GitHub mock, and `GITHUB_TOKEN`/`GITHUB_PUSH_TOKEN`/`GITHUB_CLIENT_*` are
+local mock values. No call is made to home hosts or production.
+
+Mock behavior (all servers bind `127.0.0.1` only and require the bearer tokens
+listed below; override ports/tokens with `OFFLINE_MOCK_<NAME>_PORT` and
+`OFFLINE_MOCK_<NAME>_TOKEN`):
+
+| Service | Default port / token | Behavior |
+| --- | --- | --- |
+| Release | `13005` / `offline-release-token` | In-memory state for `GET /status`, `/dev-status`, `/artifacts/:id`, `/results/:id` and `POST /build`, `/deploy-dev`, `/promote`, `/rollback`, `/dev-up`, `/dev-down`, `/dev-refresh`. Seeds one verified artifact; build creates an artifact, deploy-dev adds evidence, and promote/rollback/dev actions update state and store results. |
+| Hostops | `13007` / `offline-hostops-token` | `GET /inventory` (demo `app-host` and `agent-host` units), `GET /status`, `GET /logs`, `POST /restart`, `GET /results/:id`. Restart is limited to the same allowlisted units as the real helper. |
+| Browser | `13008` / `offline-browser-token` | In-memory `GET /sessions` and `POST /open`, `/screenshot` (valid small PNG/JPEG base64 with dimensions/hash), `/text`, `/click`, `/fill`, `/close`. `prod` sessions are read-only: click and fill return 403. |
+| Agent host | `13003` / `offline-agent-token` | `GET /healthz`, `GET/POST /workspaces`, `GET/DELETE /workspaces/:id`, `POST /workspaces/:id/start\|stop`, and OpenCode logs. Seeds one demo task workspace and serves minimal proxied `/api/agents/:id/*` endpoints (health, providers, sessions, messages, canned `prompt_async` reply plus `/event` SSE) and `/preview/:id/*` HTML. No Docker required. |
+| GitHub | `13009` / `offline-github-token` | `GET /user`, `GET /user/repos`, device flow (`POST /login/device/code`, `/login/oauth/access_token`), web flow (`GET /login/oauth/authorize` and exchange), and branch ref/compare/pulls stubs used by task workspaces. The first device poll is pending, the next connects. |
+
+Limitations: the offline stack is for local UI/API development only. It does
+not provide the graph-consumer/Redis events mode (it forces
+`BACKLOG_WRITE_MODE=direct`), real builds, deploys, host operations, browser
+automation, agent containers/terminals, model calls, or GitHub access. Mock
+state is in-memory and resets when the stack restarts; Neo4j demo data is
+disposable and removed by `offline:reset`. The browser screenshot is synthetic,
+the agent-host preview/chat are canned, and the agent terminal WebSocket is not
+implemented. It is not a substitute for dev staging or real integration; use
+the Forge dev targets for real build/deploy/agent/GitHub verification.
 
 ## GitHub sign-in
 
@@ -252,6 +313,8 @@ for automation and is labeled as the server account.
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret; enables one-click sign-in |
 | `GITHUB_OAUTH_REDIRECT_URI` | OAuth callback; defaults to `http://127.0.0.1:3001/api/github/oauth/callback` |
 | `GITHUB_OAUTH_SCOPES` | Scopes requested by OAuth and device flow; defaults to `repo read:org` |
+| `GITHUB_API_BASE_URL` | REST API base URL; defaults to `https://api.github.com` (offline mock uses loopback) |
+| `GITHUB_OAUTH_BASE_URL` | OAuth/device-flow base URL; defaults to `https://github.com` (offline mock uses loopback) |
 | `GITHUB_TOKEN` | Optional server-side fallback token; a signed-in account takes precedence |
 
 To enable one-click sign-in, create a GitHub OAuth App (Settings → Developer
@@ -260,6 +323,11 @@ settings → OAuth Apps → New OAuth App), set its authorization callback URL t
 `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. For device flow instead, enable
 **Device Flow** and set only `GITHUB_CLIENT_ID`. Without either, use the account
 dialog's personal-access-token option.
+
+`GITHUB_API_BASE_URL` and `GITHUB_OAUTH_BASE_URL` override the REST and OAuth
+endpoints; both default to the real GitHub URLs, so production behavior is
+unchanged when they are unset. Task branch creation and cleanup also use the
+configured REST base URL.
 
 The signed-in account token is encrypted at rest in `(:GitHubAuth)`; the AES key
 lives in `data/github-auth.key` (mode `0600`) and is created on first sign-in.
@@ -816,10 +884,19 @@ Optional environment variables for the API:
 | `GITHUB_CLIENT_SECRET` | none | GitHub OAuth App client secret; enables one-click sign-in |
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://127.0.0.1:3001/api/github/oauth/callback` | OAuth callback registered on the GitHub OAuth App |
 | `GITHUB_OAUTH_SCOPES` | `repo read:org` | Scopes requested during OAuth or device-flow sign-in |
+| `GITHUB_API_BASE_URL` | `https://api.github.com` | Override the GitHub REST API base URL |
+| `GITHUB_OAUTH_BASE_URL` | `https://github.com` | Override the GitHub OAuth/device-flow base URL |
 | `GITHUB_TOKEN` | none | Optional server-side fallback token for listing and cloning repositories |
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
 | `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |
+| `OFFLINE_OWNER_PASSWORD` | `forge-offline-owner` | Local-only password for the seeded `offline` owner (used on the next seed) |
+| `OFFLINE_MOCK_AGENT_HOST_PORT` | `13003` | Loopback port for the offline agent-host mock |
+| `OFFLINE_MOCK_RELEASE_PORT` | `13005` | Loopback port for the offline release mock |
+| `OFFLINE_MOCK_HOSTOPS_PORT` | `13007` | Loopback port for the offline hostops mock |
+| `OFFLINE_MOCK_BROWSER_PORT` | `13008` | Loopback port for the offline browser mock |
+| `OFFLINE_MOCK_GITHUB_PORT` | `13009` | Loopback port for the offline GitHub mock |
+| `OFFLINE_LUCE_PORT` | `5174` | Loopback port for the local Luce Lab proxy in the offline stack |
 | `PORT` | `3001` | Local API/production frontend port |
 | `BACKLOG_HOST` | `127.0.0.1` | Bind address: `127.0.0.1` for native use; opt-in `0.0.0.0` for the container only; request guards remain loopback-only |
 | `BACKLOG_WEB_PORT` | `5173` | Frontend port when using the root `npm run dev` command |

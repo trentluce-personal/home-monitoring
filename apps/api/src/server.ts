@@ -506,7 +506,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   const agentWorkspaces: AgentWorkspaceService | undefined = agentHostClient
     ? createAgentWorkspaceService(backlog.agentWorkspaces, agentHostClient, agentDefaultRepo, agentSecretFilesForWorkspace, async () => {
         try { return await github.token(); } catch { return ''; }
-      }, createAgentProviderAuth(secrets))
+      }, createAgentProviderAuth(secrets), undefined, undefined, env.GITHUB_API_BASE_URL)
     : undefined;
   const agentSessions = createAgentSessionService(backlog.agentSessions);
   function requireAgentWorkspaces(): AgentWorkspaceService {

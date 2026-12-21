@@ -1,5 +1,6 @@
 import neo4j from 'neo4j-driver';
 import { backlogSchemaStatements } from '../apps/api/src/backlog-schema.ts';
+import { hashPassword } from '../apps/api/src/auth.ts';
 
 const uri = process.env.OFFLINE_NEO4J_URI ?? 'bolt://127.0.0.1:17687';
 const user = process.env.OFFLINE_NEO4J_USER ?? 'neo4j';
@@ -133,6 +134,40 @@ const tasks = [
   },
 ];
 
+const demoWorkspaceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const demoTaskId = '77777777-7777-4777-8777-777777777771';
+const demoTaskSlug = 'offline-demo';
+const demoBranch = `agent/${demoTaskId}/${demoTaskSlug}`;
+const demoWorkspace = {
+  id: demoWorkspaceId,
+  name: demoTaskSlug,
+  nameKey: demoTaskSlug,
+  containerName: `forge-agent-${demoWorkspaceId}`,
+  folder: '/workspace/home-monitoring',
+  repoFullName: 'trentluce-personal/home-monitoring',
+  repoBranch: demoBranch,
+  reposJson: JSON.stringify([{
+    fullName: 'trentluce-personal/home-monitoring',
+    branch: demoBranch,
+    folder: '/workspace/home-monitoring',
+  }]),
+  taskId: demoTaskId,
+  taskSlug: demoTaskSlug,
+  now: '2026-12-01T00:00:00.000Z',
+};
+const offlineOwner = {
+  id: '99999999-9999-4999-8999-999999999999',
+  username: 'offline',
+  usernameKey: 'offline',
+  role: 'owner',
+  firstName: 'Offline',
+  lastName: 'Owner',
+  email: 'offline@forge.local',
+  now: '2026-12-01T00:00:00.000Z',
+};
+const offlineOwnerPassword = process.env.OFFLINE_OWNER_PASSWORD ?? 'forge-offline-owner';
+const offlineOwnerPasswordHash = await hashPassword(offlineOwnerPassword);
+
 const driver = neo4j.driver(uri, neo4j.auth.basic(user, password), {
   disableLosslessIntegers: true,
   connectionTimeout: 10_000,
@@ -173,6 +208,34 @@ try {
         MATCH (g:BacklogTag {id: tagId})
         MERGE (t)-[:TAGGED_WITH]->(g)
       `, { rows: tasks });
+      await transaction.run(`
+        MERGE (w:AgentWorkspace {id:$id})
+        SET w.name=$name, w.nameKey=$nameKey, w.description='',
+            w.containerName=$containerName, w.folder=$folder,
+            w.repoFullName=$repoFullName, w.repoBranch=$repoBranch,
+            w.reposJson=$reposJson,
+            w.harnessRepoFullName=$repoFullName, w.harnessRepoBranch=$repoBranch,
+            w.taskId=$taskId, w.taskSlug=$taskSlug,
+            w.opencodePort=41000, w.previewPort=41001,
+            w.createdAt=$now, w.updatedAt=$now, w.lastOpenedAt=$now,
+            w.seed='offline-demo'
+      `, demoWorkspace);
+      const existingOwner = await transaction.run(`
+        MATCH (u:ForgeUser)
+        WHERE u.usernameKey = $usernameKey AND coalesce(u.seed, '') <> 'offline-demo'
+        RETURN u.id AS id LIMIT 1
+      `, { usernameKey: offlineOwner.usernameKey });
+      if (existingOwner.records.length === 0) {
+        await transaction.run(`
+          MERGE (u:ForgeUser {id:$id})
+          SET u.username=$username, u.usernameKey=$usernameKey,
+              u.passwordHash=$passwordHash, u.role=$role,
+              u.firstName=$firstName, u.lastName=$lastName, u.email=$email,
+              u.disabledAt=null, u.mustChangePassword=false,
+              u.createdAt=$now, u.updatedAt=$now, u.lastLoginAt=null,
+              u.seed='offline-demo'
+        `, { ...offlineOwner, passwordHash: offlineOwnerPasswordHash });
+      }
     });
     const counts = await session.run(`
       MATCH (p:BacklogProject {seed: 'offline-demo'})
@@ -180,9 +243,14 @@ try {
       MATCH (t:BacklogTask {seed: 'offline-demo'})
       WITH projects, count(t) AS tasks
       MATCH (g:BacklogTag {seed: 'offline-demo'})
-      RETURN projects, tasks, count(g) AS tags
+      WITH projects, tasks, count(g) AS tags
+      OPTIONAL MATCH (w:AgentWorkspace {seed: 'offline-demo'})
+      WITH projects, tasks, tags, count(w) AS workspaces
+      OPTIONAL MATCH (u:ForgeUser {seed: 'offline-demo'})
+      RETURN projects, tasks, tags, workspaces, count(u) AS users
     `);
     console.log('Offline demo data seeded:', counts.records[0]?.toObject());
+    console.log(`Offline demo workspace: ${demoWorkspaceId} (task ${demoTaskId}/${demoTaskSlug})`);
   } finally {
     await session.close();
   }

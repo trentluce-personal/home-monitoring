@@ -407,6 +407,8 @@ export function createAgentWorkspaceService(
         mode,
         baseBranch: 'main',
         token,
+        fetchImpl: githubFetch,
+        apiBase: githubApiBase,
         audit: async entry => {
           try { await audit(entry); } catch { /* audit is best effort */ }
         },
