@@ -202,8 +202,13 @@ def backend_install(stage):
         result = subprocess.run(['mise', 'exec', '--', 'npm', 'ci', '--omit=dev'], cwd=PROD_ROOT,
                                 env=install_env(), check=False, capture_output=True, text=True)
         require(result.returncode == 0, 'npm ci failed: ' + (result.stderr or result.stdout)[-2000:])
+        d.ensure_prod_hostops_wiring()
     finally:
         d.sudo_run(['systemctl', 'start', 'forge.service'])
+    d.verify_prod_hostops_wiring()
+    hostops_health = d.wait_hostops_health()
+    mcp_health = d.restart_prod_mcp()
+    return {'hostopsHealth': hostops_health, 'mcpHealth': mcp_health}
 
 
 def verify_prod(doc, ui_id):
@@ -240,7 +245,7 @@ def execute(aid, base, doc, ui_id, current_ui):
             require(release_id(manifest(files)) == ui_id, 'artifact UI bytes differ from the manifest')
             Target(PROD_ROOT, PROD_PORT).run('deploy', current_ui, ui_id, files)
             print('static UI deployed', flush=True)
-            backend_install(stage)
+            services = backend_install(stage)
             print('backend installed', flush=True)
         status = verify_prod(doc, ui_id)
         agent = promote_prod_image(doc)
@@ -254,6 +259,10 @@ def execute(aid, base, doc, ui_id, current_ui):
             subprocess.run(['mv', str(PROD_ROOT), failed], check=True)
             subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup], check=True)
             d.sudo_run(['systemctl', 'start', 'forge.service'])
+            try:
+                d.restart_prod_mcp()
+            except BaseException as mcp_error:
+                print('MCP RESTART FAILED AFTER RESTORE: ' + str(mcp_error), file=sys.stderr)
             print('restored ' + backup, file=sys.stderr)
         except BaseException as restore_error:
             print('RESTORE FAILED: ' + str(restore_error), file=sys.stderr)
@@ -268,6 +277,8 @@ def execute(aid, base, doc, ui_id, current_ui):
         'promotedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'approvalId': os.getenv('RELEASE_APPROVAL_ID', ''),
         'status': status,
+        'hostopsHealth': services['hostopsHealth'],
+        'mcpHealth': services['mcpHealth'],
         'agentImage': agent,
     }
     (evidence_dir / 'evidence.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
