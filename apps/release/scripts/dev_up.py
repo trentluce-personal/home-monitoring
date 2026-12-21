@@ -23,6 +23,7 @@ def main():
     d.clear_agent_root()
     refresh = d.refresh_graph()
     d.verify_dev_neo4j()
+    secrets = d.seed_and_sync_secrets()
     d.start_unit('forge-agent-host-dev.service')
     d.start_unit('forge-dev.service')
     d.wait_unit_active('forge-agent-host-dev.service')
@@ -36,10 +37,14 @@ def main():
         'stopped': stopped,
         'removedContainers': containers,
         'refresh': refresh,
+        'secrets': secrets,
         'app': app,
     }
     d.write_result(payload)
     print(json.dumps(payload, sort_keys=True))
+    if not secrets.get('ok'):
+        print('dev up warning: dev secret seed/sync did not complete: '
+              + json.dumps(secrets, sort_keys=True), file=sys.stderr)
 
 
 if __name__ == '__main__':

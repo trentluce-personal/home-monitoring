@@ -21,6 +21,8 @@ export const seedTokenScopes = [
   'read:host',
   'release:operate',
   'host:operate',
+  'read:browser',
+  'browser:use',
 ];
 
 function fail(message) {
@@ -57,6 +59,17 @@ function requireDevKey(path) {
   const info = statSync(path);
   if (info.size !== 32) fail(`dev secrets key at ${path} must be 32 bytes`);
   if ((info.mode & 0o077) !== 0) fail(`dev secrets key at ${path} must be mode 0600`);
+}
+
+export async function seedDevVerificationUser(store, entries) {
+  const verifyEntry = entries.find(entry => entry.key.toUpperCase() === 'DEV_VERIFY_PASSWORD');
+  if (!verifyEntry) {
+    return { username: 'ui-verifier', action: 'skipped (no DEV_VERIFY_PASSWORD in seed)' };
+  }
+  if (!store?.auth) fail('Neo4j auth persistence is required to seed the dev verification user');
+  const { devVerifyUsername, ensureDevVerifyUser } = await importApi('dev-verify');
+  const action = await ensureDevVerifyUser(store.auth, verifyEntry.value);
+  return { username: devVerifyUsername, action };
 }
 
 export async function ensureSeedToken(persistence, tokenValue) {
@@ -140,10 +153,12 @@ async function main() {
     if (created.length) console.log(`created: ${created.join(', ')}`);
     if (updated.length) console.log(`updated: ${updated.join(', ')}`);
     if (skipped.length) console.log(`skipped: ${skipped.join(', ')}`);
+    const verification = await seedDevVerificationUser(store, entries);
+    console.log(`Dev verification user '${verification.username}': ${verification.action}.`);
     const tokenAction = agentTokenEntry?.value
       ? await ensureSeedToken(store.secrets, agentTokenEntry.value)
       : 'skipped (no FORGE_AGENT_TOKEN in seed)';
-    console.log(`Seed agent token '${seedTokenName}': ${tokenAction} (read:host included).`);
+    console.log(`Seed agent token '${seedTokenName}': ${tokenAction} (operate and browser scopes included).`);
   } finally {
     await store.close();
   }

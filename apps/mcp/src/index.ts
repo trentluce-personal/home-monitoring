@@ -534,6 +534,16 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('dev_verify_credential', {
+    description: 'Read the dev-only UI verification account credential (username and password) for signing in to dev targets. Requires browser:use. Never print or log the password; pass it directly to browser_fill.',
+  }, async () => {
+    try {
+      return text(JSON.stringify(await readJson(token, '/api/agent/dev/verify-credential'), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   server.registerTool('dev_up', {
     description: 'Request starting the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
     inputSchema: { reason: z.string().optional().describe('Reason for starting dev') },
