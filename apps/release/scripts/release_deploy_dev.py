@@ -351,13 +351,25 @@ def verify_built_image(tag):
     return built, actual
 
 
+def agent_host_token():
+    try:
+        for line in Path('/etc/forge-dev/agent-host.env').read_text().splitlines():
+            if line.startswith('AGENT_HOST_TOKEN='):
+                return line.split('=', 1)[1].strip()
+    except OSError:
+        return ''
+    return ''
+
+
 def wait_agent_health(attempts=30):
+    token = agent_host_token()
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
     last = None
     for _ in range(attempts):
         try:
             connection = http.client.HTTPConnection('127.0.0.1', AGENT_HOST_DEV_PORT, timeout=5)
             try:
-                connection.request('GET', '/healthz')
+                connection.request('GET', '/healthz', headers=headers)
                 response = connection.getresponse()
                 body = response.read()
                 if response.status == 200 and json.loads(body).get('ok') is True:
