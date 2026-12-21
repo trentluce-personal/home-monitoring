@@ -77,7 +77,7 @@ function LoginForm({ onDone }: { onDone: (user: AuthUser) => void }) {
       <label htmlFor="login-password">Password</label>
       <input id="login-password" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required />
       {error && <p className="form-error" role="alert">{error}</p>}
-      <button className="button primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      <button className="button primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
     </form>
   </AuthFrame>;
 }
