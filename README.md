@@ -393,6 +393,9 @@ and `FORGE_AGENT_TOKEN`; values are never printed. When
 `OPENCODE_CONFIG_SYNC_ROOT` is set, the entrypoint leaves the read-only
 `/home/agent/.config/opencode` mount alone and only creates/chowns the parent
 `.config` directory.
+The image marks `/home/agent/.opencode` read-only (`chmod 555`, re-applied by
+the entrypoint) so OpenCode skips its background `@opencode-ai/plugin` install
+while still loading global config plugins.
 
 ### Chats and tasks
 

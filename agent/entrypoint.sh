@@ -75,6 +75,12 @@ if [[ -n "${FORGE_SECRETS_DIR:-}" ]]; then
   done
 fi
 
+# Defense-in-depth: keep the installed OpenCode dir read-only so it skips its
+# background plugin install while still loading global config plugins.
+if [[ -d "$AGENT_HOME/.opencode" ]]; then
+  chmod 555 "$AGENT_HOME/.opencode"
+fi
+
 exec runuser -u "$AGENT_USER" -- env \
   "${OPENCODE_ENV[@]}" \
   opencode serve --hostname 0.0.0.0 --port "$OPENCODE_PORT"
