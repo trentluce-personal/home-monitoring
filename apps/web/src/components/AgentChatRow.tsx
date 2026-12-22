@@ -2,8 +2,8 @@ import { useRef, useState } from 'react';
 import { Check, Pencil, Trash2, X } from 'lucide-react';
 import { Icon } from './Icon';
 
-export function AgentChatRow({ title, active, disabled, select, rename, remove }: {
-  title: string; active: boolean; disabled: boolean; select: () => void;
+export function AgentChatRow({ title, workspaceLabel, active, disabled, select, rename, remove }: {
+  title: string; workspaceLabel?: string; active: boolean; disabled: boolean; select: () => void;
   rename: (title: string) => Promise<void>; remove: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
@@ -23,7 +23,10 @@ export function AgentChatRow({ title, active, disabled, select, rename, remove }
     if (e.key === 'Escape' && mode !== 'view' && !saving) { e.preventDefault(); close(); }
   }}>
     {mode === 'view' ? <>
-      <button ref={titleButton} type="button" className="agent-chat-title" aria-current={active || undefined} onClick={select} title={title}>{title}</button>
+      <span className="agent-chat-title-wrap">
+        <button ref={titleButton} type="button" className="agent-chat-title" aria-current={active || undefined} onClick={select} title={title}>{title}</button>
+        {workspaceLabel && <small className="agent-chat-workspace">{workspaceLabel}</small>}
+      </span>
       <button className="icon-button" type="button" aria-label={`Edit ${title}`} title="Rename chat" disabled={disabled} onClick={() => { setDraft(title); setMode('edit'); }}><Icon icon={Pencil} /></button>
       <button className="icon-button danger-text" type="button" aria-label={`Delete ${title}`} title="Delete chat" disabled={disabled} onClick={() => setMode('delete')}><Icon icon={Trash2} /></button>
     </> : <>

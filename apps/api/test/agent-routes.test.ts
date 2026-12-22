@@ -69,6 +69,13 @@ test('manages and proxies agent workspaces', async (t) => {
   assert.equal(health.status, 200);
   assert.deepEqual(health.data, { healthy: true });
 
+  const logs = await request(`/api/agents/${id}/logs/opencode?lines=50`);
+  assert.equal(logs.status, 200);
+  assert.deepEqual(logs.data.log.lines, ['ProviderModelNotFoundError']);
+  assert.equal(logs.data.log.requestedLines, 50);
+  assert.equal(logs.data.log.truncatedBy, null);
+  assert.equal((await request(`/api/agents/${id}/logs/opencode?lines=501`)).status, 400);
+
   const preview = await fetch(`${origin}/preview/${id}/`);
   assert.equal(preview.status, 200);
   assert.equal(await preview.text(), 'preview');
@@ -165,8 +172,8 @@ test('accepts multi-repository agents and validates repository input', async (t)
   assert.deepEqual(single.data.workspace.repos, [
     { fullName: 'trentluce-personal/Graph', branch: 'dev', folder: '/workspace/Graph' },
   ]);
-  assert.equal(single.data.workspace.harnessRepoFullName, 'trentluce-personal/Graph');
-  assert.equal(single.data.workspace.repoFullName, 'trentluce-personal/Graph');
+  assert.equal(single.data.workspace.harnessRepoFullName, null);
+  assert.equal(single.data.workspace.repoFullName, null);
 
   const duplicate = await request('/api/agents', 'POST', {
     name: 'duplicate',

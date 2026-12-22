@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { connect, type Socket } from 'node:net';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { AgentHostConfig } from '../src/config.ts';
 import type { Docker } from '../src/docker.ts';
 import { createAgentHostServer } from '../src/server.ts';
@@ -75,6 +78,63 @@ test('reports health and lists workspaces', async () => {
     const list = await fetch(`http://127.0.0.1:${port}/workspaces`, { headers: auth });
     assert.equal(list.status, 200);
     assert.equal((await list.json() as { workspaces: WorkspaceView[] }).workspaces[0]?.id, 'ws1');
+  } finally {
+    close(server);
+  }
+});
+
+test('serves the OpenCode log tail for stopped workspaces and rejects unsafe input', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-server-logs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, view.id, 'opencode', 'log', 'opencode.log');
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, 'one\ntwo\nthree\n');
+  const { server } = createAgentHostServer({ ...config, workspaceRoot: root }, {
+    service: service({ get: async () => ({ ...view, status: 'stopped' }) }),
+    docker,
+  });
+  const port = await listen(server);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode?lines=2`, { headers: auth });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { log: { lines: string[]; truncated: boolean } };
+    assert.deepEqual(body.log.lines, ['two', 'three']);
+    assert.equal(body.log.truncated, true);
+
+    const traversal = await fetch(`http://127.0.0.1:${port}/workspaces/..%2Fescape/logs/opencode`, { headers: auth });
+    assert.equal(traversal.status, 400);
+
+    const capped = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode?lines=501`, { headers: auth });
+    assert.equal(capped.status, 400);
+
+    await rm(file);
+    const missing = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode`, { headers: auth });
+    assert.equal(missing.status, 404);
+
+    await writeFile(file, '');
+    const empty = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode`, { headers: auth });
+    assert.equal(empty.status, 200);
+    assert.deepEqual((await empty.json() as { log: { lines: string[]; empty: boolean } }).log.lines, []);
+  } finally {
+    close(server);
+  }
+});
+
+test('does not serve a log through a symlinked intermediate directory', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-server-logs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outside = join(root, 'outside');
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, 'opencode.log'), 'outside secret\n');
+  const opencodeDir = join(root, view.id, 'opencode');
+  await mkdir(opencodeDir, { recursive: true });
+  await symlink(outside, join(opencodeDir, 'log'), 'dir');
+  const { server } = createAgentHostServer({ ...config, workspaceRoot: root }, { service: service(), docker });
+  const port = await listen(server);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode`, { headers: auth });
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), /outside secret/);
   } finally {
     close(server);
   }

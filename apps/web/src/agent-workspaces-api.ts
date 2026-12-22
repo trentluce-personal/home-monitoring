@@ -45,6 +45,17 @@ export interface AgentWorkspaceCreateInput {
   taskSlug?: string;
 }
 
+export interface AgentWorkspaceLog {
+  lines: string[];
+  lineCount: number;
+  requestedLines: number;
+  maxLines: number;
+  maxBytes: number;
+  truncated: boolean;
+  truncatedBy: 'lines' | 'bytes' | null;
+  empty: boolean;
+}
+
 export interface AgentWorkspaceCleanup {
   id: string;
   taskId: string;
@@ -184,6 +195,8 @@ export const agentWorkspacesApi = {
   start: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/start`, 'POST'),
   stop: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/stop`, 'POST'),
   open: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/open`, 'POST'),
+  logs: (id: string, lines = 200) =>
+    request<{ log: AgentWorkspaceLog }>(`/agents/${encodeURIComponent(id)}/logs/opencode?${new URLSearchParams({ lines: String(lines) })}`),
 };
 
 function withDirectory(path: string, directory?: string): string {

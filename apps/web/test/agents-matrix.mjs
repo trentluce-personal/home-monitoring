@@ -17,7 +17,7 @@ for (const [screen, viewport] of Object.entries(screens)) {
         const form = page.getByRole('form', { name: 'Agent question' });
         const alert = page.getByRole('alert').filter({ hasText: 'Fixture list unavailable' });
         const message = page.getByText('let n = 1;', { exact: true });
-        const ready = { normal: message, empty: page.getByRole('heading', { name: 'What should we work on?' }), question: form, error: alert };
+        const ready = { normal: message, empty: page.getByRole('heading', { name: 'New chat' }), question: form, error: alert };
         await ready[scene].waitFor();
         assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
@@ -54,11 +54,11 @@ for (const [screen, viewport] of Object.entries(screens)) {
           }
         } else if (scene === 'empty') {
           assert.equal(state.workspaces.length, 0);
-          const switcher = page.getByRole('button', { name: 'Switch task, no task selected' });
+          const switcher = page.getByRole('button', { name: 'Switch chat, no chat selected' });
           await switcher.waitFor();
           await switcher.getByText('New chat', { exact: true }).waitFor();
           assert.equal(await page.getByRole('combobox', { name: 'Task' }).count(), 0);
-          assert.equal(await page.getByRole('textbox', { name: 'Message the agent' }).isEnabled(), true);
+          assert.equal(await page.getByRole('textbox', { name: 'Message the agent' }).isEnabled(), false);
         } else if (scene === 'question') {
           assert.ok(await b('Next', form).isDisabled());
           await form.getByRole('radio', { name: /Small/ }).press('Space');
@@ -67,9 +67,9 @@ for (const [screen, viewport] of Object.entries(screens)) {
           await page.keyboard.press('Tab');
           assert.ok(await form.getByRole('checkbox', { name: 'Mon' }).evaluate(el => el === document.activeElement));
         } else {
-          const switcherTrigger = page.getByRole('button', { name: 'Switch task, no task selected' });
+          const switcherTrigger = page.getByRole('button', { name: 'Switch chat, no chat selected' });
           await switcherTrigger.click();
-          const switcher = page.getByRole('dialog', { name: 'Task switcher' });
+          const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
           await switcher.getByRole('alert').filter({ hasText: 'Fixture list unavailable' }).waitFor();
           await page.keyboard.press('Escape');
           await switcher.waitFor({ state: 'hidden' });

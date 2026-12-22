@@ -302,8 +302,26 @@ Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 - `GET /healthz`
 - `GET /workspaces`, `POST /workspaces`
 - `GET /workspaces/:id`, `POST /workspaces/:id/start|stop`, `DELETE /workspaces/:id`
+- `GET /workspaces/:id/logs/opencode?lines=200` returns the last OpenCode log
+  lines (default 200, hard cap 500 lines / 256 KB) from
+  `/srv/agents/<id>/opencode/log/opencode.log`
 - `/api/agents/:id/*` proxies to the workspace OpenCode server (HTTP/SSE/WS) and injects its Basic auth
 - `/preview/:id/*` proxies to the workspace preview server (HTTP/WS)
+
+The OpenCode log route is read-only and file-based, so it also works while the
+workspace container is stopped. Missing logs return 404 and empty logs return an
+empty line list. Responses include `truncated` and `truncatedBy` (`lines` or
+`bytes`) so the UI can explain which cap applied. The id is validated against the workspace store and the path is
+resolved under `AGENT_WORKSPACE_ROOT`; traversal and reserved ids are rejected.
+The service never logs the returned content. Logs can contain provider errors,
+model ids, and prompt metadata, so treat them as private and do not paste them
+into public issues or chats.
+
+Forge proxies the same data to the owner-authenticated
+`GET /api/agents/:id/logs/opencode?lines=200` route. In the Agents view, open a
+task, choose **Logs** (or **Developer → Logs**), then use **Refresh** and the
+line-count selector. The panel is read-only and does not affect the terminal or
+preview.
 
 Workspace data lives in `/srv/agents/<id>/workspace` and
 `/srv/agents/<id>/opencode`; the generated OpenCode password is
@@ -317,9 +335,47 @@ Forge integration (M3): set `AGENT_HOST_URL=http://192.168.1.12:3003`,
 `AGENT_HOST_TOKEN`, and `AGENT_WORKSPACES_ENABLED=true` in the Forge env.
 `AGENT_DEFAULT_REPO` optionally overrides
 the default clone target (`trentluce-personal/application-workbench`). Forge
-also writes the Workbench MCP `.secrets` from the `Forge` environment into the
-cloned repo, stores `(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*`
-and `/preview/:id/*`.
+also writes the Forge MCP credentials into the workspace tooling home, stores
+`(:AgentWorkspace)` in Neo4j, and proxies `/api/agents*` and `/preview/:id/*`.
+
+Task workspaces clone only the repositories the task touches. Push tooling does
+not come from a harness repo: the agent image provides
+`/usr/local/bin/git-credential-forge` and `/usr/local/bin/git-push`; agents
+should push with `git-push`, while the per-repo pre-push hook remains the
+enforcement. The agent-host creates `/workspace/.secrets` (host
+`<workspaceDir>/.secrets`) mode `0700`. Every repository's `credential.helper`
+points at `!/usr/local/bin/git-credential-forge`; secret files are written under
+`/workspace/.secrets` (`0600`), never into a repo `.secrets` directory. When a
+push token is configured, the container receives
+`FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token` and
+`GIT_TERMINAL_PROMPT=0`. A workspace without a harness still gets the workspace
+secrets directory and MCP credentials; repos get the image helper, and a push
+token/env only when repos and the token are present. Harness-only linking
+remains when a harness is present. The Forge MCP config uses absolute
+`/workspace/.secrets/...` paths. The injected `OPENCODE_CONFIG_CONTENT` wins over
+a repo `opencode.json` for the `forge` MCP server; a repo config that references
+relative `.secrets` is still resolved against that repo and must exist, but it
+does not override the injected Forge headers.
+
+### Chats and tasks
+
+The Agents view is session-first. **New chat** creates or reuses a free-form
+workspace with no repositories, no `taskId`/`taskSlug`, and no harness, then
+creates a session. Free-form workspaces get the workspace `.secrets`/MCP
+credentials but no repo, credential helper, push token, or push env. The sidebar
+and switcher show free-form chats as **No task · Free-form** and tasks as
+**Task · <slug>**.
+
+**New task** opens the explicit task flow: choose repositories, then send the
+first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the
+tooling home, and per-repo push configuration. The sidebar and switcher list
+both free-form chats and tasks.
+
+The agent image does not bake the global OpenCode agents/skills; the agent-host
+omits a non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode
+uses its built-in default. This remains part of the separate global-config
+migration. A single chat cannot yet move between free-form and task contexts;
+session/task portability remains a follow-up.
 
 ### Deploy on `agent-host`
 

@@ -47,6 +47,17 @@ export interface AgentHostHealth {
   workspaces: number;
 }
 
+export interface AgentHostOpencodeLog {
+  lines: string[];
+  lineCount: number;
+  requestedLines: number;
+  maxLines: number;
+  maxBytes: number;
+  truncated: boolean;
+  truncatedBy: 'lines' | 'bytes' | null;
+  empty: boolean;
+}
+
 export class AgentHostClient {
   private readonly base: string;
   private readonly token: string;
@@ -125,5 +136,15 @@ export class AgentHostClient {
 
   async remove(id: string): Promise<void> {
     await this.request(`/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }, 60_000);
+  }
+
+  async logs(id: string, lines = 200): Promise<AgentHostOpencodeLog> {
+    const query = new URLSearchParams({ lines: String(lines) });
+    const payload = await this.request<{ log: AgentHostOpencodeLog }>(
+      `/workspaces/${encodeURIComponent(id)}/logs/opencode?${query}`,
+      {},
+      15_000,
+    );
+    return payload.log;
   }
 }

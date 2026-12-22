@@ -199,6 +199,7 @@ function validateName(value: unknown, fallback: string): string {
 }
 
 const MAX_REPOS = 6;
+const BUILT_IN_AGENTS = new Set(['build', 'plan', 'general', 'explore']);
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -271,7 +272,7 @@ function validateRepos(input: CreateWorkspaceInput): { repos: RepoSpec[]; harnes
     if (!harness) throw new HttpError(400, 'Harness repository is not in the repos list.');
   } else if (repos.length > 0) {
     harness = repos.find(repo => repo.name === 'application-workbench' || repo.fullName.split('/')[1] === 'application-workbench')
-      ?? repos[0]!;
+      ?? null;
   }
   return { repos, harness };
 }
@@ -484,18 +485,17 @@ export class DockerWorkspaceService implements WorkspaceService {
 
   private async configureCredentialHelpers(
     container: string,
-    harness: RepoSpec,
     repos: RepoSpec[],
     requireHelper: boolean,
   ): Promise<void> {
-    const helper = `/workspace/${harness.name}/scripts/git-credential-forge`;
+    const helper = '/usr/local/bin/git-credential-forge';
     if (requireHelper) {
       try {
         await this.docker.run(['exec', '--user', 'agent', container, 'test', '-x', helper], 30_000);
       } catch {
         throw new HttpError(
           503,
-          `The Git credential helper is missing at ${helper}; cannot configure push credentials.`,
+          `The Git credential helper is missing at ${helper} in the agent runtime image; rebuild the image.`,
         );
       }
     }
@@ -528,9 +528,10 @@ export class DockerWorkspaceService implements WorkspaceService {
   }
 
   private opencodeConfigContent(repos: RepoSpec[], harness: RepoSpec | null, workspaceDir: string): string {
+    const defaultAgent = this.config.defaultAgent.trim();
     const config: Record<string, unknown> = {
       model: this.config.model,
-      default_agent: this.config.defaultAgent,
+      ...(BUILT_IN_AGENTS.has(defaultAgent) ? { default_agent: defaultAgent } : {}),
       experimental: { mcp_timeout: 15000 },
     };
     const instructions = repos
@@ -546,9 +547,9 @@ export class DockerWorkspaceService implements WorkspaceService {
             url: this.config.forgeMcpUrl,
             oauth: false,
             headers: {
-              'CF-Access-Client-Id': '{file:.secrets/forge-access-client-id}',
-              'CF-Access-Client-Secret': '{file:.secrets/forge-access-client-secret}',
-              'Authorization': 'Bearer {file:.secrets/forge-agent-token}',
+              'CF-Access-Client-Id': '{file:/workspace/.secrets/forge-access-client-id}',
+              'CF-Access-Client-Secret': '{file:/workspace/.secrets/forge-access-client-secret}',
+              'Authorization': 'Bearer {file:/workspace/.secrets/forge-agent-token}',
             },
           },
         },
@@ -565,7 +566,7 @@ export class DockerWorkspaceService implements WorkspaceService {
   ): Promise<WorkspaceView> {
     const running = state === 'running';
     const repos = repoViewsFromLabels(labels);
-    const repoFullName = labels['forge.agent.repo'] ?? repos[0]?.fullName ?? null;
+    const repoFullName = labels['forge.agent.repo'] ?? null;
     const repoBranch = labels['forge.agent.branch']
       ?? repos.find(repo => repo.fullName === repoFullName)?.branch
       ?? null;
@@ -655,6 +656,9 @@ export class DockerWorkspaceService implements WorkspaceService {
     const password = randomBytes(24).toString('base64url');
     const token = input.gitToken?.trim() || this.config.githubToken;
     const repoViews = repos.map(repoView);
+    const pushTokenConfigured = repos.length > 0
+      && input.secrets !== undefined
+      && Object.prototype.hasOwnProperty.call(input.secrets, 'github-push-token');
 
     await mkdir(workspaceDir, { recursive: true });
     await mkdir(opencodeDir, { recursive: true });
@@ -690,19 +694,17 @@ export class DockerWorkspaceService implements WorkspaceService {
         for (const repo of repos) {
           await this.installPushHook(join(workspaceDir, repo.name));
         }
-        if (harness) {
-          const pushTokenConfigured = input.secrets !== undefined
-            && Object.prototype.hasOwnProperty.call(input.secrets, 'github-push-token');
-          await this.configureCredentialHelpers(container, harness, repos, pushTokenConfigured);
-          await this.linkRepos(container, harness, repos);
-        }
+        await this.configureCredentialHelpers(container, repos, pushTokenConfigured);
+        if (harness) await this.linkRepos(container, harness, repos);
         await this.docker.run(['rm', '-f', container], 30_000);
       }
 
-      if (harness && input.secrets && Object.keys(input.secrets).length > 0) {
-        const secretsDir = join(workspaceDir, harness.name, '.secrets');
-        await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+      const secretsDir = join(workspaceDir, '.secrets');
+      await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+      await chmod(secretsDir, 0o700);
+      if (input.secrets) {
         for (const [secretName, value] of Object.entries(input.secrets)) {
+          if (repos.length === 0 && secretName === 'github-push-token') continue;
           await writeFile(join(secretsDir, secretName), value, { mode: 0o600 });
         }
       }
@@ -732,8 +734,8 @@ export class DockerWorkspaceService implements WorkspaceService {
         '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
         '-e', 'PREVIEW_PORT=5173',
         '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir)}`,
-        ...(harness
-          ? ['-e', `FORGE_GIT_TOKEN_FILE=/workspace/${harness.name}/.secrets/github-push-token`, '-e', 'GIT_TERMINAL_PROMPT=0']
+        ...(pushTokenConfigured
+          ? ['-e', 'FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token', '-e', 'GIT_TERMINAL_PROMPT=0']
           : []),
         '-p', '127.0.0.1::4096',
         '-p', '127.0.0.1::5173',

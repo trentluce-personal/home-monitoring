@@ -28,6 +28,16 @@ function client(overrides: Partial<AgentHostClient> = {}): AgentHostClient {
     start: async () => ({ ...live, status: 'running' }),
     stop: async () => ({ ...live, status: 'stopped', opencodePort: 0, previewPort: 0 }),
     remove: async () => {},
+    logs: async () => ({
+      lines: ['one', 'two'],
+      lineCount: 2,
+      requestedLines: 200,
+      maxLines: 500,
+      maxBytes: 262_144,
+      truncated: false,
+      truncatedBy: null,
+      empty: false,
+    }),
     ...overrides,
   } as unknown as AgentHostClient;
 }
@@ -66,12 +76,82 @@ test('creates and lists a workspace', async () => {
   assert.equal(listed.workspaces[0]?.status, 'running');
 });
 
+test('creates and lists a free-form workspace without repos, harness, GitHub, or push credentials', async () => {
+  const store = new FakeAgentStore();
+  let captured: AgentHostCreateInput | undefined;
+  let tokenCalls = 0;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async input => { captured = input; return { ...live, name: 'free' }; } }),
+    undefined,
+    async () => ({ 'forge-agent-token': 'forge-placeholder', 'github-push-token': 'push-placeholder' }),
+    async () => { tokenCalls += 1; return 'token'; },
+  );
+  const created = await service.create({ name: 'free', repos: [] });
+  assert.deepEqual(captured?.repos, []);
+  assert.equal(captured?.harnessRepo, undefined);
+  assert.equal(captured?.taskId, undefined);
+  assert.equal(captured?.taskSlug, undefined);
+  assert.deepEqual(captured?.secrets, { 'forge-agent-token': 'forge-placeholder' });
+  assert.equal(tokenCalls, 0);
+  assert.equal(created.harnessRepoFullName, null);
+  assert.deepEqual(created.repos, []);
+  const stored = store.records.get(liveId);
+  assert.deepEqual(stored?.repos, []);
+  assert.equal(stored?.harnessRepoFullName, null);
+  assert.equal(stored?.taskId, null);
+  const listed = await service.list();
+  assert.equal(listed.workspaces[0]?.id, liveId);
+  assert.deepEqual(listed.workspaces[0]?.repos, []);
+  assert.equal(listed.workspaces[0]?.harnessRepoFullName, null);
+  const started = await service.start(created.id);
+  assert.equal(started.status, 'running');
+  assert.deepEqual(started.repos, []);
+});
+
 test('marks stored workspaces that the agent host no longer knows as missing', async () => {
   const store = new FakeAgentStore();
   store.records.set('missing', record({ id: 'missing', name: 'gone' }));
   const service = createAgentWorkspaceService(store, client());
   const listed = await service.list();
   assert.equal(listed.workspaces.find(item => item.id === 'missing')?.status, 'missing');
+});
+
+test('reads a workspace OpenCode log through the agent host', async () => {
+  const store = new FakeAgentStore();
+  store.records.set(liveId, record({ id: liveId }));
+  let captured: { id: string; lines: number } | null = null;
+  const service = createAgentWorkspaceService(store, client({
+    logs: async (id, lines) => {
+      captured = { id, lines };
+      return {
+        lines: ['ProviderModelNotFoundError'],
+        lineCount: 1,
+        requestedLines: lines,
+        maxLines: 500,
+        maxBytes: 262_144,
+        truncated: false,
+        truncatedBy: null,
+        empty: false,
+      };
+    },
+  }));
+  const log = await service.logs(liveId, 50);
+  assert.deepEqual(captured, { id: liveId, lines: 50 });
+  assert.deepEqual(log.lines, ['ProviderModelNotFoundError']);
+});
+
+test('does not fetch logs for an unknown workspace', async () => {
+  const store = new FakeAgentStore();
+  let called = false;
+  const service = createAgentWorkspaceService(store, client({
+    logs: async () => { called = true; throw new Error('unexpected'); },
+  }));
+  await assert.rejects(
+    () => service.logs('missing', 50),
+    (error: unknown) => error instanceof HttpError && error.status === 404,
+  );
+  assert.equal(called, false);
 });
 
 test('returns a degraded list when the agent host is offline', async () => {
@@ -139,7 +219,7 @@ test('creates a multi-repository workspace and persists the harness', async () =
   assert.deepEqual(created.repos, stored?.repos);
 });
 
-test('keeps the single-repository path and records it as the harness', async () => {
+test('keeps the single-repository path without a harness fallback', async () => {
   const store = new FakeAgentStore();
   let captured: AgentHostCreateInput | undefined;
   const service = createAgentWorkspaceService(store, client({
@@ -153,10 +233,10 @@ test('keeps the single-repository path and records it as the harness', async () 
   assert.deepEqual(stored?.repos, [
     { fullName: 'trentluce-personal/home-monitoring', branch: 'dev', folder: '/workspace/home-monitoring' },
   ]);
-  assert.equal(stored?.harnessRepoFullName, 'trentluce-personal/home-monitoring');
-  assert.equal(stored?.harnessRepoBranch, 'dev');
-  assert.equal(stored?.repoFullName, 'trentluce-personal/home-monitoring');
-  assert.equal(stored?.repoBranch, 'dev');
+  assert.equal(stored?.harnessRepoFullName, null);
+  assert.equal(stored?.harnessRepoBranch, null);
+  assert.equal(stored?.repoFullName, null);
+  assert.equal(stored?.repoBranch, null);
 });
 
 test('rejects duplicate, invalid, and mismatched harness repositories', async () => {
@@ -196,7 +276,7 @@ test('rejects duplicate, invalid, and mismatched harness repositories', async ()
   assert.equal(calls, 0);
 });
 
-test('defaults the harness to application-workbench or the first repository', async () => {
+test('defaults the harness to application-workbench or null', async () => {
   const store = new FakeAgentStore();
   const harnesses: string[] = [];
   const service = createAgentWorkspaceService(store, client({
@@ -210,7 +290,7 @@ test('defaults the harness to application-workbench or the first repository', as
     name: 'workbench',
     repos: [{ fullName: 'a/other' }, { fullName: 'trentluce-personal/application-workbench' }],
   });
-  assert.deepEqual(harnesses, ['a/one', 'trentluce-personal/application-workbench']);
+  assert.deepEqual(harnesses, ['', 'trentluce-personal/application-workbench']);
 });
 
 test('auto-names repeated default agents', async () => {
@@ -360,9 +440,12 @@ test('creates task workspaces on agent/<task>/<slug> branches based on main', as
     branch: `agent/${taskId}/${taskSlug}`,
     baseBranch: 'main',
   }]);
+  assert.equal(captured?.harnessRepo, undefined);
   assert.equal(store.records.get(liveId)?.taskId, taskId);
   assert.equal(store.records.get(liveId)?.taskSlug, taskSlug);
+  assert.equal(store.records.get(liveId)?.harnessRepoFullName, null);
   assert.equal(created.repos[0]?.branch, `agent/${taskId}/${taskSlug}`);
+  assert.equal(created.harnessRepoFullName, null);
 });
 
 test('creates the remote task branch before starting the workspace', async () => {

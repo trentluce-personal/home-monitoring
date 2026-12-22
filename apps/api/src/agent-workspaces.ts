@@ -1,5 +1,5 @@
 import type { AgentWorkspace, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore } from './backlog-store.ts';
-import type { AgentHostClient, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
+import type { AgentHostClient, AgentHostOpencodeLog, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
 import { HttpError } from './validation.ts';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -43,6 +43,8 @@ export interface AgentWorkspaceUpdateInput {
   description?: string;
 }
 
+export type AgentWorkspaceLog = AgentHostOpencodeLog;
+
 export interface AgentWorkspaceCleanupResult {
   id: string;
   taskId: string;
@@ -62,6 +64,7 @@ export interface AgentWorkspaceService {
   start(id: string): Promise<AgentWorkspaceView>;
   stop(id: string): Promise<AgentWorkspaceView>;
   open(id: string): Promise<AgentWorkspaceView>;
+  logs(id: string, lines: number): Promise<AgentWorkspaceLog>;
 }
 
 interface RepoSpec {
@@ -128,7 +131,7 @@ function selectHarness(repos: RepoSpec[], requested: string | undefined, default
     if (!harness) throw new HttpError(400, 'Harness repository must be one of the workspace repositories.');
     return harness;
   }
-  return repos.find(repo => repo.name === 'application-workbench' || repo.fullName === defaultRepo) ?? repos[0]!;
+  return repos.find(repo => repo.name === 'application-workbench' || repo.fullName === defaultRepo) ?? null;
 }
 
 function resolveTask(input: AgentWorkspaceCreateInput): { taskId: string; taskSlug: string; branch: string } | null {
@@ -166,7 +169,7 @@ function liveRepos(live: AgentHostWorkspace, fallback: AgentWorkspaceRepo[]): Ag
 
 function liveHarness(live: AgentHostWorkspace, fallback: AgentWorkspaceRepo | null, repos: AgentWorkspaceRepo[]): AgentWorkspaceRepo | null {
   const harnessFullName = live.harnessRepoFullName?.trim();
-  const fullName = harnessFullName || live.repoFullName || fallback?.fullName || repos[0]?.fullName;
+  const fullName = harnessFullName || live.repoFullName || fallback?.fullName;
   if (!fullName) return null;
   const branch = harnessFullName === fullName && live.harnessRepoBranch
     ? live.harnessRepoBranch
@@ -257,6 +260,11 @@ export function createAgentWorkspaceService(
       }
     },
 
+    async logs(id: string, lines: number) {
+      await requireStore().get(id);
+      return client.logs(id, lines);
+    },
+
     async create(input: AgentWorkspaceCreateInput) {
       if (input.repos !== undefined && !Array.isArray(input.repos)) {
         throw new HttpError(400, 'Repositories must be an array.');
@@ -285,7 +293,10 @@ export function createAgentWorkspaceService(
         for (let index = 2; taken.has(name.toLowerCase()); index += 1) name = `${base}-${index}`;
       }
       const description = validateDescription(input.description);
-      const secrets = secretProvider ? await secretProvider() : {};
+      const allSecrets = secretProvider ? await secretProvider() : {};
+      const secrets = !task && specs.length === 0 && Object.prototype.hasOwnProperty.call(allSecrets, 'github-push-token')
+        ? Object.fromEntries(Object.entries(allSecrets).filter(([name]) => name !== 'github-push-token'))
+        : allSecrets;
       let gitToken: string | undefined;
       if (specs.length && tokenProvider) {
         gitToken = (await tokenProvider().catch(() => '')).trim();

@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 test('Agents chat controls complete their actions against isolated task fixtures', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, context, state, b, emit, openAgents } = await agentsFixture(t, browser);
+  const { page, context, state, b, emit, openAgents, newTask } = await agentsFixture(t, browser);
   const { posts } = state;
   await openAgents();
   const input = page.getByRole('textbox', { name: 'Message the agent' }), composer = page.locator('.agent-composer');
@@ -31,15 +31,15 @@ test('Agents chat controls complete their actions against isolated task fixtures
   await input.fill('Next turn draft'); assert.equal(await b('Send', composer).isDisabled(), true, 'A pending question must block another turn after reconnect'); await input.press('Enter'); assert.equal(await input.inputValue(), 'Next turn draft');
   await page.setViewportSize({ width: 390, height: 844 }); await page.waitForFunction(() => getComputedStyle(document.querySelector('.sidebar')).visibility === 'hidden'); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390); if (process.env.AGENT_QUESTION_CAPTURE) await form.screenshot({ path: process.env.AGENT_QUESTION_CAPTURE }); await b('Dismiss question').click(); await form.waitFor({ state: 'hidden' }); assert.ok(posts.some(([, op]) => op.endsWith('/reject'))); await page.setViewportSize({ width: 1280, height: 900 });
   const side = page.getByRole('complementary', { name: 'Chats', exact: true });
-  await b('Hide chat list').press('Enter'); await b('Show chat list').press('Space'); await b('Refresh chats').click(); await b('New chat', side).click(); await b('First chat', side).click();
+  await b('Hide chat list').press('Enter'); await b('Show chat list').press('Space'); await b('Refresh chats').click(); await b('First chat', side).click();
   await page.getByRole('heading', { name: 'First chat' }).waitFor(); assert.equal(await input.inputValue(), 'Next turn draft');
   await emit('session.status', { sessionID: 's1', status: { type: 'retry' } }); await b('Stop', composer).waitFor(); await emit('session.error', { sessionID: 's1', error: { data: { message: 'Model unavailable' } } }); await page.getByText('Model unavailable').waitFor(); await b('Send', composer).waitFor();
   await page.locator('.agent-reasoning summary').click(); await page.getByText('Fixture detail').waitFor(); await page.locator('.agent-code').hover(); await b('Copy code').click(); await b('Copied').waitFor(); assert.match(await page.evaluate(() => navigator.clipboard.readText()), /let n = 1/);
   // Preview stays beside the chat; terminal lives behind the developer toggle.
   await page.frameLocator('iframe').getByText('Preview ready').waitFor(); await b('Reload').click(); await page.frameLocator('iframe').getByText('Preview ready').waitFor(); assert.ok(state.previewLoads >= 2); const [preview] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: 'Open', exact: true }).click()]); await preview.getByText('Preview ready').waitFor(); await preview.close();
   await b('Developer').click(); await page.getByText('Fixture terminal unavailable').waitFor(); await Promise.all([page.waitForResponse(r => r.url().includes('connect-token') && r.ok()), b('Reconnect').click()]); await page.locator('.xterm').waitFor(); await b('Close terminal').click();
-  // A new chat creates a task-scoped workspace and branch behind the scenes.
-  await b('New chat', side).click();
+  // A new task creates a task-scoped workspace and branch behind the scenes.
+  await newTask();
   await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
   await input.fill('Hello new chat');
   assert.equal(await b('Send', composer).isEnabled(), true, 'A new chat should be ready for a prompt');
@@ -71,6 +71,75 @@ test('Agents shows a friendly state when no preview server is running', async t 
   await page.getByRole('heading', { name: 'No preview server' }).waitFor();
 });
 
+test('Agents opens the read-only OpenCode log with refresh and a line cap', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser);
+  await openAgents();
+  const firstLog = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=200') && response.ok());
+  await b('Logs').click();
+  await firstLog;
+  const panel = page.getByRole('region', { name: 'OpenCode log' });
+  const output = panel.getByLabel('OpenCode log');
+  await output.waitFor();
+  assert.match(await output.innerText(), /ProviderModelNotFoundError/);
+  assert.equal(await panel.getByRole('textbox').count(), 0, 'the log panel is read-only');
+  assert.deepEqual(state.logRequests, [200]);
+
+  const capped = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.getByRole('combobox', { name: 'Log line count' }).selectOption('500');
+  await capped;
+  assert.deepEqual(state.logRequests, [200, 500]);
+
+  const refreshed = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await refreshed;
+  assert.deepEqual(state.logRequests, [200, 500, 500]);
+
+  state.logTruncatedBy = 'lines';
+  const lineNote = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await lineNote;
+  await panel.getByText('Showing the last 2 lines; output is capped at 500 lines.').waitFor();
+
+  state.logTruncatedBy = 'bytes';
+  const byteNote = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await byteNote;
+  await panel.getByText('Showing the last 2 lines; output is capped at 256 KB.').waitFor();
+  state.logTruncatedBy = null;
+
+  state.logs = [];
+  const empty = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await empty;
+  await panel.getByRole('heading', { name: 'No log lines yet' }).waitFor();
+
+  state.failLogs = true;
+  const failed = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500'));
+  await panel.locator('.agent-log-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await failed;
+  await panel.getByRole('heading', { name: 'Log unavailable' }).waitFor();
+  await panel.getByText('OpenCode log not found for this workspace.').waitFor();
+
+  await page.frameLocator('iframe').getByText('Preview ready').waitFor();
+  await b('Close logs', panel).click();
+  await b('Developer').click();
+  await page.getByText('Fixture terminal unavailable').waitFor();
+  await b('Close terminal').click();
+
+  state.logs = ['mobile log line'];
+  state.failLogs = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileOpen = page.waitForResponse(response => response.url().includes('/logs/opencode?lines=500') && response.ok());
+  await b('Logs').click();
+  await mobileOpen;
+  const mobileLog = page.getByRole('region', { name: 'OpenCode log' });
+  await mobileLog.getByLabel('OpenCode log').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await b('Close logs', mobileLog).click();
+});
+
 test('Agents task switcher shows a loading state while tasks load', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
@@ -78,14 +147,14 @@ test('Agents task switcher shows a loading state while tasks load', async t => {
   let release;
   state.heldList = new Promise(resolve => { release = resolve; });
   await openAgents();
-  const trigger = page.getByRole('button', { name: 'Switch task, no task selected' });
+  const trigger = page.getByRole('button', { name: 'Switch chat, no chat selected' });
   await trigger.waitFor();
   await trigger.click();
-  const switcher = page.getByRole('dialog', { name: 'Task switcher' });
-  await switcher.getByText('Loading tasks…').waitFor();
+  const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
+  await switcher.getByText('Loading chats…').waitFor();
   release();
-  await page.getByRole('button', { name: 'Switch task, current first-chat' }).waitFor();
-  await switcher.getByRole('listbox', { name: 'Tasks' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current Task · first-chat' }).waitFor();
+  await switcher.getByRole('listbox', { name: 'Chats and tasks' }).waitFor();
 });
 
 test('Agents exposes task context and an accessible task switcher without a workspace picker', async t => {
@@ -102,7 +171,7 @@ test('Agents exposes task context and an accessible task switcher without a work
     createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z', lastOpenedAt: '2026-12-05T00:00:00Z',
   });
   await openAgents();
-  const trigger = page.getByRole('button', { name: 'Switch task, current first-chat' });
+  const trigger = page.getByRole('button', { name: 'Switch chat, current Task · first-chat' });
   await trigger.waitFor();
   assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
@@ -113,13 +182,13 @@ test('Agents exposes task context and an accessible task switcher without a work
 
   await trigger.click();
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
-  const switcher = page.getByRole('dialog', { name: 'Task switcher' });
+  const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
   await switcher.waitFor();
-  const list = switcher.getByRole('listbox', { name: 'Tasks' });
+  const list = switcher.getByRole('listbox', { name: 'Chats and tasks' });
   const options = list.getByRole('option');
   assert.equal(await options.count(), 2);
-  const current = list.getByRole('option', { name: /first-chat/ });
-  const other = list.getByRole('option', { name: /second-task/ });
+  const current = list.getByRole('option', { name: /Task · first-chat/ });
+  const other = list.getByRole('option', { name: /Task · second-task/ });
   assert.equal(await current.getAttribute('aria-selected'), 'true');
   assert.equal(await other.getAttribute('aria-selected'), 'false');
   await current.getByText('Running', { exact: true }).waitFor();
@@ -127,17 +196,26 @@ test('Agents exposes task context and an accessible task switcher without a work
   await current.getByText('agent/11111111-1111-4111-8111-111111111111/first-chat').waitFor();
   assert.match(await current.locator('.agent-task-option-activity').innerText(), /^Last active /);
   assert.equal(await switcher.getByRole('button', { name: 'New chat' }).count(), 1);
+  assert.equal(await switcher.getByRole('button', { name: 'New task' }).count(), 1);
   assert.equal(await switcher.getByText('__new__').count(), 0);
   assert.ok(await current.evaluate(element => element === document.activeElement), 'the current task starts focused');
 
+  const newChatAction = switcher.getByRole('button', { name: 'New chat' });
+  const newTaskAction = switcher.getByRole('button', { name: 'New task' });
   await page.keyboard.press('End');
   assert.ok(await other.evaluate(element => element === document.activeElement), 'End focuses the last task');
   await page.keyboard.press('Home');
-  assert.ok(await current.evaluate(element => element === document.activeElement), 'Home focuses the first task');
+  assert.ok(await newChatAction.evaluate(element => element === document.activeElement), 'Home focuses the New chat action');
   await page.keyboard.press('ArrowDown');
-  assert.ok(await other.evaluate(element => element === document.activeElement), 'ArrowDown moves to the next task');
+  assert.ok(await newTaskAction.evaluate(element => element === document.activeElement), 'ArrowDown moves to the New task action');
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await current.evaluate(element => element === document.activeElement), 'ArrowDown moves to the first task');
   await page.keyboard.press('ArrowUp');
-  assert.ok(await current.evaluate(element => element === document.activeElement), 'ArrowUp moves back');
+  assert.ok(await newTaskAction.evaluate(element => element === document.activeElement), 'ArrowUp moves back to New task');
+  await page.keyboard.press('ArrowUp');
+  assert.ok(await newChatAction.evaluate(element => element === document.activeElement), 'ArrowUp moves back to New chat');
+  await page.keyboard.press('End');
+  assert.ok(await other.evaluate(element => element === document.activeElement), 'End focuses the last task');
   await page.keyboard.press('Escape');
   await switcher.waitFor({ state: 'hidden' });
   assert.ok(await trigger.evaluate(element => element === document.activeElement), 'Escape returns focus to the trigger');
@@ -159,22 +237,22 @@ test('Agents exposes task context and an accessible task switcher without a work
 
   await trigger.press('ArrowDown');
   await switcher.waitFor();
-  const search = switcher.getByRole('textbox', { name: 'Filter tasks' });
+  const search = switcher.getByRole('textbox', { name: 'Filter chats' });
   await search.fill('second');
   assert.equal(await list.getByRole('option').count(), 1);
-  await page.waitForFunction(() => document.querySelector('.agent-task-option.active .agent-task-option-label')?.textContent === 'second-task');
+  await page.waitForFunction(() => document.querySelector('.agent-task-option.active .agent-task-option-label')?.textContent === 'Task · second-task');
   await search.press('Enter');
   await switcher.waitFor({ state: 'hidden' });
-  const secondTrigger = page.getByRole('button', { name: 'Switch task, current second-task' });
+  const secondTrigger = page.getByRole('button', { name: 'Switch chat, current Task · second-task' });
   await secondTrigger.waitFor();
   assert.equal(await secondTrigger.getAttribute('aria-expanded'), 'false');
 
   await secondTrigger.click();
-  await switcher.getByRole('button', { name: 'New chat' }).click();
+  await switcher.getByRole('button', { name: 'New task' }).click();
   await switcher.waitFor({ state: 'hidden' });
-  const draftTrigger = page.getByRole('button', { name: 'Switch task, no task selected' });
+  const draftTrigger = page.getByRole('button', { name: 'Switch chat, new task' });
   await draftTrigger.waitFor();
-  await draftTrigger.getByText('New chat', { exact: true }).waitFor();
+  await draftTrigger.getByText('New task', { exact: true }).waitFor();
   assert.equal(await page.getByText('__new__').count(), 0);
   assert.equal(await page.getByRole('button', { name: 'New workspace' }).count(), 0);
   assert.equal(await page.getByText('Agent workspace').count(), 0);
@@ -331,11 +409,73 @@ test('Agents shows a sent prompt immediately in a new chat', async t => {
   await page.waitForFunction(() => document.querySelectorAll('.agent-user-text').length === 1);
 });
 
+test('Agents creates and reuses a free-form chat from the sidebar', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, emit, openAgents } = await agentsFixture(t, browser);
+  await openAgents();
+  const side = page.getByRole('complementary', { name: 'Chats', exact: true });
+  const created = page.waitForResponse(response => response.url().endsWith('/api/agents') && response.request().method() === 'POST');
+  await b('New chat', side).click();
+  await created;
+  await side.getByRole('group', { name: 'Second chat' }).waitFor();
+  assert.deepEqual(state.workspaceCreates, [{ name: '', repos: [] }]);
+  const trigger = page.getByRole('button', { name: 'Switch chat, current No task · Free-form' });
+  await trigger.waitFor();
+  await trigger.getByText('No task · Free-form', { exact: true }).waitFor();
+  await trigger.getByText('No repository', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Second chat' }).count(), 1);
+  await trigger.click();
+  const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
+  const list = switcher.getByRole('listbox', { name: 'Chats and tasks' });
+  await list.getByRole('option', { name: /No task · Free-form/ }).waitFor();
+  await list.getByRole('option', { name: /Task · first-chat/ }).waitFor();
+  assert.equal(await switcher.getByRole('button', { name: 'New chat' }).count(), 1);
+  assert.equal(await switcher.getByRole('button', { name: 'New task' }).count(), 1);
+  await page.keyboard.press('Escape');
+  await switcher.waitFor({ state: 'hidden' });
+  await side.getByRole('group', { name: 'Second chat' }).getByText('No task · Free-form').waitFor();
+  await side.getByRole('group', { name: 'First chat' }).getByText('Task · first-chat').waitFor();
+
+  const input = page.getByRole('textbox', { name: 'Message the agent' });
+  await input.fill('Free-form prompt');
+  await Promise.all([page.waitForResponse(response => response.url().includes('/s2/prompt_async')), page.locator('.agent-composer').getByRole('button', { name: 'Send' }).click()]);
+  assert.equal(state.promptDirectories.at(-1), '/workspace');
+  assert.ok(state.posts.some(([, op]) => op === 'session/s2/prompt_async'));
+  await emit('session.idle', { sessionID: 's2' });
+
+  await b('New chat', side).click();
+  await side.getByRole('group', { name: 'Chat 2' }).waitFor();
+  assert.equal(state.workspaceCreates.length, 1);
+  assert.equal(state.sessionsByAgent.agent2.length, 2);
+  assert.deepEqual(state.sessionDirectories, ['/workspace', '/workspace']);
+
+  await side.getByRole('button', { name: 'First chat', exact: true }).click();
+  await page.getByRole('heading', { name: 'First chat' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current Task · first-chat' }).waitFor();
+  await side.getByRole('button', { name: 'Second chat', exact: true }).click();
+  await page.getByRole('heading', { name: 'Second chat' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current No task · Free-form' }).waitFor();
+
+  await b('Task details').click();
+  const drawer = page.getByRole('region', { name: 'Task context' });
+  await drawer.getByText('No task', { exact: true }).waitFor();
+  const newTaskButton = drawer.getByRole('button', { name: 'New task', exact: true });
+  assert.equal(await newTaskButton.getAttribute('title'), 'Starts a separate task; this chat stays free-form.');
+  await newTaskButton.click();
+  await page.getByRole('heading', { name: 'New task' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, new task' }).waitFor();
+  await side.getByRole('group', { name: 'Second chat' }).waitFor();
+  assert.equal(state.workspaceCreates.length, 1);
+  assert.equal(state.sessionsByAgent.agent2.length, 2);
+});
+
 test('Agents creates a task and its branches from the first prompt', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, state, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  const { page, state, b, openAgents, newTask } = await agentsFixture(t, browser, { scene: 'empty' });
   await openAgents();
+  await newTask();
   await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
   const input = page.getByRole('textbox', { name: 'Message the agent' });
   await input.fill('Fix the preview');
@@ -358,10 +498,10 @@ test('Agents creates a task and its branches from the first prompt', async t => 
 test('Agents adds repositories to a new task from task details', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, state, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  const { page, state, b, openAgents, newTask } = await agentsFixture(t, browser, { scene: 'empty' });
   await openAgents();
+  await newTask();
   await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
-  await b('Task details').click();
   const drawer = page.getByRole('region', { name: 'Task context' });
   await drawer.getByText('trentluce-personal/home-monitoring').waitFor();
   await page.waitForFunction(() => document.querySelectorAll('#agent-repo-options option').length === 2);
@@ -387,10 +527,10 @@ test('Agents adds repositories to a new task from task details', async t => {
 test('Agents validates task repositories and can remove them', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  const { page, b, openAgents, newTask } = await agentsFixture(t, browser, { scene: 'empty' });
   await openAgents();
+  await newTask();
   await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
-  await b('Task details').click();
   const drawer = page.getByRole('region', { name: 'Task context' });
   await page.waitForFunction(() => document.querySelectorAll('#agent-repo-options option').length === 2);
   const add = drawer.getByLabel('Add repository');
@@ -411,10 +551,10 @@ test('Agents validates task repositories and can remove them', async t => {
 test('Agents caps task repositories at six', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const { page, b, openAgents } = await agentsFixture(t, browser, { scene: 'empty' });
+  const { page, b, openAgents, newTask } = await agentsFixture(t, browser, { scene: 'empty' });
   await openAgents();
+  await newTask();
   await page.getByRole('heading', { name: 'What should we work on?' }).waitFor();
-  await b('Task details').click();
   const drawer = page.getByRole('region', { name: 'Task context' });
   await page.waitForFunction(() => document.querySelectorAll('#agent-repo-options option').length === 2);
   const add = drawer.getByLabel('Add repository');

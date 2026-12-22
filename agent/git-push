@@ -1,0 +1,81 @@
+#!/bin/sh
+# Safe `git push` wrapper for Forge agents.
+#
+# Canonical source: application-workbench/scripts/git-push.
+# This copy is baked into the agent runtime image so task workspaces do not
+# need a harness repository for push tooling.
+#
+# Rejects force pushes, deletions, mirrors, and pushes to protected branches
+# (main/master/prod). Otherwise it execs `git push` with the original arguments.
+# This wrapper never reads or prints a token; the credential helper does that.
+
+set -u
+
+fail() {
+  printf '%s\n' "git-push: $1" >&2
+  exit 1
+}
+
+is_protected_ref() {
+  refspec=$1
+  case "$refspec" in
+    +*) refspec=${refspec#+} ;;
+  esac
+  case "$refspec" in
+    *:*) dest=${refspec##*:} ;;
+    *) dest=$refspec ;;
+  esac
+  case "$dest" in
+    refs/heads/*) dest=${dest#refs/heads/} ;;
+  esac
+  case "$dest" in
+    main | master | prod) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+case "$branch" in
+  main | master | prod) fail "refusing to push from protected branch '$branch'." ;;
+esac
+
+endopts=0
+seen_remote=0
+for arg in "$@"; do
+  if [ "$endopts" -eq 1 ]; then
+    if is_protected_ref "$arg"; then
+      fail "refusing to push to protected branch: $arg"
+    fi
+    continue
+  fi
+  case "$arg" in
+    --)
+      endopts=1
+      continue
+      ;;
+    --force | --force=* | --force-with-lease | --force-with-lease=* | --mirror | --delete | --all | --branches)
+      fail "refusing unsafe push option: $arg"
+      ;;
+    --*)
+      continue
+      ;;
+    -*)
+      case "$arg" in
+        *f* | *d*) fail "refusing unsafe push option: $arg" ;;
+      esac
+      continue
+      ;;
+  esac
+  if [ "$seen_remote" -eq 0 ]; then
+    seen_remote=1
+    if is_protected_ref "$arg"; then
+      fail "refusing to push to protected branch: $arg"
+    fi
+    continue
+  fi
+  if is_protected_ref "$arg"; then
+    fail "refusing to push to protected branch: $arg"
+  fi
+done
+
+exec git push "$@"

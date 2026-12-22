@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Cpu, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, Square, Star, Terminal as TerminalIcon, User, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Cpu, Eye, EyeOff, ExternalLink, GitBranch, LoaderCircle, LogIn, Maximize2, MessageSquare, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, ScrollText, Search, Send, Square, Star, Terminal as TerminalIcon, User, X } from 'lucide-react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -11,6 +11,7 @@ import {
   agentApi,
   agentWorkspacesApi,
   type AgentWorkspace,
+  type AgentWorkspaceLog,
   type AgentQuestion,
   type OpenCodeMessage,
   type OpenCodePart,
@@ -57,6 +58,14 @@ function taskLabel(workspace: AgentWorkspace): string {
   return workspace.taskSlug || workspace.taskId?.slice(0, 8) || workspace.name;
 }
 
+function contextLabel(workspace: AgentWorkspace): string {
+  return isTaskWorkspace(workspace) ? taskLabel(workspace) : 'No task';
+}
+
+function contextKindLabel(workspace: AgentWorkspace): string {
+  return isTaskWorkspace(workspace) ? `Task · ${taskLabel(workspace)}` : 'No task · Free-form';
+}
+
 function taskStatusLabel(status: AgentStatus): string {
   if (status === 'running') return 'Running';
   if (status === 'stopped') return 'Stopped';
@@ -88,15 +97,17 @@ function taskActivityLabel(workspace: AgentWorkspace): string | null {
   return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisabled, chooseTask, newChat, retry }: {
-  tasks: AgentWorkspace[];
+function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newChatDisabled, newTaskDisabled, chooseWorkspace, newChat, newTask, retry }: {
+  workspaces: AgentWorkspace[];
   selected: AgentWorkspace | null;
   draft: boolean;
   loading: boolean;
   error: string;
   newChatDisabled: boolean;
-  chooseTask: (id: string) => void;
+  newTaskDisabled: boolean;
+  chooseWorkspace: (id: string) => void;
   newChat: () => void;
+  newTask: () => void;
   retry: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -105,17 +116,25 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const newChatRef = useRef<HTMLButtonElement>(null);
+  const newTaskRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef(new Map<string, HTMLLIElement>());
   const listId = useId();
+  const newChatId = '__new_chat__';
+  const newTaskId = '__new_task__';
   const current = draft ? null : selected;
   const currentRepo = current ? repoContext(current) : null;
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return tasks;
-    return tasks.filter(task => [taskLabel(task), taskStatusLabel(task.status), ...workspaceRepos(task).flatMap(repo => [repo.fullName, repo.branch])]
-      .some(value => value.toLowerCase().includes(needle)));
-  }, [tasks, query]);
+    if (!needle) return workspaces;
+    return workspaces.filter(workspace => [
+      contextLabel(workspace),
+      contextKindLabel(workspace),
+      taskStatusLabel(workspace.status),
+      ...workspaceRepos(workspace).flatMap(repo => [repo.fullName, repo.branch]),
+    ].some(value => value.toLowerCase().includes(needle)));
+  }, [workspaces, query]);
+  const rovingIds = useMemo(() => [newChatId, newTaskId, ...filtered.map(workspace => workspace.id)], [filtered, newChatId, newTaskId]);
 
   useEffect(() => {
     if (!open) return;
@@ -137,15 +156,20 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
   }, [open]);
 
   useEffect(() => {
-    if (open && !filtered.some(task => task.id === activeId)) setActiveId(filtered[0]?.id ?? null);
-  }, [open, filtered, activeId]);
+    if (!open) return;
+    if (activeId === newChatId || activeId === newTaskId) return;
+    if (!filtered.some(workspace => workspace.id === activeId)) setActiveId(filtered[0]?.id ?? newChatId);
+  }, [open, filtered, activeId, newChatId, newTaskId]);
+
+  function focusId(id: string | null) {
+    if (id === newChatId) newChatRef.current?.focus();
+    else if (id === newTaskId) newTaskRef.current?.focus();
+    else if (id) optionRefs.current.get(id)?.focus();
+  }
 
   useEffect(() => {
     if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      if (activeId) optionRefs.current.get(activeId)?.focus();
-      else newChatRef.current?.focus();
-    });
+    const frame = requestAnimationFrame(() => focusId(activeId));
     return () => cancelAnimationFrame(frame);
     // Only move focus when the popover opens; navigation focuses explicitly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -153,7 +177,7 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
 
   function openMenu() {
     setQuery('');
-    setActiveId(selected?.id ?? tasks[0]?.id ?? null);
+    setActiveId(draft ? newTaskId : selected?.id ?? workspaces[0]?.id ?? newChatId);
     setOpen(true);
   }
 
@@ -164,26 +188,30 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
 
   function choose(id: string) {
     setOpen(false);
-    chooseTask(id);
+    chooseWorkspace(id);
     triggerRef.current?.focus();
   }
 
-  function startNew() {
+  function startNewChat() {
     setOpen(false);
     newChat();
   }
 
+  function startNewTask() {
+    setOpen(false);
+    newTask();
+  }
+
   function moveActive(direction: 1 | -1 | 'home' | 'end') {
-    if (!filtered.length) return;
-    const index = filtered.findIndex(task => task.id === activeId);
+    const index = rovingIds.findIndex(id => id === activeId);
     let next: number;
     if (direction === 'home') next = 0;
-    else if (direction === 'end') next = filtered.length - 1;
-    else if (index < 0) next = direction > 0 ? 0 : filtered.length - 1;
-    else next = (index + direction + filtered.length) % filtered.length;
-    const task = filtered[next]!;
-    setActiveId(task.id);
-    optionRefs.current.get(task.id)?.focus();
+    else if (direction === 'end') next = rovingIds.length - 1;
+    else if (index < 0) next = direction > 0 ? 0 : rovingIds.length - 1;
+    else next = (index + direction + rovingIds.length) % rovingIds.length;
+    const id = rovingIds[next]!;
+    setActiveId(id);
+    focusId(id);
   }
 
   function onPopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -205,7 +233,9 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
     if (event.key === 'Enter' || (event.key === ' ' && tag !== 'INPUT')) {
       if (tag === 'BUTTON') return;
       event.preventDefault();
-      if (activeId) choose(activeId);
+      if (activeId === newChatId) startNewChat();
+      else if (activeId === newTaskId) startNewTask();
+      else if (activeId) choose(activeId);
     }
   }
 
@@ -216,7 +246,9 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
     }
   }
 
-  const triggerName = current ? `Switch task, current ${taskLabel(current)}` : 'Switch task, no task selected';
+  const triggerName = current
+    ? `Switch chat, current ${contextKindLabel(current)}`
+    : draft ? 'Switch chat, new task' : 'Switch chat, no chat selected';
 
   return (
     <div className="agent-task-switcher" ref={containerRef}>
@@ -224,55 +256,61 @@ function AgentTaskSwitcher({ tasks, selected, draft, loading, error, newChatDisa
         aria-controls={open && filtered.length > 0 ? listId : undefined} aria-label={triggerName}
         onClick={() => { if (open) closeMenu(); else openMenu(); }} onKeyDown={onTriggerKeyDown}>
         <span className="agent-task-trigger-copy">
-          <span className="agent-task-trigger-label">{current ? taskLabel(current) : 'New chat'}</span>
+          <span className="agent-task-trigger-label">{current ? contextKindLabel(current) : draft ? 'New task' : 'New chat'}</span>
           <span className="agent-task-trigger-meta">
             {current ? <>
               <span className={`agent-status ${current.status}`}>{taskStatusLabel(current.status)}</span>
-              {currentRepo && <>
+              {isTaskWorkspace(current) && currentRepo ? <>
                 <span className="agent-task-trigger-repo" title={currentRepo.fullName}>{shortRepoName(currentRepo.fullName)}</span>
                 {currentRepo.branch && <code className="agent-task-trigger-branch" title={currentRepo.branch}>{currentRepo.branch}</code>}
-              </>}
-            </> : <span className="agent-task-trigger-hint">Start a new task</span>}
+              </> : !isTaskWorkspace(current) && <span className="agent-task-trigger-hint">No repository</span>}
+            </> : <span className="agent-task-trigger-hint">{draft ? 'Choose repositories and start a task' : 'Start a new chat'}</span>}
           </span>
         </span>
         <Icon icon={ChevronDown} className={`agent-task-chevron${open ? ' open' : ''}`} />
       </button>
       {open && (
-        <div className="agent-task-popover" role="dialog" aria-label="Task switcher" onKeyDown={onPopoverKeyDown}>
-          <button ref={newChatRef} className="agent-task-new" type="button" disabled={newChatDisabled} onClick={startNew}>
-            <Icon icon={Plus} /><span><strong>New chat</strong><small>Start a task with a new branch</small></span>
-          </button>
-          {tasks.length > 1 && (
+        <div className="agent-task-popover" role="dialog" aria-label="Chat switcher" onKeyDown={onPopoverKeyDown}>
+          <div className="agent-task-new-actions">
+            <button ref={newChatRef} className="agent-task-new" type="button" disabled={newChatDisabled} onFocus={() => setActiveId(newChatId)} onClick={startNewChat}>
+              <Icon icon={Plus} /><span><strong>New chat</strong><small>Chat without a task</small></span>
+            </button>
+            <button ref={newTaskRef} className="agent-task-new secondary" type="button" disabled={newTaskDisabled} onFocus={() => setActiveId(newTaskId)} onClick={startNewTask}>
+              <Icon icon={GitBranch} /><span><strong>New task</strong><small>Choose repositories and create a task</small></span>
+            </button>
+          </div>
+          {workspaces.length > 1 && (
             <label className="agent-task-search">
               <Icon icon={Search} />
-              <input aria-label="Filter tasks" placeholder="Filter tasks" value={query} onChange={event => setQuery(event.target.value)} />
+              <input aria-label="Filter chats" placeholder="Filter chats" value={query} onChange={event => setQuery(event.target.value)} />
             </label>
           )}
-          {loading && tasks.length === 0
-            ? <p className="agent-task-state"><Icon icon={LoaderCircle} className="spin" /> Loading tasks…</p>
+          {loading && workspaces.length === 0
+            ? <p className="agent-task-state"><Icon icon={LoaderCircle} className="spin" /> Loading chats…</p>
             : error
               ? <div className="agent-task-state error" role="alert"><p>{error}</p><button className="text-button" type="button" onClick={retry}>Try again</button></div>
-              : tasks.length === 0
-                ? <p className="agent-task-state">No tasks yet. Start a new chat to create one.</p>
+              : workspaces.length === 0
+                ? <p className="agent-task-state">No chats yet. Start a new chat or task.</p>
                 : filtered.length === 0
-                  ? <p className="agent-task-state">No tasks match “{query.trim()}”.</p>
+                  ? <p className="agent-task-state">No chats match “{query.trim()}”.</p>
                   : (
-                    <ul className="agent-task-list" id={listId} role="listbox" aria-label="Tasks">
-                      {filtered.map(task => {
-                        const repo = repoContext(task);
-                        const activity = taskActivityLabel(task);
-                        const isCurrent = !draft && task.id === selected?.id;
+                    <ul className="agent-task-list" id={listId} role="listbox" aria-label="Chats and tasks">
+                      {filtered.map(workspace => {
+                        const repo = repoContext(workspace);
+                        const activity = taskActivityLabel(workspace);
+                        const isCurrent = !draft && workspace.id === selected?.id;
+                        const task = isTaskWorkspace(workspace);
                         return (
-                          <li key={task.id} id={`${listId}-${task.id}`} ref={element => { if (element) optionRefs.current.set(task.id, element); else optionRefs.current.delete(task.id); }}
+                          <li key={workspace.id} id={`${listId}-${workspace.id}`} ref={element => { if (element) optionRefs.current.set(workspace.id, element); else optionRefs.current.delete(workspace.id); }}
                             role="option" aria-selected={isCurrent} tabIndex={-1}
-                            className={`agent-task-option${isCurrent ? ' current' : ''}${task.id === activeId ? ' active' : ''}`}
-                            onClick={() => choose(task.id)} onMouseEnter={() => setActiveId(task.id)}>
+                            className={`agent-task-option${isCurrent ? ' current' : ''}${workspace.id === activeId ? ' active' : ''}`}
+                            onClick={() => choose(workspace.id)} onMouseEnter={() => setActiveId(workspace.id)} onFocus={() => setActiveId(workspace.id)}>
                             <span className="agent-task-option-head">
-                              <span className="agent-task-option-label">{taskLabel(task)}</span>
-                              <span className={`agent-status ${task.status}`}>{taskStatusLabel(task.status)}</span>
+                              <span className="agent-task-option-label">{contextKindLabel(workspace)}</span>
+                              <span className={`agent-status ${workspace.status}`}>{taskStatusLabel(workspace.status)}</span>
                             </span>
                             <span className="agent-task-option-meta">
-                              {repo ? <>
+                              {task && repo ? <>
                                 <span className="agent-task-option-repo" title={repo.fullName}>{repo.fullName}</span>
                                 {repo.branch && <code title={repo.branch}>{repo.branch}</code>}
                                 {repo.extra > 0 && <span className="agent-task-option-more">+{repo.extra}</span>}
@@ -662,6 +700,7 @@ export function AgentWorkspaces() {
   const taskPanel = useResizablePanel({ id: 'agents-task-details', label: 'task details', defaultSize: 250, minSize: 140, maxSize: 520, axis: 'y', side: 'top', enabled: !isMobile && !taskMaximized });
   const [creating, setCreating] = useState(false);
   const [developer, setDeveloper] = useState(false);
+  const [developerTab, setDeveloperTab] = useState<'terminal' | 'logs'>('terminal');
   const [terminalCollapsed, setTerminalCollapsed] = usePersistentCollapse('agents-terminal', false);
   const [terminalMaximized, setTerminalMaximized] = usePersistentFlag('agents-terminal', 'maximized', false);
   const terminalCollapsedNow = !isMobile && terminalCollapsed;
@@ -702,6 +741,11 @@ export function AgentWorkspaces() {
   const [previewAvailable, setPreviewAvailable] = useState<boolean | null>(null);
   const [terminalKey, setTerminalKey] = useState(0);
   const [terminalError, setTerminalError] = useState('');
+  const [logLines, setLogLines] = useState(200);
+  const [log, setLog] = useState<AgentWorkspaceLog | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
+  const [logError, setLogError] = useState('');
+  const [logKey, setLogKey] = useState(0);
   const [models, setModels] = useState<AgentModel[]>(FALLBACK_DEEPINFRA_MODELS);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsLoaded, setModelsLoaded] = useState(false);
@@ -776,9 +820,16 @@ export function AgentWorkspaces() {
     setTerminalCollapsed(value => !value);
   }
   function toggleDeveloper() {
-    if (!developer) { setDeveloper(true); return; }
+    if (!developer) { setDeveloper(true); setDeveloperTab('terminal'); return; }
+    if (developerTab !== 'terminal') { setDeveloperTab('terminal'); if (!isMobile) setTerminalCollapsed(false); return; }
     if (isMobile) { setDeveloper(false); return; }
     toggleTerminalCollapsed();
+  }
+  function toggleLogs() {
+    if (developer && developerTab === 'logs') { setDeveloper(false); return; }
+    setDeveloper(true);
+    setDeveloperTab('logs');
+    if (!isMobile) setTerminalCollapsed(false);
   }
   function toggleTerminalMaximized() {
     if (terminalCollapsedNow) { setTerminalCollapsed(false); setTerminalMaximized(true); return; }
@@ -789,9 +840,9 @@ export function AgentWorkspaces() {
   }
 
   const tasks = useMemo(() => workspaces.filter(isTaskWorkspace), [workspaces]);
-  const orderedTasks = useMemo(() => [...tasks].sort((a, b) =>
-    (b.lastOpenedAt ?? b.updatedAt ?? '').localeCompare(a.lastOpenedAt ?? a.updatedAt ?? '')), [tasks]);
-  const selected = tasks.find(item => item.id === selectedId) ?? null;
+  const orderedWorkspaces = useMemo(() => [...workspaces].sort((a, b) =>
+    (b.lastOpenedAt ?? b.updatedAt ?? '').localeCompare(a.lastOpenedAt ?? a.updatedAt ?? '')), [workspaces]);
+  const selected = workspaces.find(item => item.id === selectedId) ?? null;
   const selectedFolder = workspaceDirectory(selected);
   const selectedRepos = selected ? workspaceRepos(selected) : [];
   const running = selected?.status === 'running';
@@ -805,7 +856,7 @@ export function AgentWorkspaces() {
     () => [...messages].reverse().find(entry => entry.info.role === 'assistant')?.info.id,
     [messages],
   );
-  const visibleChats = chatIndex.filter(item => tasks.some(task => task.id === item.workspaceId));
+  const visibleChats = chatIndex.filter(item => workspaces.some(workspace => workspace.id === item.workspaceId));
   const composerReady = agentHost.ok && !creating && !creatingChat && (draft || running);
 
   useEffect(() => {
@@ -824,17 +875,12 @@ export function AgentWorkspaces() {
   }, []);
 
   useEffect(() => {
-    if (loading || creating) return;
-    if (tasks.length === 0) {
-      if (!draft) { setDraft(true); setSelectedId(''); }
-      return;
-    }
-    if (!draft && !tasks.some(task => task.id === selectedId)) { setSelectedId(tasks[0]!.id); return; }
-    if (draft && !manualDraft.current && !selectedId) {
-      setDraft(false);
-      setSelectedId(tasks[0]!.id);
-    }
-  }, [tasks, loading, selectedId, draft, creating]);
+    if (loading || creating || draft) return;
+    if (selectedId && workspaces.some(item => item.id === selectedId)) return;
+    const next = orderedWorkspaces[0];
+    if (next) setSelectedId(next.id);
+    else if (selectedId) setSelectedId('');
+  }, [loading, creating, draft, selectedId, workspaces, orderedWorkspaces]);
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
@@ -844,8 +890,8 @@ export function AgentWorkspaces() {
       setWorkspaces(result.workspaces);
       setAgentHost(result.agentHost);
       void (async () => {
-        const runningTasks = result.workspaces.filter(item => isTaskWorkspace(item) && item.status === 'running');
-        const lists = await Promise.all(runningTasks.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
+        const runningWorkspaces = result.workspaces.filter(item => item.status === 'running');
+        const lists = await Promise.all(runningWorkspaces.map(async workspace => ({ workspace, sessions: await listWorkspaceSessions(workspace) })));
         const index = lists
           .flatMap(({ workspace, sessions: list }) => list.map(session => ({ workspaceId: workspace.id, session })))
           .sort((a, b) => sessionUpdated(b.session) - sessionUpdated(a.session));
@@ -1177,7 +1223,7 @@ export function AgentWorkspaces() {
   }, [selected?.id, running, previewVisible, previewKey]);
 
   useEffect(() => {
-    if (!selected || !running || !developer) return;
+    if (!selected || !running || !developer || developerTab !== 'terminal') return;
     const container = terminalRef.current;
     if (!container) return;
     let disposed = false;
@@ -1235,7 +1281,32 @@ export function AgentWorkspaces() {
       if (ptyId) void agentApi.removePty(selected.id, ptyId).catch(() => {});
       term.dispose();
     };
-  }, [selected?.id, selectedFolder, running, developer, terminalKey]);
+  }, [selected?.id, selectedFolder, running, developer, developerTab, terminalKey]);
+
+  useEffect(() => {
+    setLog(null);
+    setLogError('');
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (!selected || !developer || developerTab !== 'logs') return;
+    let cancelled = false;
+    setLogLoading(true);
+    setLogError('');
+    agentWorkspacesApi.logs(selected.id, logLines)
+      .then(result => {
+        if (!cancelled) setLog(result.log);
+      })
+      .catch(cause => {
+        if (cancelled) return;
+        setLog(null);
+        setLogError(messageOf(cause, 'Could not load the OpenCode log.'));
+      })
+      .finally(() => {
+        if (!cancelled) setLogLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [selected?.id, developer, developerTab, logLines, logKey]);
 
   async function start(id: string) {
     setBusy(id);
@@ -1347,7 +1418,57 @@ export function AgentWorkspaces() {
     setRepoError('');
   }
 
-  function newChat() {
+  async function newChat() {
+    if (!agentHost.ok || creatingChat || creating) return;
+    const pendingPrompt = prompt;
+    ++conversation.current;
+    setCreatingChat(true);
+    setActionError('');
+    try {
+      let workspace = workspaces.find(item => !isTaskWorkspace(item) && workspaceRepos(item).length === 0);
+      if (!workspace) {
+        const created = await agentWorkspacesApi.create({ name: '', repos: [] });
+        workspace = created.workspace;
+        setWorkspaces(current => [workspace!, ...current.filter(item => item.id !== workspace!.id)]);
+      }
+      if (workspace.status !== 'running') {
+        const started = await agentWorkspacesApi.start(workspace.id);
+        workspace = started.workspace;
+        setWorkspaces(current => current.map(item => item.id === workspace!.id ? workspace! : item));
+      }
+      const directory = workspaceDirectory(workspace);
+      const session = await agentApi.createSession(workspace.id, directory);
+      manualDraft.current = false;
+      skipLoad.current = { workspaceId: workspace.id, sessionId: session.id };
+      setDraft(false);
+      setSelectedId(workspace.id);
+      setSessionId(session.id);
+      setSessions([session]);
+      setChatIndex(current => [{ workspaceId: workspace!.id, session }, ...current.filter(item => !(item.workspaceId === workspace!.id && item.session.id === session.id))]);
+      setMessages([]);
+      updatePending(null);
+      setChatError('');
+      setStreaming(false);
+      setChatDirectory(directory);
+      setTaskDrawerOpen(false);
+      setDeveloper(false);
+      setMobilePreviewOpen(false);
+      setPreviewAvailable(null);
+      followMessages.current = true;
+      focusComposer.current = true;
+      if (pendingPrompt) {
+        draftByChat.current.set(JSON.stringify([workspace.id, session.id]), pendingPrompt);
+        setPrompt(pendingPrompt);
+      }
+      lastChat.current.set(workspace.id, session.id);
+    } catch (cause) {
+      setActionError(messageOf(cause, 'Could not start a new chat.'));
+    } finally {
+      setCreatingChat(false);
+    }
+  }
+
+  function newTask() {
     ++conversation.current;
     manualDraft.current = true;
     if (prompt) draftByChat.current.set(JSON.stringify(['draft', '']), prompt);
@@ -1360,7 +1481,10 @@ export function AgentWorkspaces() {
     setStreaming(false);
     setChatDirectory(undefined);
     setDraftTaskId(crypto.randomUUID());
-    setTaskDrawerOpen(false);
+    setDraftRepos([defaultRepo]);
+    setRepoInput('');
+    setRepoError('');
+    setTaskDrawerOpen(true);
     setDeveloper(false);
     setMobilePreviewOpen(false);
     setPreviewAvailable(null);
@@ -1368,12 +1492,12 @@ export function AgentWorkspaces() {
     focusComposer.current = true;
   }
 
-  function chooseTask(id: string) {
-    const task = tasks.find(item => item.id === id);
-    if (!task) return;
+  function chooseWorkspace(id: string) {
+    const workspace = workspaces.find(item => item.id === id);
+    if (!workspace) return;
     manualDraft.current = false;
     setDraft(false);
-    setSelectedId(task.id);
+    setSelectedId(workspace.id);
     setTaskDrawerOpen(false);
     setMobilePreviewOpen(false);
   }
@@ -1431,7 +1555,7 @@ export function AgentWorkspaces() {
 
   async function deleteChat(workspaceId: string, id: string) {
     if (busy) return;
-    const workspace = tasks.find(item => item.id === workspaceId);
+    const workspace = workspaces.find(item => item.id === workspaceId);
     if (!workspace) return;
     const directory = workspaceDirectory(workspace);
     setBusy(workspaceId);
@@ -1653,7 +1777,7 @@ export function AgentWorkspaces() {
     </>
   );
 
-  const taskContext = draft || !selected ? (
+  const taskContext = draft ? (
     <div className="agent-task-draft">
       <div className="agent-task-field"><span>Task ID</span><code>{draftTaskId}</code></div>
       <div className="agent-task-field">
@@ -1678,7 +1802,7 @@ export function AgentWorkspaces() {
         <p className="agent-task-hint">Branches are created automatically when you send the first message.</p>
       </div>
     </div>
-  ) : (
+  ) : selected && isTaskWorkspace(selected) ? (
     <div className="agent-task-existing">
       <div className="agent-task-field"><span>Task ID</span><code>{selected.taskId}</code></div>
       <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
@@ -1697,6 +1821,23 @@ export function AgentWorkspaces() {
         <button className="button secondary" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
           <Icon icon={GitBranch} /> Merge / clean up
         </button>
+      </div>
+    </div>
+  ) : selected ? (
+    <div className="agent-task-existing">
+      <div className="agent-task-field"><span>Task</span><strong>No task</strong></div>
+      <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
+      <p className="agent-task-hint">Free-form chats have no task or repository.</p>
+      <div className="agent-task-actions">
+        <button className="button secondary" type="button" title="Starts a separate task; this chat stays free-form." aria-description="Starts a separate task; this chat stays free-form." onClick={newTask}><Icon icon={Plus} /> New task</button>
+      </div>
+    </div>
+  ) : (
+    <div className="agent-task-existing">
+      <div className="agent-task-field"><span>Chat</span><strong>No chat selected</strong></div>
+      <p className="agent-task-hint">Start a free-form chat or create a task.</p>
+      <div className="agent-task-actions">
+        <button className="button secondary" type="button" disabled={creatingChat || !agentHost.ok} onClick={() => void newChat()}><Icon icon={Plus} /> New chat</button>
       </div>
     </div>
   );
@@ -1719,9 +1860,9 @@ export function AgentWorkspaces() {
           {loading ? <div className="agent-list-loading"><Icon icon={LoaderCircle} className="spin" /> Loading</div>
             : visibleChats.length === 0 ? <div className="agent-list-empty">No chats yet.</div>
               : visibleChats.map(({ workspaceId, session: chat }) => {
-                const workspace = tasks.find(item => item.id === workspaceId);
+                const workspace = workspaces.find(item => item.id === workspaceId);
                 const isActive = workspaceId === selectedId && chat.id === sessionId;
-                return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} active={isActive}
+                return <AgentChatRow key={`${workspaceId}:${chat.id}`} title={displayTitle(chat.title)} workspaceLabel={workspace ? contextKindLabel(workspace) : undefined} active={isActive}
                   disabled={!!busy || creatingChat || chatLoading || (isActive && (sending || streaming || questions.length > 0))}
                   select={() => openChat(workspaceId, chat.id)} remove={() => deleteChat(workspaceId, chat.id)} rename={async title => {
                     const updated = await agentApi.renameSession(workspaceId, chat.id, title, workspaceDirectory(workspace));
@@ -1737,17 +1878,19 @@ export function AgentWorkspaces() {
         <header className="agent-main-head">
           {!listOpen && <button ref={listToggleRef} className="icon-button" type="button" aria-label="Show chat list" title="Show list" onClick={() => toggleList(false)}><Icon icon={PanelLeftOpen} /></button>}
           <div className="agent-main-title">
-            <h2>{draft ? 'New chat' : currentTitle || 'New chat'}</h2>
+            <h2>{draft ? 'New task' : currentTitle || 'New chat'}</h2>
             {draft ? <span className="agent-status draft">New task</span> : selected && <span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span>}
           </div>
           <div className="agent-main-actions">
-            <AgentTaskSwitcher tasks={orderedTasks} selected={selected} draft={draft || !selectedId} loading={loading} error={error}
-              newChatDisabled={creatingChat || creating || !agentHost.ok} chooseTask={chooseTask} newChat={newChat} retry={() => void load()} />
+            <AgentTaskSwitcher workspaces={orderedWorkspaces} selected={selected} draft={draft} loading={loading} error={error}
+              newChatDisabled={creatingChat || creating || !agentHost.ok} newTaskDisabled={creatingChat || creating || !agentHost.ok}
+              chooseWorkspace={chooseWorkspace} newChat={() => void newChat()} newTask={newTask} retry={() => void load()} />
             <AgentModelSelector models={models} currentKey={modelKey(selectedModel)} favorites={modelFavorites}
               loading={modelsLoading} error={modelsError} onSelect={selectModel} onToggleFavorite={toggleModelFavorite}
               onRetry={() => setModelsKey(key => key + 1)} />
             <button className="button secondary" type="button" aria-expanded={taskDrawerOpen} aria-controls="agent-task-drawer" onClick={toggleTaskDrawer}><Icon icon={GitBranch} /> Task details</button>
-            <button className={`button secondary agent-developer-toggle${developer ? ' active' : ''}`} type="button" aria-pressed={developer} aria-expanded={developer} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-developer-toggle${developer && developerTab === 'terminal' ? ' active' : ''}`} type="button" aria-pressed={developer && developerTab === 'terminal'} aria-expanded={developer && developerTab === 'terminal'} aria-controls="agent-terminal-panel" onClick={toggleDeveloper}><Icon icon={TerminalIcon} /> Developer</button>
+            <button className={`button secondary agent-logs-toggle${developer && developerTab === 'logs' ? ' active' : ''}`} type="button" aria-pressed={developer && developerTab === 'logs'} aria-expanded={developer && developerTab === 'logs'} aria-controls="agent-terminal-panel" onClick={toggleLogs}><Icon icon={ScrollText} /> Logs</button>
             <button className={`button secondary agent-preview-toggle${previewOpen ? ' active' : ''}`} type="button" aria-label={previewOpen ? 'Hide preview' : 'Preview'} aria-pressed={previewOpen} aria-controls="agent-preview-panel" onClick={togglePreview}><Icon icon={previewOpen ? EyeOff : Eye} /><span className="agent-preview-toggle-label">{previewOpen ? 'Hide preview' : 'Preview'}</span></button>
           </div>
         </header>
@@ -1837,20 +1980,66 @@ export function AgentWorkspaces() {
           </aside>
         </div>
         {developer && (
-          <section id="agent-terminal-panel" className={`agent-terminal-drawer${terminalCollapsedNow ? ' collapsed' : ''}${terminalMaximizedNow ? ' maximized' : ''}`} aria-label="Terminal" style={!isMobile && !terminalCollapsedNow && !terminalMaximizedNow ? { height: terminalPanel.size, maxHeight: 'none' } : undefined}>
+          <section id="agent-terminal-panel" className={`agent-terminal-drawer${terminalCollapsedNow ? ' collapsed' : ''}${terminalMaximizedNow ? ' maximized' : ''}`} aria-label={developerTab === 'logs' ? 'OpenCode log' : 'Terminal'} style={!isMobile && !terminalCollapsedNow && !terminalMaximizedNow ? { height: terminalPanel.size, maxHeight: 'none' } : undefined}>
             {!isMobile && !terminalCollapsedNow && !terminalMaximizedNow && <PanelResizeHandle side="top" separator={terminalPanel.separatorProps} />}
             <div className="agent-terminal-head">
-              <strong><Icon icon={TerminalIcon} /> Terminal</strong>
+              <div className="agent-developer-tabs" role="tablist" aria-label="Developer panel">
+                <button className={`agent-developer-tab${developerTab === 'terminal' ? ' active' : ''}`} type="button" role="tab" aria-selected={developerTab === 'terminal'} aria-controls="agent-terminal-body" onClick={() => { setDeveloperTab('terminal'); if (!isMobile) setTerminalCollapsed(false); }}><Icon icon={TerminalIcon} /> Terminal</button>
+                <button className={`agent-developer-tab${developerTab === 'logs' ? ' active' : ''}`} type="button" role="tab" aria-selected={developerTab === 'logs'} aria-controls="agent-opencode-log" onClick={() => { setDeveloperTab('logs'); if (!isMobile) setTerminalCollapsed(false); }}><Icon icon={ScrollText} /> Logs</button>
+              </div>
               <div className="agent-terminal-actions">
-                {!isMobile && <button className="icon-button" type="button" aria-label={terminalCollapsedNow ? 'Expand terminal' : 'Collapse terminal'} title={terminalCollapsedNow ? 'Expand' : 'Collapse'} aria-expanded={!terminalCollapsedNow} aria-controls="agent-terminal-body" onClick={toggleTerminalCollapsed}><Icon icon={terminalCollapsedNow ? ChevronUp : ChevronDown} /></button>}
-                {!isMobile && <button className="icon-button" type="button" aria-label={terminalMaximizedNow ? 'Restore terminal' : 'Maximize terminal'} title={terminalMaximizedNow ? 'Restore' : 'Maximize'} onClick={toggleTerminalMaximized}><Icon icon={terminalMaximizedNow ? Minimize2 : Maximize2} /></button>}
-                <button className="icon-button" type="button" aria-label="Close terminal" title="Close" onClick={closeTerminal}><Icon icon={X} /></button>
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalCollapsedNow ? `Expand ${developerTab}` : `Collapse ${developerTab}`} title={terminalCollapsedNow ? 'Expand' : 'Collapse'} aria-expanded={!terminalCollapsedNow} aria-controls={developerTab === 'terminal' ? 'agent-terminal-body' : 'agent-opencode-log'} onClick={toggleTerminalCollapsed}><Icon icon={terminalCollapsedNow ? ChevronUp : ChevronDown} /></button>}
+                {!isMobile && <button className="icon-button" type="button" aria-label={terminalMaximizedNow ? `Restore ${developerTab}` : `Maximize ${developerTab}`} title={terminalMaximizedNow ? 'Restore' : 'Maximize'} onClick={toggleTerminalMaximized}><Icon icon={terminalMaximizedNow ? Minimize2 : Maximize2} /></button>}
+                <button className="icon-button" type="button" aria-label={developerTab === 'logs' ? 'Close logs' : 'Close terminal'} title="Close" onClick={closeTerminal}><Icon icon={X} /></button>
               </div>
             </div>
-            {terminalError && !terminalCollapsedNow && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
-            {!selected || !running
-              ? (!terminalCollapsedNow && <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div>)
-              : <div id="agent-terminal-body" className="agent-terminal-body" ref={terminalRef} hidden={terminalCollapsedNow} />}
+            {developerTab === 'terminal' ? (
+              <>
+                {terminalError && !terminalCollapsedNow && <div className="error-banner" role="alert"><p>{terminalError}</p><button className="text-button" onClick={() => setTerminalKey(key => key + 1)}>Reconnect</button></div>}
+                {!selected || !running
+                  ? (!terminalCollapsedNow && <div className="state-panel agent-empty"><h2>Terminal unavailable</h2><p>Start the task to open a terminal.</p></div>)
+                  : <div id="agent-terminal-body" className="agent-terminal-body" ref={terminalRef} hidden={terminalCollapsedNow} />}
+              </>
+            ) : (
+              <div id="agent-opencode-log" className="agent-log-body" hidden={terminalCollapsedNow}>
+                <div className="agent-log-toolbar">
+                  <span className="agent-log-title"><Icon icon={ScrollText} /> OpenCode log</span>
+                  <span className="agent-log-hint">Read-only</span>
+                  <span className="agent-log-spacer" />
+                  <label className="agent-log-lines">
+                    <span>Lines</span>
+                    <select aria-label="Log line count" value={logLines} onChange={event => setLogLines(Number(event.target.value))} disabled={logLoading}>
+                      <option value={100}>100</option>
+                      <option value={200}>200</option>
+                      <option value={500}>500</option>
+                    </select>
+                  </label>
+                  <button className="button secondary" type="button" disabled={!selected || logLoading} onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} className={logLoading ? 'spin' : ''} /> Refresh</button>
+                </div>
+                {!selected ? (
+                  <div className="state-panel agent-empty"><h2>No log selected</h2><p>Select a task to view its OpenCode log.</p></div>
+                ) : logError ? (
+                  <div className="state-panel agent-empty" role="alert"><h2>Log unavailable</h2><p>{logError}</p><button className="button secondary" type="button" onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} /> Try again</button></div>
+                ) : logLoading && !log ? (
+                  <div className="state-panel agent-empty"><Icon icon={LoaderCircle} className="spin" /><p>Loading log…</p></div>
+                ) : log && log.lines.length > 0 ? (
+                  <>
+                    <pre className="agent-log-output" aria-label="OpenCode log">{log.lines.join('\n')}</pre>
+                    {log.truncated && (
+                      <p className="agent-log-note">
+                        {log.truncatedBy === 'bytes'
+                          ? `Showing the last ${log.lineCount} lines; output is capped at ${Math.round(log.maxBytes / 1024)} KB.`
+                          : log.truncatedBy === 'lines'
+                            ? `Showing the last ${log.lineCount} lines; output is capped at ${log.maxLines} lines.`
+                            : `Showing the last ${log.lineCount} lines; output is truncated.`}
+                      </p>
+                    )}
+                  </>
+                ) : log ? (
+                  <div className="state-panel agent-empty"><h2>No log lines yet</h2><p>The workspace has not written an OpenCode log.</p><button className="button secondary" type="button" onClick={() => setLogKey(key => key + 1)}><Icon icon={RefreshCw} /> Refresh</button></div>
+                ) : null}
+              </div>
+            )}
           </section>
         )}
       </section>

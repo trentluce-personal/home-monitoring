@@ -12,8 +12,8 @@ service user, and uses passwordless `sudo -n` for systemd.
 
 After the app and UI verify, it streams the recorded agent image to the
 `agent-host` machine, retags `forge-agent-runtime:latest`, restarts
-`agent-host.service`, and verifies `/healthz`; any failure restores the previous
-`latest` tag and restarts the service.
+`agent-host.service`, and verifies authenticated `/healthz`; any failure
+restores the previous `latest` tag and restarts the service.
 """
 import datetime
 import http.client
@@ -56,9 +56,20 @@ def agent_ssh(*args):
                           capture_output=True, text=True)
 
 
-def agent_ssh_or_fail(*args):
+def agent_ssh_or_fail(*args, input=None):
     return subprocess.run(agent_ssh_command() + list(args),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, input=input)
+
+
+def agent_host_token():
+    token = os.getenv('AGENT_HOST_TOKEN')
+    if not token:
+        token = d.read_env_value(d.PROD_FORGE_ENV, 'AGENT_HOST_TOKEN')
+    require(token.strip() != '',
+            'AGENT_HOST_TOKEN is missing; set it or add it to ' + d.PROD_FORGE_ENV)
+    require(not any(ord(char) < 32 or ord(char) == 127 for char in token),
+            'AGENT_HOST_TOKEN contains control characters')
+    return token
 
 
 def agent_image_id(tag):
@@ -88,9 +99,12 @@ def load_agent_image(tag):
 
 
 def wait_agent_health(attempts=30):
+    token = agent_host_token()
+    remote = ("bash -c 'read -r token; curl -fsS -H \"Authorization: Bearer $token\" "
+              "http://127.0.0.1:" + str(AGENT_HOST_PORT) + "/healthz'")
     last = None
     for _ in range(attempts):
-        result = agent_ssh_or_fail('curl', '-fsS', 'http://127.0.0.1:' + str(AGENT_HOST_PORT) + '/healthz')
+        result = agent_ssh_or_fail(remote, input=token + '\n')
         if result.returncode == 0:
             try:
                 payload = json.loads(result.stdout)
@@ -202,8 +216,13 @@ def backend_install(stage):
         result = subprocess.run(['mise', 'exec', '--', 'npm', 'ci', '--omit=dev'], cwd=PROD_ROOT,
                                 env=install_env(), check=False, capture_output=True, text=True)
         require(result.returncode == 0, 'npm ci failed: ' + (result.stderr or result.stdout)[-2000:])
+        d.ensure_prod_hostops_wiring()
     finally:
         d.sudo_run(['systemctl', 'start', 'forge.service'])
+    d.verify_prod_hostops_wiring()
+    hostops_health = d.wait_hostops_health()
+    mcp_health = d.restart_prod_mcp()
+    return {'hostopsHealth': hostops_health, 'mcpHealth': mcp_health}
 
 
 def verify_prod(doc, ui_id):
@@ -240,7 +259,7 @@ def execute(aid, base, doc, ui_id, current_ui):
             require(release_id(manifest(files)) == ui_id, 'artifact UI bytes differ from the manifest')
             Target(PROD_ROOT, PROD_PORT).run('deploy', current_ui, ui_id, files)
             print('static UI deployed', flush=True)
-            backend_install(stage)
+            services = backend_install(stage)
             print('backend installed', flush=True)
         status = verify_prod(doc, ui_id)
         agent = promote_prod_image(doc)
@@ -254,6 +273,10 @@ def execute(aid, base, doc, ui_id, current_ui):
             subprocess.run(['mv', str(PROD_ROOT), failed], check=True)
             subprocess.run(['tar', '-C', str(PROD_ROOT.parent), '-xzf', backup], check=True)
             d.sudo_run(['systemctl', 'start', 'forge.service'])
+            try:
+                d.restart_prod_mcp()
+            except BaseException as mcp_error:
+                print('MCP RESTART FAILED AFTER RESTORE: ' + str(mcp_error), file=sys.stderr)
             print('restored ' + backup, file=sys.stderr)
         except BaseException as restore_error:
             print('RESTORE FAILED: ' + str(restore_error), file=sys.stderr)
@@ -268,6 +291,8 @@ def execute(aid, base, doc, ui_id, current_ui):
         'promotedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'approvalId': os.getenv('RELEASE_APPROVAL_ID', ''),
         'status': status,
+        'hostopsHealth': services['hostopsHealth'],
+        'mcpHealth': services['mcpHealth'],
         'agentImage': agent,
     }
     (evidence_dir / 'evidence.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')

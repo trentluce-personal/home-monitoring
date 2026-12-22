@@ -200,6 +200,20 @@ function parseAgentModel(payload: Buffer): string | null {
   } catch { return null; }
 }
 
+const MAX_AGENT_LOG_LINES = 500;
+
+function agentLogLines(value: string | null): number {
+  if (value === null || value === '') return 200;
+  if (!/^\d+$/.test(value)) {
+    throw new HttpError(400, `lines must be an integer between 1 and ${MAX_AGENT_LOG_LINES}.`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_AGENT_LOG_LINES) {
+    throw new HttpError(400, `lines must be an integer between 1 and ${MAX_AGENT_LOG_LINES}.`);
+  }
+  return parsed;
+}
+
 function agentSessionCapture(pathname: string, method: string, sessions: AgentSessionService): AgentProxyCapture | undefined {
   const match = /^\/api\/agents\/([0-9a-f-]{36})\/session(?:\/([^/]+))?(\/prompt_async)?$/.exec(pathname);
   if (!match) return undefined;
@@ -942,6 +956,15 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
             ...(typeof input.taskSlug === 'string' ? { taskSlug: input.taskSlug } : {}),
           }),
         });
+        return;
+      }
+      const agentWorkspaceLogMatch = agentWorkspacesEnabled
+        ? /^\/api\/agents\/([0-9a-f-]{36})\/logs\/opencode$/.exec(url.pathname)
+        : null;
+      if (agentWorkspaceLogMatch) {
+        if (method !== 'GET') throw new HttpError(404, 'API route not found.');
+        const lines = agentLogLines(url.searchParams.get('lines'));
+        json(response, 200, { log: await requireAgentWorkspaces().logs(agentWorkspaceLogMatch[1]!, lines) });
         return;
       }
       const agentWorkspaceMatch = agentWorkspacesEnabled
