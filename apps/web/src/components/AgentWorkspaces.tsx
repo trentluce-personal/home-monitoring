@@ -247,7 +247,7 @@ function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newCha
   }
 
   const triggerName = current
-    ? `Switch chat, current ${contextLabel(current)}`
+    ? `Switch chat, current ${contextKindLabel(current)}`
     : draft ? 'Switch chat, new task' : 'Switch chat, no chat selected';
 
   return (
@@ -256,14 +256,14 @@ function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newCha
         aria-controls={open && filtered.length > 0 ? listId : undefined} aria-label={triggerName}
         onClick={() => { if (open) closeMenu(); else openMenu(); }} onKeyDown={onTriggerKeyDown}>
         <span className="agent-task-trigger-copy">
-          <span className="agent-task-trigger-label">{current ? contextLabel(current) : draft ? 'New task' : 'New chat'}</span>
+          <span className="agent-task-trigger-label">{current ? contextKindLabel(current) : draft ? 'New task' : 'New chat'}</span>
           <span className="agent-task-trigger-meta">
             {current ? <>
               <span className={`agent-status ${current.status}`}>{taskStatusLabel(current.status)}</span>
               {isTaskWorkspace(current) && currentRepo ? <>
                 <span className="agent-task-trigger-repo" title={currentRepo.fullName}>{shortRepoName(currentRepo.fullName)}</span>
                 {currentRepo.branch && <code className="agent-task-trigger-branch" title={currentRepo.branch}>{currentRepo.branch}</code>}
-              </> : !isTaskWorkspace(current) && <span className="agent-task-trigger-hint">Free-form chat</span>}
+              </> : !isTaskWorkspace(current) && <span className="agent-task-trigger-hint">No repository</span>}
             </> : <span className="agent-task-trigger-hint">{draft ? 'Choose repositories and start a task' : 'Start a new chat'}</span>}
           </span>
         </span>
@@ -306,7 +306,7 @@ function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newCha
                             className={`agent-task-option${isCurrent ? ' current' : ''}${workspace.id === activeId ? ' active' : ''}`}
                             onClick={() => choose(workspace.id)} onMouseEnter={() => setActiveId(workspace.id)} onFocus={() => setActiveId(workspace.id)}>
                             <span className="agent-task-option-head">
-                              <span className="agent-task-option-label">{contextLabel(workspace)}</span>
+                              <span className="agent-task-option-label">{contextKindLabel(workspace)}</span>
                               <span className={`agent-status ${workspace.status}`}>{taskStatusLabel(workspace.status)}</span>
                             </span>
                             <span className="agent-task-option-meta">
@@ -314,7 +314,7 @@ function AgentTaskSwitcher({ workspaces, selected, draft, loading, error, newCha
                                 <span className="agent-task-option-repo" title={repo.fullName}>{repo.fullName}</span>
                                 {repo.branch && <code title={repo.branch}>{repo.branch}</code>}
                                 {repo.extra > 0 && <span className="agent-task-option-more">+{repo.extra}</span>}
-                              </> : <span className="agent-task-option-repo">{task ? 'No repository' : 'Free-form · no repository'}</span>}
+                              </> : <span className="agent-task-option-repo">No repository</span>}
                             </span>
                             <span className="agent-task-option-activity">{activity ? `Last active ${activity}` : 'No recent activity'}</span>
                             {isCurrent && <Icon icon={Check} className="agent-task-option-check" />}

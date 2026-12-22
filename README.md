@@ -363,7 +363,8 @@ The Agents view is session-first. **New chat** creates or reuses a free-form
 workspace with no repositories, no `taskId`/`taskSlug`, and no harness, then
 creates a session. Free-form workspaces get the workspace `.secrets`/MCP
 credentials but no repo, credential helper, push token, or push env. The sidebar
-and switcher show free-form chats as **No task · Free-form**.
+and switcher show free-form chats as **No task · Free-form** and tasks as
+**Task · <slug>**.
 
 **New task** opens the explicit task flow: choose repositories, then send the
 first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the

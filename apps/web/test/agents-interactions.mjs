@@ -153,7 +153,7 @@ test('Agents task switcher shows a loading state while tasks load', async t => {
   const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
   await switcher.getByText('Loading chats…').waitFor();
   release();
-  await page.getByRole('button', { name: 'Switch chat, current first-chat' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current Task · first-chat' }).waitFor();
   await switcher.getByRole('listbox', { name: 'Chats and tasks' }).waitFor();
 });
 
@@ -171,7 +171,7 @@ test('Agents exposes task context and an accessible task switcher without a work
     createdAt: '2026-12-05T00:00:00Z', updatedAt: '2026-12-05T00:00:00Z', lastOpenedAt: '2026-12-05T00:00:00Z',
   });
   await openAgents();
-  const trigger = page.getByRole('button', { name: 'Switch chat, current first-chat' });
+  const trigger = page.getByRole('button', { name: 'Switch chat, current Task · first-chat' });
   await trigger.waitFor();
   assert.equal(await trigger.getAttribute('aria-haspopup'), 'listbox');
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
@@ -187,8 +187,8 @@ test('Agents exposes task context and an accessible task switcher without a work
   const list = switcher.getByRole('listbox', { name: 'Chats and tasks' });
   const options = list.getByRole('option');
   assert.equal(await options.count(), 2);
-  const current = list.getByRole('option', { name: /first-chat/ });
-  const other = list.getByRole('option', { name: /second-task/ });
+  const current = list.getByRole('option', { name: /Task · first-chat/ });
+  const other = list.getByRole('option', { name: /Task · second-task/ });
   assert.equal(await current.getAttribute('aria-selected'), 'true');
   assert.equal(await other.getAttribute('aria-selected'), 'false');
   await current.getByText('Running', { exact: true }).waitFor();
@@ -240,10 +240,10 @@ test('Agents exposes task context and an accessible task switcher without a work
   const search = switcher.getByRole('textbox', { name: 'Filter chats' });
   await search.fill('second');
   assert.equal(await list.getByRole('option').count(), 1);
-  await page.waitForFunction(() => document.querySelector('.agent-task-option.active .agent-task-option-label')?.textContent === 'second-task');
+  await page.waitForFunction(() => document.querySelector('.agent-task-option.active .agent-task-option-label')?.textContent === 'Task · second-task');
   await search.press('Enter');
   await switcher.waitFor({ state: 'hidden' });
-  const secondTrigger = page.getByRole('button', { name: 'Switch chat, current second-task' });
+  const secondTrigger = page.getByRole('button', { name: 'Switch chat, current Task · second-task' });
   await secondTrigger.waitFor();
   assert.equal(await secondTrigger.getAttribute('aria-expanded'), 'false');
 
@@ -420,15 +420,16 @@ test('Agents creates and reuses a free-form chat from the sidebar', async t => {
   await created;
   await side.getByRole('group', { name: 'Second chat' }).waitFor();
   assert.deepEqual(state.workspaceCreates, [{ name: '', repos: [] }]);
-  const trigger = page.getByRole('button', { name: 'Switch chat, current No task' });
+  const trigger = page.getByRole('button', { name: 'Switch chat, current No task · Free-form' });
   await trigger.waitFor();
-  await trigger.getByText('Free-form chat', { exact: true }).waitFor();
+  await trigger.getByText('No task · Free-form', { exact: true }).waitFor();
+  await trigger.getByText('No repository', { exact: true }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Second chat' }).count(), 1);
   await trigger.click();
   const switcher = page.getByRole('dialog', { name: 'Chat switcher' });
   const list = switcher.getByRole('listbox', { name: 'Chats and tasks' });
-  await list.getByRole('option', { name: /No task/ }).waitFor();
-  await list.getByRole('option', { name: /first-chat/ }).waitFor();
+  await list.getByRole('option', { name: /No task · Free-form/ }).waitFor();
+  await list.getByRole('option', { name: /Task · first-chat/ }).waitFor();
   assert.equal(await switcher.getByRole('button', { name: 'New chat' }).count(), 1);
   assert.equal(await switcher.getByRole('button', { name: 'New task' }).count(), 1);
   await page.keyboard.press('Escape');
@@ -451,10 +452,10 @@ test('Agents creates and reuses a free-form chat from the sidebar', async t => {
 
   await side.getByRole('button', { name: 'First chat', exact: true }).click();
   await page.getByRole('heading', { name: 'First chat' }).waitFor();
-  await page.getByRole('button', { name: 'Switch chat, current first-chat' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current Task · first-chat' }).waitFor();
   await side.getByRole('button', { name: 'Second chat', exact: true }).click();
   await page.getByRole('heading', { name: 'Second chat' }).waitFor();
-  await page.getByRole('button', { name: 'Switch chat, current No task' }).waitFor();
+  await page.getByRole('button', { name: 'Switch chat, current No task · Free-form' }).waitFor();
 
   await b('Task details').click();
   const drawer = page.getByRole('region', { name: 'Task context' });
