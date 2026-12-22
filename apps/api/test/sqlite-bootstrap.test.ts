@@ -75,15 +75,20 @@ async function leaveCommittedWal(t: TestContext, cutover: boolean) {
     process.send('committed');
     process.once('message', () => process.exit(37));`, paths.dbPath],
   { cwd: paths.directory, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
-  t.after(() => { if (child.exitCode === null) child.kill(); });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   const [message] = await Promise.race([
     once(child, 'message'), once(child, 'exit').then(result => assert.fail(`WAL writer exited early: ${result}`)),
   ]);
   assert.equal(message, 'committed');
   async function crash() {
     const exited = once(child, 'exit');
-    child.send('exit');
-    assert.deepEqual(await exited, [37, null]);
+    if (process.platform === 'win32') {
+      child.send('exit');
+      assert.deepEqual(await exited, [37, null]);
+    } else {
+      child.kill('SIGKILL');
+      assert.deepEqual(await exited, [null, 'SIGKILL']);
+    }
   }
   const uri = pathToFileURL(paths.dbPath);
   uri.search = '?immutable=1';
