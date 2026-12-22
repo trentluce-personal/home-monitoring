@@ -292,6 +292,7 @@ AGENT_HOST_TOKEN=... AGENT_WORKSPACE_ROOT=/srv/agents \
 | `PORT` | `3003` | Control-service port |
 | `AGENT_IMAGE` | `forge-agent-runtime:latest` | Workspace runtime image |
 | `AGENT_WORKSPACE_ROOT` | `/srv/agents` | Workspace and OpenCode data root |
+| `AGENT_GLOBAL_CONFIG_ROOT` | `$HOME/.config/opencode` (else `/home/agent/.config/opencode`) | Published config-sync root; mounted read-only into workspaces when it contains `current` |
 | `AGENT_MEMORY_LIMIT` | `2g` | Per-workspace memory cap |
 | `AGENT_CPU_LIMIT` | `1` | Per-workspace CPU cap |
 | `AGENT_PIDS_LIMIT` | `512` | Per-workspace PID cap |
@@ -301,12 +302,38 @@ Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 
 - `GET /healthz`
 - `GET /workspaces`, `POST /workspaces`
-- `GET /workspaces/:id`, `POST /workspaces/:id/start|stop`, `DELETE /workspaces/:id`
+- `GET /workspaces/:id`, `POST /workspaces/:id/start|stop|restart`, `DELETE /workspaces/:id`
 - `GET /workspaces/:id/logs/opencode?lines=200` returns the last OpenCode log
   lines (default 200, hard cap 500 lines / 256 KB) from
   `/srv/agents/<id>/opencode/log/opencode.log`
 - `/api/agents/:id/*` proxies to the workspace OpenCode server (HTTP/SSE/WS) and injects its Basic auth
 - `/preview/:id/*` proxies to the workspace preview server (HTTP/WS)
+
+`POST /workspaces/:id/restart` restarts a running container, re-reads its ports,
+and waits for OpenCode health with the stored workspace password; a stopped
+workspace is returned unchanged and a missing workspace returns 404.
+
+When `AGENT_GLOBAL_CONFIG_ROOT` contains `current` (installed by
+`scripts/config-sync`), the agent-host mounts that directory read-only at
+`/home/agent/.config/opencode` and sets
+`OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode` in the workspace
+container. In that mode `OPENCODE_CONFIG_CONTENT` carries only workspace-specific
+values (`experimental.mcp_timeout` and `instructions` for non-harness
+`AGENTS.md` files); the mounted global config is the single source for `model`,
+`default_agent`, and `mcp`. Without a published global config, the agent-host
+keeps the fallback `model`/`default_agent`/`mcp` injection. Existing containers
+must be recreated to gain the read-only global config mount; restarting a
+container does not add mounts.
+
+While running, agent-host polls `<AGENT_GLOBAL_CONFIG_ROOT>/config-events.jsonl`
+for new `publish`/`rollback` events with `restartRequired: true` (warm or cold
+changes). Each such event marks the workspaces that are running at that moment
+as pending; the watcher restarts a pending workspace only after its OpenCode
+server reports all sessions `idle` and no pending `/question` entries, and it
+retries deferred or failed workspaces on later polls. Stopped workspaces and
+workspaces created after the event are not restarted for that event. Hot-only
+and unchanged events do not restart; the `config-hot-reload` plugin applies hot
+changes in-session. Logs record only workspace id, config version, and status.
 
 The OpenCode log route is read-only and file-based, so it also works while the
 workspace container is stopped. Missing logs return 404 and empty logs return an
@@ -357,6 +384,16 @@ a repo `opencode.json` for the `forge` MCP server; a repo config that references
 relative `.secrets` is still resolved against that repo and must exist, but it
 does not override the injected Forge headers.
 
+The agent-host sets `FORGE_SECRETS_DIR` to `/workspace/.secrets`. At startup
+the runtime entrypoint reads `github-token`, `forge-access-client-id`,
+`forge-access-client-secret`, and `forge-agent-token` from that directory
+(falling back to `/workspace/.secrets` when needed) and exports them to OpenCode
+as `GITHUB_MCP_TOKEN`, `FORGE_ACCESS_CLIENT_ID`, `FORGE_ACCESS_CLIENT_SECRET`,
+and `FORGE_AGENT_TOKEN`; values are never printed. When
+`OPENCODE_CONFIG_SYNC_ROOT` is set, the entrypoint leaves the read-only
+`/home/agent/.config/opencode` mount alone and only creates/chowns the parent
+`.config` directory.
+
 ### Chats and tasks
 
 The Agents view is session-first. **New chat** creates or reuses a free-form
@@ -370,11 +407,13 @@ first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the
 tooling home, and per-repo push configuration. The sidebar and switcher list
 both free-form chats and tasks.
 
-The agent image does not bake the global OpenCode agents/skills; the agent-host
-omits a non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode
-uses its built-in default. This remains part of the separate global-config
-migration. A single chat cannot yet move between free-form and task contexts;
-session/task portability remains a follow-up.
+The agent image does not bake the global OpenCode agents/skills. When a
+published global config is mounted, it supplies the global agents, skills,
+default agent, model, and MCP servers; otherwise the agent-host omits a
+non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode uses
+its built-in default and injects the fallback `model`/`mcp`. A single chat
+cannot yet move between free-form and task contexts; session/task portability
+remains a follow-up.
 
 ### Deploy on `agent-host`
 

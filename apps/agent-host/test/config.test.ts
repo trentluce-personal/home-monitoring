@@ -13,12 +13,32 @@ test('applies defaults', () => {
   assert.equal(config.image, 'forge-agent-runtime:latest');
   assert.equal(config.workspaceRoot, '/srv/agents');
   assert.equal(config.repoCacheRoot, '/srv/agents/_cache');
+  assert.equal(config.globalConfigRoot, '/home/agent/.config/opencode');
   assert.equal(config.memoryLimit, '2g');
   assert.equal(config.cpuLimit, '1');
   assert.equal(config.pidsLimit, 512);
   assert.equal(config.model, 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017');
   assert.equal(config.defaultAgent, 'dispatcher');
   assert.equal(config.forgeMcpUrl, undefined);
+});
+
+test('reads and validates the global config root', () => {
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', HOME: '/home/tester' }).globalConfigRoot,
+    '/home/tester/.config/opencode',
+  );
+  assert.equal(
+    loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_GLOBAL_CONFIG_ROOT: '/srv/opencode/' }).globalConfigRoot,
+    '/srv/opencode',
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_GLOBAL_CONFIG_ROOT: 'relative/config' }),
+    /AGENT_GLOBAL_CONFIG_ROOT/,
+  );
+  assert.throws(
+    () => loadConfig({ AGENT_HOST_TOKEN: 'secret', AGENT_GLOBAL_CONFIG_ROOT: '/srv/bad\u0000config' }),
+    /AGENT_GLOBAL_CONFIG_ROOT/,
+  );
 });
 
 test('reads the model and default agent from the environment', () => {

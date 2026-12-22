@@ -12,24 +12,69 @@ if [[ -z "${OPENCODE_SERVER_PASSWORD:-}" ]]; then
   exit 1
 fi
 
-install -d -o "$AGENT_USER" -g "$AGENT_USER" \
-  "$WORKSPACE_DIR" \
-  "$AGENT_HOME/.local/share/opencode" \
-  "$AGENT_HOME/.local/state/opencode" \
-  "$AGENT_HOME/.config/opencode" \
-  "$AGENT_HOME/.cache/opencode"
-chown -R "$AGENT_USER:$AGENT_USER" \
-  "$WORKSPACE_DIR" \
-  "$AGENT_HOME/.local" \
-  "$AGENT_HOME/.config" \
-  "$AGENT_HOME/.cache"
+if [[ -n "${OPENCODE_CONFIG_SYNC_ROOT:-}" ]]; then
+  install -d -o "$AGENT_USER" -g "$AGENT_USER" \
+    "$WORKSPACE_DIR" \
+    "$AGENT_HOME/.local/share/opencode" \
+    "$AGENT_HOME/.local/state/opencode" \
+    "$AGENT_HOME/.cache/opencode"
+  # The global config is a read-only bind mount at .config/opencode. Only
+  # create and own the parent directory, never recurse into the mount.
+  install -d -o "$AGENT_USER" -g "$AGENT_USER" "$AGENT_HOME/.config"
+  chown "$AGENT_USER:$AGENT_USER" "$AGENT_HOME/.config"
+  chown -R "$AGENT_USER:$AGENT_USER" \
+    "$WORKSPACE_DIR" \
+    "$AGENT_HOME/.local" \
+    "$AGENT_HOME/.cache"
+else
+  install -d -o "$AGENT_USER" -g "$AGENT_USER" \
+    "$WORKSPACE_DIR" \
+    "$AGENT_HOME/.local/share/opencode" \
+    "$AGENT_HOME/.local/state/opencode" \
+    "$AGENT_HOME/.config/opencode" \
+    "$AGENT_HOME/.cache/opencode"
+  chown -R "$AGENT_USER:$AGENT_USER" \
+    "$WORKSPACE_DIR" \
+    "$AGENT_HOME/.local" \
+    "$AGENT_HOME/.config" \
+    "$AGENT_HOME/.cache"
+fi
 
 cd "$WORKSPACE_DIR"
 echo "agent-runtime: workspace=$WORKSPACE_DIR opencode=0.0.0.0:$OPENCODE_PORT preview=0.0.0.0:$PREVIEW_PORT"
 
+OPENCODE_ENV=(
+  "HOME=$AGENT_HOME"
+  "PATH=$AGENT_HOME/.opencode/bin:$AGENT_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  "OPENCODE_SERVER_PASSWORD=$OPENCODE_SERVER_PASSWORD"
+  "PREVIEW_PORT=$PREVIEW_PORT"
+)
+
+if [[ -n "${OPENCODE_CONFIG_SYNC_ROOT:-}" ]]; then
+  OPENCODE_ENV+=("OPENCODE_CONFIG_SYNC_ROOT=$OPENCODE_CONFIG_SYNC_ROOT")
+fi
+
+if [[ -n "${FORGE_SECRETS_DIR:-}" ]]; then
+  for entry in \
+    "GITHUB_MCP_TOKEN:github-token" \
+    "FORGE_ACCESS_CLIENT_ID:forge-access-client-id" \
+    "FORGE_ACCESS_CLIENT_SECRET:forge-access-client-secret" \
+    "FORGE_AGENT_TOKEN:forge-agent-token"; do
+    env_name="${entry%%:*}"
+    file_name="${entry#*:}"
+    value=""
+    if [[ -r "$FORGE_SECRETS_DIR/$file_name" ]]; then
+      value="$(<"$FORGE_SECRETS_DIR/$file_name")"
+    fi
+    if [[ -z "$value" && -r "$WORKSPACE_DIR/.secrets/$file_name" ]]; then
+      value="$(<"$WORKSPACE_DIR/.secrets/$file_name")"
+    fi
+    if [[ -n "$value" ]]; then
+      OPENCODE_ENV+=("$env_name=$value")
+    fi
+  done
+fi
+
 exec runuser -u "$AGENT_USER" -- env \
-  HOME="$AGENT_HOME" \
-  PATH="$AGENT_HOME/.opencode/bin:$AGENT_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-  OPENCODE_SERVER_PASSWORD="$OPENCODE_SERVER_PASSWORD" \
-  PREVIEW_PORT="$PREVIEW_PORT" \
+  "${OPENCODE_ENV[@]}" \
   opencode serve --hostname 0.0.0.0 --port "$OPENCODE_PORT"
