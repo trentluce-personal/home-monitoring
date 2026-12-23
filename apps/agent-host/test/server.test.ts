@@ -18,6 +18,7 @@ const config: AgentHostConfig = {
   image: 'image',
   workspaceRoot: '/tmp/agent-host-test',
   repoCacheRoot: '/tmp/agent-host-test/_cache',
+  globalConfigRoot: '/tmp/agent-host-test/global-config',
   memoryLimit: '1g',
   cpuLimit: '1',
   pidsLimit: 128,
@@ -46,6 +47,7 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     create: async () => view,
     start: async () => view,
     stop: async () => ({ ...view, status: 'stopped' }),
+    restart: async () => view,
     remove: async () => {},
     resolve: async () => ({ view, password: 'pw' }),
     cleanupStale: async () => {},
@@ -135,6 +137,33 @@ test('does not serve a log through a symlinked intermediate directory', async (t
     const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/logs/opencode`, { headers: auth });
     assert.equal(response.status, 404);
     assert.doesNotMatch(await response.text(), /outside secret/);
+  } finally {
+    close(server);
+  }
+});
+
+test('restarts a workspace through POST /workspaces/:id/restart', async () => {
+  let restarted = '';
+  const { server } = createAgentHostServer(config, {
+    service: service({
+      restart: async id => {
+        restarted = id;
+        return view;
+      },
+    }),
+    docker,
+  });
+  const port = await listen(server);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/restart`, {
+      method: 'POST',
+      headers: auth,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(restarted, 'ws1');
+    const body = await response.json() as { workspace: WorkspaceView };
+    assert.equal(body.workspace.id, 'ws1');
+    assert.equal(body.workspace.status, 'running');
   } finally {
     close(server);
   }
