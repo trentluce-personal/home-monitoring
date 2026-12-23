@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { posix } from 'node:path';
 
 export interface AgentHostConfig {
   token: string;
@@ -7,6 +7,7 @@ export interface AgentHostConfig {
   image: string;
   workspaceRoot: string;
   repoCacheRoot: string;
+  globalConfigRoot: string;
   memoryLimit: string;
   cpuLimit: string;
   pidsLimit: number;
@@ -65,7 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
   const workspaceRoot = absolutePath(env.AGENT_WORKSPACE_ROOT, '/srv/agents', 'AGENT_WORKSPACE_ROOT');
   const repoCacheRoot = absolutePath(
     env.AGENT_REPO_CACHE,
-    join(workspaceRoot, '_cache'),
+    posix.join(workspaceRoot, '_cache'),
     'AGENT_REPO_CACHE',
   );
   if (repoCacheRoot === workspaceRoot) {
@@ -74,7 +75,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
   if (workspaceRoot.startsWith(repoCacheRoot === '/' ? '/' : `${repoCacheRoot}/`)) {
     throw new Error('AGENT_REPO_CACHE must not contain AGENT_WORKSPACE_ROOT.');
   }
-  const defaultRepoCacheRoot = join(workspaceRoot, '_cache');
+  const defaultRepoCacheRoot = posix.join(workspaceRoot, '_cache');
+  const home = env.HOME?.trim() || '/home/agent';
+  const globalConfigRoot = absolutePath(
+    env.AGENT_GLOBAL_CONFIG_ROOT,
+    posix.join(home, '.config', 'opencode'),
+    'AGENT_GLOBAL_CONFIG_ROOT',
+  );
   if (
     repoCacheRoot.startsWith(workspaceRoot === '/' ? '/' : `${workspaceRoot}/`) &&
     repoCacheRoot !== defaultRepoCacheRoot
@@ -90,6 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
     image: env.AGENT_IMAGE?.trim() || 'forge-agent-runtime:latest',
     workspaceRoot,
     repoCacheRoot,
+    globalConfigRoot,
     memoryLimit: env.AGENT_MEMORY_LIMIT?.trim() || '2g',
     cpuLimit: env.AGENT_CPU_LIMIT?.trim() || '1',
     pidsLimit: positiveInt(env.AGENT_PIDS_LIMIT, 512, 'AGENT_PIDS_LIMIT'),
