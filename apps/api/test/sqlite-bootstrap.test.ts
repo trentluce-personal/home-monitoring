@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -69,7 +69,7 @@ async function leaveCommittedWal(t: TestContext, cutover: boolean) {
     import { DatabaseSync } from 'node:sqlite';
     import { importModelDocuments } from ${JSON.stringify(importer)};
     const db = new DatabaseSync(process.argv[1]);
-    db.exec('PRAGMA wal_autocheckpoint = 0');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA synchronous = FULL;');
     if (${cutover}) importModelDocuments(db, 'files', { named: [] });
     db.exec("INSERT INTO projects (id, name, createdAt) VALUES ('wal-id', 'Committed in WAL', 'fixture')");
     process.send('committed');
@@ -90,7 +90,11 @@ async function leaveCommittedWal(t: TestContext, cutover: boolean) {
       assert.deepEqual(await exited, [null, 'SIGKILL']);
     }
   }
-  const uri = pathToFileURL(paths.dbPath);
+  const mainCopyDir = await mkdtemp(join(tmpdir(), 'backlog-main-copy-'));
+  t.after(() => rm(mainCopyDir, { recursive: true, force: true }));
+  const mainCopyPath = join(mainCopyDir, 'backlog.sqlite');
+  await copyFile(paths.dbPath, mainCopyPath);
+  const uri = pathToFileURL(mainCopyPath);
   uri.search = '?immutable=1';
   using main = new DatabaseSync(uri, { readOnly: true });
   assert.equal(main.prepare("SELECT name FROM sqlite_schema WHERE name = 'named_graph_cutover'").get(), undefined);
