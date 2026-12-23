@@ -297,6 +297,7 @@ AGENT_HOST_TOKEN=... AGENT_WORKSPACE_ROOT=/srv/agents \
 | `AGENT_CPU_LIMIT` | `1` | Per-workspace CPU cap |
 | `AGENT_PIDS_LIMIT` | `512` | Per-workspace PID cap |
 | `GITHUB_TOKEN` | empty | Token used to clone a requested repository |
+| `AGENT_DEFAULT_AGENT` | `sandbox` | Default agent for Forge workspaces when built-in or present in the mounted global config |
 
 Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 
@@ -337,15 +338,18 @@ When `AGENT_GLOBAL_CONFIG_ROOT` contains `current` (installed by
 `/home/agent/.config/opencode` and sets
 `OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode` and
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` in the workspace container. In that mode
-`OPENCODE_CONFIG_CONTENT` carries only workspace-specific values
-(`experimental.mcp_timeout` and `instructions` for non-harness `AGENTS.md`
-files); the mounted global config is the single source for `model`,
-`default_agent`, and `mcp`. `OPENCODE_DISABLE_PROJECT_CONFIG=1` stops OpenCode
-from loading project `.opencode/` directories and `opencode.json` files, which
-avoids plugin spin and duplicate plugins in OpenCode 1.18.33; project
-`.opencode`/`opencode.json` overrides are skipped while the global config is
-mounted. Without a published global config, the agent-host keeps the fallback
-`model`/`default_agent`/`mcp` injection and does not set
+`OPENCODE_CONFIG_CONTENT` carries `experimental.mcp_timeout`, `instructions`
+for non-harness `AGENTS.md` files, and `default_agent` when
+`AGENT_DEFAULT_AGENT` (default `sandbox`) is a built-in agent or present in
+the mounted global config; an older config snapshot without that agent omits
+`default_agent` so OpenCode keeps its built-in default. The mounted global
+config remains the source for `model` and `mcp`. `OPENCODE_DISABLE_PROJECT_CONFIG=1`
+stops OpenCode from loading project `.opencode/` directories and
+`opencode.json` files, which avoids plugin spin and duplicate plugins in
+OpenCode 1.18.33; project `.opencode`/`opencode.json` overrides are skipped
+while the global config is mounted. Without a published global config, the
+agent-host keeps the fallback `model`/`default_agent`/`mcp` injection
+(omitting non-built-in default agents) and does not set
 `OPENCODE_DISABLE_PROJECT_CONFIG`. Existing containers must be recreated to
 gain the read-only global config mount; restarting a container does not add
 mounts.
@@ -396,18 +400,26 @@ not come from a harness repo: the agent image provides
 should push with `git-push`, while the per-repo pre-push hook remains the
 enforcement. The agent-host creates `/workspace/.secrets` (host
 `<workspaceDir>/.secrets`) mode `0700`. Every repository's `credential.helper`
-points at `!/usr/local/bin/git-credential-forge`; secret files are written under
-`/workspace/.secrets` (`0600`), never into a repo `.secrets` directory. When a
+points at `!/usr/local/bin/git-credential-forge`, and the entrypoint configures
+the agent user's global `credential.helper` the same way (when `git` is
+available) so repo-less workspaces can clone/fetch too; secret files are written
+under `/workspace/.secrets` (`0600`), never into a repo `.secrets` directory.
+The helper only answers HTTPS `github.com` requests and resolves its token from
+`FORGE_GIT_TOKEN_FILE` when set, else
+`/workspace/.secrets/github-push-token` when readable, else the read-only
+`/workspace/.secrets/github-token`; missing or empty tokens fail closed. When a
 push token is configured, the container receives
 `FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token` and
-`GIT_TERMINAL_PROMPT=0`. A workspace without a harness still gets the workspace
-secrets directory and MCP credentials; repos get the image helper, and a push
-token/env only when repos and the token are present. Harness-only linking
-remains when a harness is present. The Forge MCP config uses absolute
-`/workspace/.secrets/...` paths. The injected `OPENCODE_CONFIG_CONTENT` wins over
-a repo `opencode.json` for the `forge` MCP server; a repo config that references
-relative `.secrets` is still resolved against that repo and must exist, but it
-does not override the injected Forge headers.
+`GIT_TERMINAL_PROMPT=0`; the entrypoint also exports `GIT_TERMINAL_PROMPT=0` to
+OpenCode so clone/fetch fail fast instead of prompting. A workspace without a
+harness still gets the workspace secrets directory and MCP credentials; repos
+get the local image helper, and a push token/env only when repos and the token
+are present. Harness-only linking remains when a harness is present. The Forge
+MCP config uses absolute `/workspace/.secrets/...` paths. The injected
+`OPENCODE_CONFIG_CONTENT` wins over a repo `opencode.json` for the `forge` MCP
+server; a repo config that references relative `.secrets` is still resolved
+against that repo and must exist, but it does not override the injected Forge
+headers.
 
 The agent-host sets `FORGE_SECRETS_DIR` to `/workspace/.secrets`. At startup
 the runtime entrypoint reads `github-token`, `forge-access-client-id`,
@@ -426,7 +438,9 @@ and `FORGE_AGENT_TOKEN`; values are never printed. When
 The Agents view is session-first. **New chat** creates or reuses a free-form
 workspace with no repositories, no `taskId`/`taskSlug`, and no harness, then
 creates a session. Free-form workspaces get the workspace `.secrets`/MCP
-credentials but no repo, credential helper, push token, or push env. The sidebar
+credentials and the global Git credential helper configured at container
+startup (so they can clone/fetch with the read-only `github-token` secret),
+but no repo, push token, or push env. The sidebar
 and switcher show free-form chats as **No task · Free-form** and tasks as
 **Task · <slug>**.
 
@@ -435,13 +449,17 @@ first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the
 tooling home, and per-repo push configuration. The sidebar and switcher list
 both free-form chats and tasks.
 
-The agent image does not bake the global OpenCode agents/skills. When a
-published global config is mounted, it supplies the global agents, skills,
-default agent, model, and MCP servers; otherwise the agent-host omits a
-non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode uses
-its built-in default and injects the fallback `model`/`mcp`. A single chat
-cannot yet move between free-form and task contexts; session/task portability
-remains a follow-up.
+Forge workspaces default to the full-access `sandbox` agent
+(`AGENT_DEFAULT_AGENT`, default `sandbox`), which has the full local OpenCode
+toolset inside the container sandbox: bash/terminal, edit/write, file tools,
+skills, and subagents. The local Workbench default remains `dispatcher`. The
+agent image does not bake the global OpenCode agents/skills. When a published
+global config is mounted, it supplies the global agents, skills, model, and MCP
+servers and selects `sandbox` as `default_agent` when present; otherwise the
+agent-host omits a non-built-in `AGENT_DEFAULT_AGENT` so OpenCode uses its
+built-in default and injects the fallback `model`/`mcp`. A single chat cannot
+yet move between free-form and task contexts; session/task portability remains
+a follow-up.
 
 Task details includes **Refresh workspace**, which calls the refresh route and
 reports verification failures without hiding the workspace. New agent tokens
@@ -451,7 +469,9 @@ default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
 
 ### Intentional limits
 
-- The dispatcher is read-only; it delegates writes and shell to scoped workers.
+- The dispatcher is read-only and remains the local Workbench default; Forge
+  workspaces default to the full-access `sandbox` agent inside the container
+  sandbox.
 - Host operations use a per-host allowlist, not a general shell.
 - The agent image has no Chrome/Playwright and no `test:ui`; use
   `forge_browser_*` for UI evidence and the server-side release gate for

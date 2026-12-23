@@ -54,6 +54,9 @@ fi
   printf '\\n'
 } >> "$FAKE_LOG"
 `,
+    git: `#!/bin/sh
+exit 0
+`,
     runuser: `#!/bin/sh
 mode="$(stat -c %a "$FAKE_AGENT_HOME/.opencode" 2>/dev/null || printf missing)"
 printf 'runuser-mode=%s\\n' "$mode" >> "$FAKE_LOG"
@@ -109,12 +112,22 @@ test('guards the read-only global config mount and marks .opencode read-only', a
     const { log } = await runEntrypoint(sandbox);
     const installs = calls(log, 'install').flat();
     const chowns = calls(log, 'chown');
-    const runuser = calls(log, 'runuser').flat();
+    const runuserCalls = calls(log, 'runuser');
+    const runuser = runuserCalls.flat();
     assert.ok(installs.includes(join(sandbox.home, '.config')));
     assert.ok(!installs.includes(join(sandbox.home, '.config', 'opencode')));
     assert.ok(chowns.some(args => !args.includes('-R') && args.includes(join(sandbox.home, '.config'))));
     assert.ok(!chowns.some(args => args.includes('-R') && args.includes(join(sandbox.home, '.config'))));
     assert.ok(runuser.includes('OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode'));
+    const gitConfig = runuserCalls.find(args => args.includes('git') && args.includes('config'));
+    assert.ok(gitConfig, 'global git credential helper was not configured');
+    assert.deepEqual(gitConfig.slice(0, 3), ['-u', 'fakeagent', '--']);
+    assert.ok(gitConfig.includes(`HOME=${sandbox.home}`));
+    assert.ok(gitConfig.includes('--global'));
+    assert.ok(gitConfig.includes('credential.helper'));
+    assert.ok(gitConfig.includes('!/usr/local/bin/git-credential-forge'));
+    const serve = runuserCalls.find(args => args.includes('opencode') && args.includes('serve'));
+    assert.ok(serve?.includes('GIT_TERMINAL_PROMPT=0'), 'GIT_TERMINAL_PROMPT=0 was not exported to OpenCode');
     assert.ok(log.includes('runuser-mode=555'));
     assert.equal((await stat(join(sandbox.home, '.opencode'))).mode & 0o777, 0o555);
   } finally {
@@ -137,7 +150,8 @@ test('loads FORGE_SECRETS_DIR secrets without printing and falls back to workspa
   sandbox.env.FORGE_SECRETS_DIR = secretsDir;
   try {
     const { log, stdout, stderr } = await runEntrypoint(sandbox);
-    const runuser = calls(log, 'runuser').flat();
+    const runuserCalls = calls(log, 'runuser');
+    const runuser = runuserCalls.flat();
     assert.ok(runuser.includes('GITHUB_MCP_TOKEN=github-token-from-secrets-dir'));
     assert.ok(runuser.includes('FORGE_ACCESS_CLIENT_ID=client-id-from-secrets-dir'));
     assert.ok(runuser.includes('FORGE_ACCESS_CLIENT_SECRET=client-secret-from-secrets-dir'));
@@ -158,6 +172,8 @@ test('loads FORGE_SECRETS_DIR secrets without printing and falls back to workspa
     assert.ok(installs.includes(join(sandbox.home, '.config', 'opencode')));
     assert.ok(chowns.some(args => args.includes('-R') && args.includes(join(sandbox.home, '.config'))));
     assert.ok(!runuser.some(arg => arg.startsWith('OPENCODE_CONFIG_SYNC_ROOT=')));
+    assert.ok(runuserCalls.some(args => args.includes('git') && args.includes('config') && args.includes('--global')));
+    assert.ok(runuser.includes('GIT_TERMINAL_PROMPT=0'));
   } finally {
     await rm(sandbox.root, { recursive: true, force: true });
   }

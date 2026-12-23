@@ -682,12 +682,14 @@ export class DockerWorkspaceService implements WorkspaceService {
     globalConfigInstalled: boolean,
   ): string {
     const defaultAgent = this.config.defaultAgent.trim();
+    const defaultAgentValid = BUILT_IN_AGENTS.has(defaultAgent)
+      || (globalConfigInstalled && expectedConfigAgents(this.config.globalConfigRoot).includes(defaultAgent));
     const config: Record<string, unknown> = {
       ...(globalConfigInstalled
-        ? {}
+        ? (defaultAgentValid ? { default_agent: defaultAgent } : {})
         : {
             model: this.config.model,
-            ...(BUILT_IN_AGENTS.has(defaultAgent) ? { default_agent: defaultAgent } : {}),
+            ...(defaultAgentValid ? { default_agent: defaultAgent } : {}),
           }),
       experimental: { mcp_timeout: 15000 },
     };

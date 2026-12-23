@@ -48,6 +48,7 @@ OPENCODE_ENV=(
   "PATH=$AGENT_HOME/.opencode/bin:$AGENT_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   "OPENCODE_SERVER_PASSWORD=$OPENCODE_SERVER_PASSWORD"
   "PREVIEW_PORT=$PREVIEW_PORT"
+  "GIT_TERMINAL_PROMPT=0"
 )
 
 if [[ -n "${OPENCODE_CONFIG_SYNC_ROOT:-}" ]]; then
@@ -79,6 +80,12 @@ fi
 # background plugin install while still loading global config plugins.
 if [[ -d "$AGENT_HOME/.opencode" ]]; then
   chmod 555 "$AGENT_HOME/.opencode"
+fi
+
+# Configure the agent user's global Git credential helper so workspaces without
+# repositories can still clone/fetch using the workspace token file fallback.
+if command -v git >/dev/null 2>&1; then
+  runuser -u "$AGENT_USER" -- env HOME="$AGENT_HOME" git config --global credential.helper '!/usr/local/bin/git-credential-forge'
 fi
 
 exec runuser -u "$AGENT_USER" -- env \
