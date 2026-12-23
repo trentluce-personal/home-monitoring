@@ -310,21 +310,35 @@ export class ReleaseService {
     const requests = await this.persistence.requests(200);
     const actor: ReleaseActor = { type: 'token', id: 'release-reconciler', label: 'release reconciler' };
     await Promise.all(requests
-      .filter(request => request.status === 'running')
-      .map(request => this.reconcileRunning(actor, request)));
+      .filter(request => this.isReconcilable(request))
+      .map(request => this.reconcileRequest(actor, request)));
+  }
+
+  private isReconcilable(request: ReleaseRequestRecord): boolean {
+    return request.status === 'running'
+      || (request.status === 'approved' && request.consumedAt !== null);
   }
 
   private isStaleRunning(request: ReleaseRequestRecord): boolean {
-    const created = Date.parse(request.createdAt);
-    return Number.isFinite(created) && this.now() - created > this.staleRunningMs;
+    const started = Date.parse(request.consumedAt ?? request.updatedAt ?? request.createdAt);
+    return Number.isFinite(started) && this.now() - started > this.staleRunningMs;
   }
 
-  private async reconcileRunning(actor: ReleaseActor, request: ReleaseRequestRecord): Promise<void> {
+  private async reconcileRequest(actor: ReleaseActor, request: ReleaseRequestRecord): Promise<void> {
+    let current = request;
+    if (current.status === 'approved' && current.consumedAt !== null) {
+      const running = await this.persistence.updateRequest(current.id, {
+        status: 'running',
+        updatedAt: this.timestamp(),
+      }, { status: 'approved' });
+      if (!running) return;
+      current = running;
+    }
     const deadline = this.now() + this.reconcileTimeoutMs;
     for (;;) {
       let outcome: unknown;
       try {
-        outcome = await this.client.result(request.id);
+        outcome = await this.client.result(current.id);
       } catch {
         outcome = null;
       }
@@ -333,27 +347,27 @@ export class ReleaseService {
         const status: ReleaseStatus = stored.status === 'failed' ? 'failed' : 'succeeded';
         const result = stored.result ?? null;
         const error = typeof stored.error === 'string' && stored.error ? stored.error : null;
-        const updated = await this.persistence.updateRequest(request.id, {
+        const updated = await this.persistence.updateRequest(current.id, {
           status,
           resultJson: safeJson(result),
           error,
           updatedAt: this.timestamp(),
         }, { status: 'running' });
         if (updated) {
-          await this.audit(actor, 'release.reconcile', updated, status, {}, { id: request.id }, result);
+          await this.audit(actor, 'release.reconcile', updated, status, {}, { id: current.id }, result);
         }
         return;
       }
-      if (this.isStaleRunning(request)) {
+      if (this.isStaleRunning(current)) {
         const error = 'No release result was recorded.';
-        const updated = await this.persistence.updateRequest(request.id, {
+        const updated = await this.persistence.updateRequest(current.id, {
           status: 'failed',
           resultJson: safeJson({ error }),
           error,
           updatedAt: this.timestamp(),
         }, { status: 'running' });
         if (updated) {
-          await this.audit(actor, 'release.reconcile', updated, 'failed', {}, { id: request.id }, { error });
+          await this.audit(actor, 'release.reconcile', updated, 'failed', {}, { id: current.id }, { error });
         }
         return;
       }
@@ -569,7 +583,7 @@ export class ReleaseService {
     }
     const now = this.timestamp();
     const claimed = await this.persistence.updateRequest(request.id, {
-      status: 'approved',
+      status: 'running',
       decidedAt: now,
       decidedByLabel: policyActor.label,
       consumedAt: now,
@@ -602,7 +616,7 @@ export class ReleaseService {
     else await this.verifyDev(request);
     const now = this.timestamp();
     const claimed = await this.persistence.updateRequest(request.id, {
-      status: 'approved',
+      status: 'running',
       decidedAt: now,
       decidedByLabel: actor.label,
       consumedAt: now,
@@ -710,10 +724,14 @@ export class ReleaseService {
       resultJson: safeJson(result),
       error,
       updatedAt: now,
-    });
-    const final = updated ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
-    await this.audit(actor, action, final, status, context,
-      { action: request.action, revision: request.revision, artifactId: request.artifactId }, result);
+    }, { status: 'running' });
+    const final = updated
+      ?? await this.persistence.request(request.id)
+      ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
+    if (updated) {
+      await this.audit(actor, action, final, status, context,
+        { action: request.action, revision: request.revision, artifactId: request.artifactId }, result);
+    }
     return final;
   }
 
@@ -751,12 +769,16 @@ export class ReleaseService {
       resultJson: safeJson(result),
       error,
       updatedAt: now,
-    });
-    const final = updated ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
-    await this.audit(actor, 'release.approve', final, status, context,
-      { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result, policy);
-    if (isDevAction(request.action)) {
-      await this.recordAutonomyResult(actor, request, status, policy);
+    }, { status: 'running' });
+    const final = updated
+      ?? await this.persistence.request(request.id)
+      ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
+    if (updated) {
+      await this.audit(actor, 'release.approve', final, status, context,
+        { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result, policy);
+      if (isDevAction(request.action)) {
+        await this.recordAutonomyResult(actor, request, status, policy);
+      }
     }
     return final;
   }
