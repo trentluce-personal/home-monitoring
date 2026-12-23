@@ -10,6 +10,7 @@ import {
   AgentWorkspacesApiError,
   agentApi,
   agentWorkspacesApi,
+  isTransientWorkspaceError,
   type AgentWorkspace,
   type AgentWorkspaceLog,
   type AgentQuestion,
@@ -576,6 +577,22 @@ async function listWorkspaceSessions(workspace: AgentWorkspace): Promise<OpenCod
   }
 }
 
+// A refresh restarts the workspace container, so proxied OpenCode calls can
+// briefly fail with 502/503/504. Retry those instead of showing a hard error.
+async function withTransientRetry<T>(operation: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isTransientWorkspaceError(error) || attempt === 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  }
+  throw lastError;
+}
+
 function terminalTheme() {
   const styles = getComputedStyle(document.documentElement);
   const read = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
@@ -686,6 +703,7 @@ export function AgentWorkspaces() {
   const [refreshNotice, setRefreshNotice] = useState('');
   const [refreshing, setRefreshing] = useState('');
   const [busy, setBusy] = useState('');
+  const refreshInFlight = useRef('');
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
   const isMobile = useMediaQuery('(max-width: 640px)');
   const [listCollapsed, setListCollapsed] = usePersistentCollapse('agents-list', false);
@@ -1019,11 +1037,11 @@ export function AgentWorkspaces() {
         let directory: string | undefined = selectedFolder;
         let list: OpenCodeSession[];
         try {
-          list = await agentApi.sessions(selected.id, directory);
+          list = await withTransientRetry(() => agentApi.sessions(selected.id, directory));
         } catch (error) {
           if (error instanceof AgentWorkspacesApiError && error.status === 400 && directory) {
             directory = undefined;
-            list = await agentApi.sessions(selected.id);
+            list = await withTransientRetry(() => agentApi.sessions(selected.id));
           } else {
             throw error;
           }
@@ -1040,7 +1058,7 @@ export function AgentWorkspaces() {
         migrateDraft(selected.id, active.id);
         lastChat.current.set(selected.id, active.id);
         setSessionId(active.id);
-        const history = await agentApi.messages(selected.id, active.id, directory);
+        const history = await withTransientRetry(() => agentApi.messages(selected.id, active.id, directory));
         if (!cancelled && scope === conversation.current) setMessages(history);
       } catch (cause) {
         if (!cancelled && scope === conversation.current) setChatError(messageOf(cause, 'Could not open the chat.'));
@@ -1061,7 +1079,13 @@ export function AgentWorkspaces() {
       try {
         const pending = await agentApi.questions(selected.id, chatDirectory);
         if (live && version === v) { setQuestions(pending.filter(q => q.sessionID === sessionId)); setQuestionError(''); }
-      } catch (cause) { if (live && version === v) setQuestionError(messageOf(cause, 'Could not load pending questions.')); }
+      } catch (cause) {
+        if (!live || version !== v) return;
+        // A refresh intentionally restarts the workspace; ignore the transient
+        // gateway errors from the reconnect until the next poll succeeds.
+        if (refreshInFlight.current === selected.id && isTransientWorkspaceError(cause)) return;
+        setQuestionError(messageOf(cause, 'Could not load pending questions.'));
+      }
     };
     const syncStatus = () => {
       const v = ++statusVersion;
@@ -1329,10 +1353,13 @@ export function AgentWorkspaces() {
 
   async function refreshWorkspace(id: string) {
     if (busy) return;
+    refreshInFlight.current = id;
     setBusy(id);
     setRefreshing(id);
     setActionError('');
     setRefreshNotice('');
+    setChatError('');
+    setQuestionError('');
     try {
       const result = await agentWorkspacesApi.refresh(id);
       setWorkspaces(current => current.map(item => item.id === id ? result.workspace : item));
@@ -1357,6 +1384,7 @@ export function AgentWorkspaces() {
     } catch (cause) {
       setActionError(messageOf(cause, 'Could not refresh the workspace.'));
     } finally {
+      refreshInFlight.current = '';
       setBusy('');
       setRefreshing('');
     }
