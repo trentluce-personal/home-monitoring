@@ -73,7 +73,8 @@ async function leaveCommittedWal(t: TestContext, cutover: boolean) {
     if (${cutover}) importModelDocuments(db, 'files', { named: [] });
     db.exec("INSERT INTO projects (id, name, createdAt) VALUES ('wal-id', 'Committed in WAL', 'fixture')");
     process.send('committed');
-    process.once('message', () => process.exit(37));`, paths.dbPath],
+    // Keep the connection strongly referenced so GC cannot finalize it and checkpoint the WAL.
+    process.once('message', () => { void db; process.exit(37); });`, paths.dbPath],
   { cwd: paths.directory, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   const [message] = await Promise.race([
