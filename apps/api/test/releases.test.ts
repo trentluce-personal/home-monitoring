@@ -9,7 +9,8 @@ import { SecretsService } from '../src/secrets.ts';
 import { close, fakeReleaseService, listen, MemoryAuth, MemoryRelease, MemorySecrets } from './helpers.ts';
 import type { FakeReleaseState } from './helpers.ts';
 import type { ReleaseRequestRecord } from '../src/release-store.ts';
-import type { ReleaseServiceOptions } from '../src/release.ts';
+import { ReleaseService, type ReleaseServiceOptions } from '../src/release.ts';
+import { ReleaseServiceClient } from '../src/release-service.ts';
 import { assert } from './expected-v3.ts';
 
 async function fixture(
@@ -555,6 +556,35 @@ function runningRequest(
   };
 }
 
+function approvedRequest(
+  id: string,
+  action: ReleaseRequestRecord['action'],
+  overrides: Partial<ReleaseRequestRecord> = {},
+): ReleaseRequestRecord {
+  const now = new Date().toISOString();
+  return {
+    id,
+    action,
+    artifactId: action === 'rollback' ? 'backup-1' : 'artifact-1',
+    revision: 'rev-1',
+    status: 'approved',
+    reason: '',
+    requestedByType: 'token',
+    requestedById: 'token-1',
+    requestedByLabel: 'operator',
+    approvalId: 'approval-1',
+    fingerprint: action === 'dev-up' || action === 'dev-down' || action === 'dev-refresh' ? 'fingerprint-dev' : null,
+    resultJson: null,
+    error: null,
+    createdAt: now,
+    updatedAt: now,
+    decidedAt: now,
+    decidedByLabel: 'owner',
+    consumedAt: now,
+    ...overrides,
+  };
+}
+
 async function waitForRequest(
   persistence: MemoryRelease,
   id: string,
@@ -668,6 +698,163 @@ test('reconciliation leaves a recent running request with no result running', as
   await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(f.releasePersistence.requestsById.get(id)?.status, 'running');
   assert.ok(f.fake.state.calls.filter(call => call.path === `/results/${id}`).length >= 2);
+});
+
+test('startup reconciliation finalizes approved+consumed promote, rollback, and dev requests from results', async (t) => {
+  const promoteId = '00000000-0000-4000-8000-000000000011';
+  const rollbackId = '00000000-0000-4000-8000-000000000012';
+  const devUpId = '00000000-0000-4000-8000-000000000013';
+  const devRefreshId = '00000000-0000-4000-8000-000000000014';
+  const runningPromoteId = '00000000-0000-4000-8000-000000000015';
+  const f = await fixture(t, {
+    seed: (persistence, state) => {
+      persistence.requestsById.set(promoteId, approvedRequest(promoteId, 'promote'));
+      persistence.requestsById.set(rollbackId, approvedRequest(rollbackId, 'rollback'));
+      persistence.requestsById.set(devUpId, approvedRequest(devUpId, 'dev-up'));
+      persistence.requestsById.set(devRefreshId, approvedRequest(devRefreshId, 'dev-refresh'));
+      persistence.requestsById.set(runningPromoteId, runningRequest(runningPromoteId, 'promote'));
+      state.results.set(promoteId, {
+        requestId: promoteId, operation: 'promote', status: 'succeeded',
+        result: { ok: true, artifactId: 'artifact-1', verified: true }, error: null,
+        finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+      state.results.set(rollbackId, {
+        requestId: rollbackId, operation: 'rollback', status: 'failed',
+        result: null, error: 'rollback failed', finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+      state.results.set(devUpId, {
+        requestId: devUpId, operation: 'dev-up', status: 'succeeded',
+        result: { ok: true, action: 'dev-up' }, error: null,
+        finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+      state.results.set(devRefreshId, {
+        requestId: devRefreshId, operation: 'dev-refresh', status: 'failed',
+        result: null, error: 'dev refresh failed', finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+      state.results.set(runningPromoteId, {
+        requestId: runningPromoteId, operation: 'promote', status: 'succeeded',
+        result: { ok: true, artifactId: 'artifact-1' }, error: null,
+        finishedAt: '2026-12-11T00:00:00.000Z',
+      });
+    },
+  });
+
+  const promote = await waitForRequest(f.releasePersistence, promoteId, 'succeeded');
+  assert.match(promote.resultJson ?? '', /artifact-1/);
+  assert.equal(promote.error, null);
+  assert.equal(promote.decidedByLabel, 'owner');
+  assert.ok(promote.consumedAt);
+
+  const rollback = await waitForRequest(f.releasePersistence, rollbackId, 'failed');
+  assert.equal(rollback.error, 'rollback failed');
+  assert.equal(rollback.decidedByLabel, 'owner');
+
+  const devUp = await waitForRequest(f.releasePersistence, devUpId, 'succeeded');
+  assert.match(devUp.resultJson ?? '', /dev-up/);
+  const devRefresh = await waitForRequest(f.releasePersistence, devRefreshId, 'failed');
+  assert.equal(devRefresh.error, 'dev refresh failed');
+  const runningPromote = await waitForRequest(f.releasePersistence, runningPromoteId, 'succeeded');
+  assert.match(runningPromote.resultJson ?? '', /artifact-1/);
+
+  assert.equal(f.fake.state.calls.filter(call => call.method === 'POST').length, 0);
+  for (const id of [promoteId, rollbackId, devUpId, devRefreshId, runningPromoteId]) {
+    assert.ok(f.fake.state.calls.some(call => call.method === 'GET' && call.path === `/results/${id}`));
+  }
+  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.reconcile').length, 5);
+
+  const owner = await f.owner();
+  const list = await f.request('/api/releases', 'GET', undefined, { cookie: owner.cookie });
+  assert.equal(list.status, 200);
+  const listedPromote = list.data.requests.find((request: { id: string }) => request.id === promoteId);
+  assert.equal(listedPromote?.status, 'succeeded');
+  assert.match(listedPromote?.resultJson ?? '', /artifact-1/);
+  const detail = await f.request(`/api/releases/${rollbackId}`, 'GET', undefined, { cookie: owner.cookie });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.request.status, 'failed');
+  assert.equal(detail.data.request.error, 'rollback failed');
+  const agentList = await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader });
+  assert.equal(agentList.status, 200);
+  const agentPromote = agentList.data.requests.find((request: { id: string }) => request.id === promoteId);
+  assert.equal(agentPromote?.status, 'succeeded');
+});
+
+test('concurrent reconciliation is idempotent and never re-executes terminal requests', async (t) => {
+  const persistence = new MemoryRelease();
+  const fake = fakeReleaseService('release-token');
+  const base = `http://127.0.0.1:${await listen(fake.server)}`;
+  t.after(() => close(fake.server));
+  const id = '00000000-0000-4000-8000-000000000021';
+  persistence.requestsById.set(id, approvedRequest(id, 'rollback'));
+  fake.state.results.set(id, {
+    requestId: id, operation: 'rollback', status: 'succeeded',
+    result: { ok: true, backup: 'backup-1', restored: 'artifact-old' }, error: null,
+    finishedAt: '2026-12-11T00:00:00.000Z',
+  });
+  const service = new ReleaseService(
+    persistence,
+    new ReleaseServiceClient({ baseUrl: base, token: 'release-token' }),
+    { reconcileIntervalMs: 10, reconcileTimeoutMs: 500 },
+  );
+
+  await Promise.all([service.reconcile(), service.reconcile(), service.reconcile()]);
+  const final = persistence.requestsById.get(id);
+  assert.ok(final);
+  assert.equal(final.status, 'succeeded');
+  assert.match(final.resultJson ?? '', /backup-1/);
+  assert.equal(final.error, null);
+  assert.ok(final.consumedAt);
+  assert.equal(final.decidedByLabel, 'owner');
+  assert.equal(fake.state.calls.filter(call => call.method === 'POST').length, 0);
+  const resultCalls = fake.state.calls.filter(call => call.path === `/results/${id}`).length;
+  assert.ok(resultCalls >= 1);
+  const reconcileAudits = persistence.auditList.filter(record =>
+    record.action === 'release.reconcile' && record.requestId === id);
+  assert.equal(reconcileAudits.length, 1);
+  assert.equal(reconcileAudits[0]?.status, 'succeeded');
+
+  await service.reconcile();
+  assert.equal(fake.state.calls.filter(call => call.path === `/results/${id}`).length, resultCalls);
+  assert.equal(persistence.auditList.filter(record =>
+    record.action === 'release.reconcile' && record.requestId === id).length, 1);
+  assert.equal(persistence.requestsById.get(id)?.status, 'succeeded');
+});
+
+test('approval marks a promote request running before calling the release service', async (t) => {
+  const persistence = new MemoryRelease();
+  const id = '00000000-0000-4000-8000-000000000022';
+  persistence.requestsById.set(id, approvedRequest(id, 'promote', {
+    status: 'pending',
+    approvalId: 'approval-1',
+    decidedAt: null,
+    decidedByLabel: null,
+    consumedAt: null,
+  }));
+  let observedStatus: string | undefined;
+  const client = new ReleaseServiceClient({
+    baseUrl: 'http://release.test',
+    token: 'release-token',
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/promote' && init?.method === 'POST') {
+        observedStatus = persistence.requestsById.get(id)?.status;
+        return new Response(JSON.stringify({ ok: true, artifactId: 'artifact-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ artifact: artifact('artifact-1', 'rev-1') }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  const service = new ReleaseService(persistence, client);
+  const result = await service.approve({ type: 'user', id: 'owner', label: 'owner' }, id);
+  assert.equal(observedStatus, 'running');
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.decidedByLabel, 'owner');
+  assert.ok(result.consumedAt);
+  assert.equal(persistence.auditList.filter(record => record.action === 'release.approve').length, 1);
 });
 
 test('rollback binds the prod revision when status reports dev and prod revisions', async (t) => {
