@@ -120,20 +120,22 @@ function restartRequests(state: FakeHostopsState) {
   return state.calls.filter(call => call.method === 'POST' && call.path === '/restart');
 }
 
-test('host scopes gate agent routes and stay out of default token scopes', async (t) => {
+test('host scopes gate agent routes and default tokens include read/operate', async (t) => {
   const f = await fixture(t);
-  assert.ok(!f.defaultToken.scopes.includes('read:host'));
-  assert.ok(!f.defaultToken.scopes.includes('host:operate'));
+  assert.ok(f.defaultToken.scopes.includes('read:host'));
+  assert.ok(f.defaultToken.scopes.includes('host:operate'));
 
   assert.equal((await f.request('/api/agent/hostops', 'GET', undefined, { token: f.other })).status, 403);
   assert.equal((await f.request('/api/agent/hostops', 'GET', undefined, { token: f.reader })).status, 200);
   assert.equal((await f.request('/api/agent/hostops', 'GET', undefined, { token: f.operator })).status, 200);
+  assert.equal((await f.request('/api/agent/hostops', 'GET', undefined, { token: f.defaultToken.token })).status, 200);
   assert.equal((await f.request('/api/agent/hostops/inventory', 'GET', undefined, { token: f.other })).status, 403);
   assert.equal((await f.request('/api/agent/hostops/inventory', 'GET', undefined, { token: f.reader })).status, 200);
   assert.equal((await f.request(`/api/agent/hostops/status?host=${host}&unit=${unit}`, 'GET', undefined, { token: f.other })).status, 403);
   assert.equal((await f.request(`/api/agent/hostops/status?host=${host}&unit=${unit}`, 'GET', undefined, { token: f.reader })).status, 200);
   assert.equal((await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.reader })).status, 403);
   assert.equal((await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.other })).status, 403);
+  assert.equal((await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.defaultToken.token })).status, 200);
   const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit, reason: 'deploy' }, { token: f.operator });
   assert.equal(requested.status, 200);
   assert.equal(requested.data.request.status, 'pending');

@@ -99,7 +99,7 @@ export function createAgentHostServer(
         return;
       }
 
-      const workspaceMatch = /^\/workspaces\/([^/]+)(?:\/(start|stop|restart))?$/.exec(path);
+      const workspaceMatch = /^\/workspaces\/([^/]+)(?:\/(start|stop|restart|refresh))?$/.exec(path);
       if (workspaceMatch) {
         const id = workspaceMatch[1]!;
         const action = workspaceMatch[2];
@@ -117,6 +117,10 @@ export function createAgentHostServer(
         }
         if (method === 'POST' && action === 'restart') {
           json(response, 200, { workspace: await service.restart(id) });
+          return;
+        }
+        if (method === 'POST' && action === 'refresh') {
+          json(response, 200, await service.refresh(id));
           return;
         }
         if (method === 'DELETE' && !action) {

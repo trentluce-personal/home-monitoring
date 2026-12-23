@@ -23,7 +23,20 @@ import './SecretsWorkspace.css';
 
 type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
 
-const allScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'];
+// Keep in sync with defaultTokenScopes in apps/api/src/secrets.ts.
+const allScopes = [
+  'read:secrets',
+  'read:backlog',
+  'write:backlog',
+  'read:models',
+  'read:graph',
+  'read:release',
+  'release:operate',
+  'read:host',
+  'host:operate',
+  'read:browser',
+  'browser:use',
+];
 // Keep in sync with sharedSecretKeys in apps/api/src/secrets.ts.
 const sharedSecretKeys = new Set([
   'GITHUB_TOKEN',
@@ -35,12 +48,6 @@ const sharedSecretKeys = new Set([
   'FORGE_ACCESS_CLIENT_SECRET',
 ]);
 const additionalScopes = [
-  { value: 'read:release', label: 'Read releases', description: 'View release requests and status' },
-  { value: 'release:operate', label: 'Request releases', description: 'Build, deploy dev, and request promote or rollback' },
-  { value: 'read:host', label: 'Read hosts', description: 'View managed hosts, unit status, and logs' },
-  { value: 'host:operate', label: 'Operate hosts', description: 'Request restarts for owner approval' },
-  { value: 'read:browser', label: 'Read browser', description: 'Open dev targets, capture screenshots, read text, and list sessions' },
-  { value: 'browser:use', label: 'Use browser', description: 'Click and fill on allowlisted dev targets (includes read:browser)' },
   { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
 ];
 

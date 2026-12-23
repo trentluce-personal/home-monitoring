@@ -252,7 +252,7 @@ test('dev_verify_credential requires browser:use and returns only the dev creden
   assert.equal((await f.request('/api/agent/dev/verify-credential', f.reader)).status, 403);
   assert.equal((await f.request('/api/agent/dev/verify-credential', f.prodBrowser)).status, 403);
   assert.equal((await f.request('/api/agent/dev/verify-credential', f.other)).status, 403);
-  assert.equal((await f.request('/api/agent/dev/verify-credential', f.defaultToken.token)).status, 403);
+  assert.equal((await f.request('/api/agent/dev/verify-credential', f.defaultToken.token)).status, 200);
 
   const result = await f.request('/api/agent/dev/verify-credential', f.operator);
   assert.equal(result.status, 200);

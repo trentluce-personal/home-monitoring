@@ -54,6 +54,24 @@ test('calls the agent-host API with the bearer token', async () => {
       response.end(JSON.stringify({ workspace: { ...workspace, status: 'stopped' } }));
       return;
     }
+    if (url === `/workspaces/${workspace.id}/refresh` && request.method === 'POST') {
+      response.end(JSON.stringify({
+        workspace,
+        refresh: {
+          configVersion: 'config-version',
+          imageUpdated: true,
+          recreated: true,
+          restarted: true,
+          verified: true,
+          skipped: false,
+          agents: ['dispatcher'],
+          skills: ['feature-dispatch'],
+          missingAgents: [],
+          missingSkills: [],
+        },
+      }));
+      return;
+    }
     if (url === `/workspaces/${workspace.id}` && request.method === 'DELETE') {
       response.writeHead(204);
       response.end();
@@ -87,6 +105,10 @@ test('calls the agent-host API with the bearer token', async () => {
     assert.equal((await client.get(workspace.id)).id, workspace.id);
     assert.equal((await client.start(workspace.id)).status, 'running');
     assert.equal((await client.stop(workspace.id)).status, 'stopped');
+    const refreshed = await client.refresh(workspace.id);
+    assert.equal(refreshed.workspace.id, workspace.id);
+    assert.equal(refreshed.refresh.verified, true);
+    assert.equal(refreshed.refresh.imageUpdated, true);
     const log = await client.logs(workspace.id, 50);
     assert.deepEqual(log.lines, ['one', 'two']);
     assert.equal(log.requestedLines, 50);

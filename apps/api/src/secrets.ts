@@ -7,7 +7,19 @@ import { HttpError, id, text } from './validation.ts';
 export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph', 'read:release', 'release:operate', 'read:host', 'host:operate', 'read:browser', 'browser:use', 'browser:prod'] as const;
 export type SecretScope = typeof secretScopes[number];
 
-const defaultTokenScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'read:graph'] as const;
+export const defaultTokenScopes = [
+  'read:secrets',
+  'read:backlog',
+  'write:backlog',
+  'read:models',
+  'read:graph',
+  'read:release',
+  'release:operate',
+  'read:host',
+  'host:operate',
+  'read:browser',
+  'browser:use',
+] as const;
 
 function scopeSatisfies(granted: string[], required: SecretScope): boolean {
   return granted.includes(required)

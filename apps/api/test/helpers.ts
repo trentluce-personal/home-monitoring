@@ -85,11 +85,11 @@ export class FakeAgentStore implements AgentWorkspaceStore {
 
 export interface FakeAgentHost {
   server: Server;
-  state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown };
+  state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number };
 }
 
 export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
-  const state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown } = {
+  const state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number } = {
     workspace: {
       id,
       name: 'demo',
@@ -103,6 +103,7 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
     },
     removed: false,
     lastCreate: null,
+    refreshCalls: 0,
   };
   const server = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
@@ -142,6 +143,26 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
     if (url === `/workspaces/${state.workspace.id}/stop` && request.method === 'POST') {
       state.workspace = { ...state.workspace, status: 'stopped', opencodePort: 0, previewPort: 0 };
       response.end(JSON.stringify({ workspace: state.workspace }));
+      return;
+    }
+    if (url === `/workspaces/${state.workspace.id}/refresh` && request.method === 'POST') {
+      state.refreshCalls += 1;
+      state.workspace = { ...state.workspace, status: 'running' };
+      response.end(JSON.stringify({
+        workspace: state.workspace,
+        refresh: {
+          configVersion: 'config-version',
+          imageUpdated: false,
+          recreated: false,
+          restarted: true,
+          verified: true,
+          skipped: false,
+          agents: ['dispatcher'],
+          skills: ['feature-dispatch'],
+          missingAgents: [],
+          missingSkills: [],
+        },
+      }));
       return;
     }
     if (url === `/workspaces/${state.workspace.id}` && request.method === 'DELETE') {

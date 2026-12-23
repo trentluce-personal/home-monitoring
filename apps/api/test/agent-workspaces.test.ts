@@ -27,6 +27,21 @@ function client(overrides: Partial<AgentHostClient> = {}): AgentHostClient {
     create: async () => live,
     start: async () => ({ ...live, status: 'running' }),
     stop: async () => ({ ...live, status: 'stopped', opencodePort: 0, previewPort: 0 }),
+    refresh: async () => ({
+      workspace: live,
+      refresh: {
+        configVersion: 'config-v1',
+        imageUpdated: false,
+        recreated: false,
+        restarted: true,
+        verified: true,
+        skipped: false,
+        agents: ['dispatcher'],
+        skills: ['feature-dispatch'],
+        missingAgents: [],
+        missingSkills: [],
+      },
+    }),
     remove: async () => {},
     logs: async () => ({
       lines: ['one', 'two'],
@@ -600,6 +615,74 @@ test('abandon cleanup skips the merge check', async () => {
   }
   assert.equal(compared, false);
   assert.equal(store.records.size, 0);
+});
+
+test('task workspaces require explicit repositories instead of defaulting to the workbench', async () => {
+  const store = new FakeAgentStore();
+  let calls = 0;
+  const service = createAgentWorkspaceService(
+    store,
+    client({ create: async () => { calls += 1; return live; } }),
+    undefined,
+    undefined,
+    async () => 'token',
+  );
+  await assert.rejects(
+    () => service.create({ name: 'task', taskId, taskSlug }),
+    /at least one repository/,
+  );
+  assert.equal(calls, 0);
+});
+
+test('refreshes a workspace and updates stored ports and template metadata', async () => {
+  const store = new FakeAgentStore();
+  let called = '';
+  const template = {
+    kind: 'global-config' as const,
+    configVersion: 'config-v1',
+    repos: ['trentluce-personal/home-monitoring'],
+    taskScoped: true,
+    image: 'forge-agent-runtime:latest',
+  };
+  const refreshedLive: AgentHostWorkspace = {
+    ...live,
+    opencodePort: 42000,
+    previewPort: 42001,
+    template,
+  };
+  const service = createAgentWorkspaceService(
+    store,
+    client({
+      refresh: async id => {
+        called = id;
+        return {
+          workspace: refreshedLive,
+          refresh: {
+            configVersion: 'config-v1',
+            imageUpdated: true,
+            recreated: true,
+            restarted: true,
+            verified: true,
+            skipped: false,
+            agents: ['dispatcher'],
+            skills: ['feature-dispatch'],
+            missingAgents: [],
+            missingSkills: [],
+          },
+        };
+      },
+    }),
+  );
+  const created = await service.create({ name: 'demo', repo: null });
+  const result = await service.refresh(created.id);
+  assert.equal(called, created.id);
+  assert.equal(result.workspace.opencodePort, 42000);
+  assert.equal(result.workspace.previewPort, 42001);
+  assert.deepEqual(result.workspace.template, template);
+  assert.equal(result.refresh.verified, true);
+  assert.equal(result.refresh.imageUpdated, true);
+  assert.equal(store.records.get(created.id)?.opencodePort, 42000);
+  assert.equal(store.records.get(created.id)?.previewPort, 42001);
 });
 
 test('refuses a second workspace for the same task', async () => {

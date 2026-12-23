@@ -14,6 +14,7 @@ export interface ContainerSummary {
 export interface ContainerInfo {
   state: string;
   labels: Record<string, string>;
+  image?: string;
 }
 
 export class Docker {
@@ -57,6 +58,16 @@ export class Docker {
     }
   }
 
+  async imageId(image: string): Promise<string | null> {
+    try {
+      const output = await this.run(['image', 'inspect', '--format', '{{.Id}}', image], 10_000);
+      return output.trim() || null;
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 503) throw error;
+      return null;
+    }
+  }
+
   async port(container: string, containerPort: number): Promise<number> {
     const output = await this.run(['port', container, `${containerPort}/tcp`], 10_000);
     const match = output.match(/127\.0\.0\.1:(\d+)/);
@@ -67,12 +78,12 @@ export class Docker {
   async ps(): Promise<ContainerSummary[]> {
     const output = await this.run([
       'ps', '-a', '--filter', 'label=forge.agent',
-      '--format', '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "forge.agent"}}|{{.Label "forge.agent.name"}}|{{.Label "forge.agent.repo"}}|{{.Label "forge.agent.branch"}}|{{.Label "forge.agent.repos"}}',
+      '--format', '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "forge.agent"}}|{{.Label "forge.agent.name"}}|{{.Label "forge.agent.repo"}}|{{.Label "forge.agent.branch"}}|{{.Label "forge.agent.repos"}}|{{.Label "forge.agent.task"}}|{{.Label "forge.agent.slug"}}|{{.Label "forge.agent.template"}}|{{.Label "forge.agent.image"}}',
     ], 15_000).catch(() => '');
     const containers: ContainerSummary[] = [];
     for (const line of output.split('\n')) {
       if (!line.trim()) continue;
-      const [id, name, state, agent, agentName, repo, branch, repos] = line.split('|');
+      const [id, name, state, agent, agentName, repo, branch, repos, task, slug, template, image] = line.split('|');
       if (!id || !name || !state || !agent) continue;
       containers.push({
         id,
@@ -84,6 +95,10 @@ export class Docker {
           ...(repo ? { 'forge.agent.repo': repo } : {}),
           ...(branch ? { 'forge.agent.branch': branch } : {}),
           ...(repos ? { 'forge.agent.repos': repos } : {}),
+          ...(task ? { 'forge.agent.task': task } : {}),
+          ...(slug ? { 'forge.agent.slug': slug } : {}),
+          ...(template ? { 'forge.agent.template': template } : {}),
+          ...(image ? { 'forge.agent.image': image } : {}),
         },
       });
     }
@@ -93,20 +108,23 @@ export class Docker {
   async inspect(container: string): Promise<ContainerInfo | null> {
     let output: string;
     try {
-      output = await this.run(['inspect', '--format', '{{.State.Status}}|{{json .Config.Labels}}', container], 10_000);
+      output = await this.run(['inspect', '--format', '{{.State.Status}}|{{.Image}}|{{json .Config.Labels}}', container], 10_000);
     } catch (error) {
       if (error instanceof HttpError && error.status === 503) throw error;
       return null;
     }
-    const separator = output.indexOf('|');
-    if (separator < 0) return null;
-    const state = output.slice(0, separator).trim();
+    const stateSeparator = output.indexOf('|');
+    if (stateSeparator < 0) return null;
+    const imageSeparator = output.indexOf('|', stateSeparator + 1);
+    if (imageSeparator < 0) return null;
+    const state = output.slice(0, stateSeparator).trim();
+    const image = output.slice(stateSeparator + 1, imageSeparator).trim();
     let labels: Record<string, string> = {};
     try {
-      labels = JSON.parse(output.slice(separator + 1)) as Record<string, string>;
+      labels = JSON.parse(output.slice(imageSeparator + 1)) as Record<string, string>;
     } catch {
       labels = {};
     }
-    return { state, labels };
+    return { state, labels, ...(image ? { image } : {}) };
   }
 }

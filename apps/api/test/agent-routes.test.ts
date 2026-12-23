@@ -76,6 +76,13 @@ test('manages and proxies agent workspaces', async (t) => {
   assert.equal(logs.data.log.truncatedBy, null);
   assert.equal((await request(`/api/agents/${id}/logs/opencode?lines=501`)).status, 400);
 
+  const refreshed = await request(`/api/agents/${id}/refresh`, 'POST');
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.data.workspace.id, id);
+  assert.equal(refreshed.data.refresh.verified, true);
+  assert.equal(refreshed.data.refresh.configVersion, 'config-version');
+  assert.equal(state.refreshCalls, 1);
+
   const preview = await fetch(`${origin}/preview/${id}/`);
   assert.equal(preview.status, 200);
   assert.equal(await preview.text(), 'preview');

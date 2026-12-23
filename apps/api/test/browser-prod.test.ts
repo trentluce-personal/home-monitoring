@@ -123,11 +123,13 @@ function openCalls(state: FakeBrowserState) {
 test('browser:prod is opt-in, gates agent routes, and satisfies read:browser only', async (t) => {
   const f = await fixture(t);
   assert.ok(!f.defaultToken.scopes.includes('browser:prod'));
-  assert.ok(!f.defaultToken.scopes.includes('read:browser'));
+  assert.ok(f.defaultToken.scopes.includes('read:browser'));
+  assert.ok(f.defaultToken.scopes.includes('browser:use'));
 
   assert.equal((await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.other })).status, 403);
   assert.equal((await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.reader })).status, 403);
   assert.equal((await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.use })).status, 403);
+  assert.equal((await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.defaultToken.token })).status, 403);
 
   const requested = await f.request('/api/agent/browser/prod/open', 'POST', {
     path: '/releases',

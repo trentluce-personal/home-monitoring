@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,6 +16,7 @@ const execFileAsync = promisify(execFile);
 class FakeDocker {
   runs: string[][] = [];
   beforeRun?: (args: string[]) => void | Promise<void>;
+  imageIdValue: string | null = 'sha256:current';
   private readonly ports: Map<number, number>;
   private readonly inspectValue: ContainerInfo | null;
   private readonly psValue: ContainerSummary[];
@@ -42,6 +43,10 @@ class FakeDocker {
 
   async imageAvailable(): Promise<boolean> {
     return true;
+  }
+
+  async imageId(): Promise<string | null> {
+    return this.imageIdValue;
   }
 
   async port(_container: string, port: number): Promise<number> {
@@ -77,6 +82,55 @@ function config(root: string): AgentHostConfig {
     model: 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017',
     defaultAgent: 'dispatcher',
   };
+}
+
+const REQUIRED_AGENTS = [
+  'dispatcher',
+  'feature-implementer',
+  'repo-inspector',
+  'ui-verifier',
+  'ui-deployer',
+  'backlog-steward',
+];
+
+async function writeConfigSnapshot(directory: string, agents: string[], skills: string[]): Promise<void> {
+  await mkdir(join(directory, 'agents'), { recursive: true });
+  await mkdir(join(directory, 'skills'), { recursive: true });
+  for (const name of agents) {
+    await writeFile(join(directory, 'agents', `${name}.md`), `---\ndescription: ${name}\n---\n`);
+  }
+  for (const name of skills) {
+    await mkdir(join(directory, 'skills', name), { recursive: true });
+    await writeFile(join(directory, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name}\n---\n`);
+  }
+}
+
+async function writeGlobalConfig(root: string, agents: string[], skills: string[]): Promise<void> {
+  await writeConfigSnapshot(join(root, 'current'), agents, skills);
+}
+
+function configApiServer(agents: string[], skills: string[], requests: string[] = []) {
+  return createServer((request, response) => {
+    const url = request.url ?? '/';
+    requests.push(url);
+    if (url.startsWith('/global/health')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end('{"healthy":true}');
+      return;
+    }
+    if (url.startsWith('/agent')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(agents.map(name => ({ name }))));
+      return;
+    }
+    if (url.startsWith('/skill')) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(skills.map(name => ({ name }))));
+      return;
+    }
+    response.writeHead(404, { 'Content-Type': 'application/json' });
+    response.end('{}');
+  });
 }
 
 test('creates a workspace with caps, volumes, and a password file', async () => {
@@ -1357,6 +1411,339 @@ test('returns 404 when restarting a missing workspace', async () => {
   try {
     await assert.rejects(() => service.restart('missing'), /Workspace not found/);
     assert.ok(!docker.runs.some(args => args[0] === 'restart'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('composes the global-config template with only the requested repositories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await mkdir(join(configRoot, 'current'), { recursive: true });
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const clones: string[] = [];
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), globalConfigRoot: configRoot, githubToken: 'token' },
+    async (_container, repo) => { clones.push(repo.fullName); },
+  );
+  const taskId = '33333333-3333-4333-8333-333333333333';
+  const taskSlug = 'template-only';
+  const branch = `agent/${taskId}/${taskSlug}`;
+  try {
+    const task = await service.create({
+      taskId,
+      taskSlug,
+      repos: [{ fullName: 'owner/only', branch }],
+    });
+    assert.deepEqual(clones, ['owner/only']);
+    assert.deepEqual(task.template, {
+      kind: 'global-config',
+      configVersion: null,
+      repos: ['owner/only'],
+      taskScoped: true,
+      image: 'forge-agent-runtime:latest',
+    });
+    const free = await service.create({ name: 'free', repos: [] });
+    assert.deepEqual(clones, ['owner/only']);
+    assert.deepEqual(free.template, {
+      kind: 'global-config',
+      configVersion: null,
+      repos: [],
+      taskScoped: false,
+      image: 'forge-agent-runtime:latest',
+    });
+    await assert.rejects(
+      () => service.create({ taskId, taskSlug: 'no-repo' }),
+      /at least one repository/,
+    );
+    assert.deepEqual(clones, ['owner/only']);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('refreshes a running global-config workspace by restarting and verifies global agents and skills', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await writeGlobalConfig(configRoot, REQUIRED_AGENTS, ['feature-dispatch']);
+  const requests: string[] = [];
+  const health = configApiServer(REQUIRED_AGENTS, ['feature-dispatch'], requests);
+  const healthPort = await listen(health);
+  const id = 'ws-refresh';
+  await mkdir(join(root, id, 'workspace', 'repo'), { recursive: true });
+  await mkdir(join(root, id, 'opencode'), { recursive: true });
+  await writeFile(join(root, id, 'opencode-password'), 'refresh-test-password', { mode: 0o600 });
+  await writeFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'keep');
+  const docker = new FakeDocker(
+    new Map([[4096, healthPort], [5173, 49998]]),
+    {
+      state: 'running',
+      image: 'sha256:current',
+      labels: {
+        'forge.agent.name': 'demo',
+        'forge.agent.repo': 'owner/repo',
+        'forge.agent.branch': 'main',
+        'forge.agent.template': 'global-config',
+        'forge.agent.image': 'forge-agent-runtime:latest',
+        'forge.agent.repos': JSON.stringify([{ fullName: 'owner/repo', branch: 'main', folder: '/workspace/repo' }]),
+      },
+    },
+  );
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), globalConfigRoot: configRoot },
+  );
+  try {
+    const result = await service.refresh(id);
+    assert.equal(result.workspace.status, 'running');
+    assert.equal(result.refresh.recreated, false);
+    assert.equal(result.refresh.restarted, true);
+    assert.equal(result.refresh.imageUpdated, false);
+    assert.equal(result.refresh.verified, true);
+    assert.equal(result.refresh.skipped, false);
+    assert.deepEqual(result.refresh.missingAgents, []);
+    assert.deepEqual(result.refresh.missingSkills, []);
+    for (const agent of REQUIRED_AGENTS) assert.ok(result.refresh.agents.includes(agent));
+    assert.ok(result.refresh.skills.includes('feature-dispatch'));
+    assert.ok(docker.runs.some(args => args[0] === 'restart' && args[1] === `forge-agent-${id}`));
+    assert.ok(!docker.runs.some(args => args[0] === 'run'));
+    assert.ok(requests.some(url => url.startsWith('/agent?directory=%2Fworkspace%2Frepo')));
+    assert.ok(requests.some(url => url.startsWith('/skill?directory=%2Fworkspace%2Frepo')));
+    assert.equal(await readFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'utf8'), 'keep');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('recreates a workspace to mount the current global config and preserves workspace data', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  const versionDir = join(configRoot, 'versions', 'abc123');
+  await writeConfigSnapshot(versionDir, REQUIRED_AGENTS, ['feature-dispatch']);
+  await symlink(versionDir, join(configRoot, 'current'), process.platform === 'win32' ? 'junction' : 'dir');
+  const requests: string[] = [];
+  const health = configApiServer(REQUIRED_AGENTS, ['feature-dispatch'], requests);
+  const healthPort = await listen(health);
+  const id = 'ws-recreate';
+  const taskId = '44444444-4444-4444-8444-444444444444';
+  const taskSlug = 'mount-config';
+  const branch = `agent/${taskId}/${taskSlug}`;
+  await mkdir(join(root, id, 'workspace', 'repo'), { recursive: true });
+  await mkdir(join(root, id, 'opencode'), { recursive: true });
+  await writeFile(join(root, id, 'opencode-password'), 'recreate-test-password', { mode: 0o600 });
+  await writeFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'keep');
+  await mkdir(join(root, id, 'workspace', '.secrets'), { recursive: true, mode: 0o700 });
+  await writeFile(join(root, id, 'workspace', '.secrets', 'forge-agent-token'), 'token-placeholder', { mode: 0o600 });
+  const docker = new FakeDocker(
+    new Map([[4096, healthPort], [5173, 49997]]),
+    {
+      state: 'running',
+      image: 'sha256:same',
+      labels: {
+        'forge.agent.name': 'task',
+        'forge.agent.repo': 'owner/repo',
+        'forge.agent.branch': branch,
+        'forge.agent.repos': JSON.stringify([{ fullName: 'owner/repo', branch, folder: '/workspace/repo' }]),
+        'forge.agent.task': taskId,
+        'forge.agent.slug': taskSlug,
+        'forge.agent.image': 'forge-agent-runtime:old',
+      },
+    },
+  );
+  docker.imageIdValue = 'sha256:same';
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), globalConfigRoot: configRoot },
+  );
+  try {
+    const result = await service.refresh(id);
+    assert.equal(result.refresh.recreated, true);
+    assert.equal(result.refresh.imageUpdated, false);
+    assert.equal(result.refresh.verified, true);
+    assert.equal(result.refresh.configVersion, 'abc123');
+    assert.deepEqual(result.workspace.template, {
+      kind: 'global-config',
+      configVersion: 'abc123',
+      repos: ['owner/repo'],
+      taskScoped: true,
+      image: 'forge-agent-runtime:latest',
+    });
+    const stopIndex = docker.runs.findIndex(args => args[0] === 'stop' && args[1] === `forge-agent-${id}`);
+    const renameIndex = docker.runs.findIndex(args => args[0] === 'rename' && args[1] === `forge-agent-${id}`);
+    const runIndex = docker.runs.findIndex(args => args[0] === 'run' && args.includes(`forge-agent-${id}`));
+    assert.ok(stopIndex >= 0);
+    assert.ok(renameIndex > stopIndex);
+    assert.ok(runIndex > renameIndex);
+    const backup = docker.runs[renameIndex]![2]!;
+    assert.match(backup, new RegExp(`^forge-agent-${id}-old-`));
+    assert.ok(docker.runs.some(args => args[0] === 'rm' && args[1] === '-f' && args[2] === backup));
+    const run = docker.runs[runIndex]!;
+    assert.ok(run.includes(`${configRoot}:/home/agent/.config/opencode:ro`));
+    assert.ok(run.includes('OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode'));
+    assert.ok(run.includes('OPENCODE_DISABLE_PROJECT_CONFIG=1'));
+    assert.ok(run.includes('OPENCODE_SERVER_PASSWORD=recreate-test-password'));
+    assert.ok(run.includes('forge.agent.template=global-config'));
+    assert.ok(run.includes('forge.agent.image=forge-agent-runtime:latest'));
+    assert.ok(run.includes(`forge.agent.task=${taskId}`));
+    assert.ok(run.includes(`forge.agent.slug=${taskSlug}`));
+    assert.ok(run.includes('forge.agent.repo=owner/repo'));
+    assert.ok(run.includes(`${join(root, id, 'workspace')}:/workspace`));
+    assert.ok(run.includes(`${join(root, id, 'opencode')}:/home/agent/.local/share/opencode`));
+    assert.ok(run.includes('forge-agent-runtime:latest'));
+    assert.equal(await readFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'utf8'), 'keep');
+    assert.equal(await readFile(join(root, id, 'workspace', '.secrets', 'forge-agent-token'), 'utf8'), 'token-placeholder');
+    assert.equal(await readFile(join(root, id, 'opencode-password'), 'utf8'), 'recreate-test-password');
+    assert.ok(requests.some(url => url.startsWith('/agent?directory=%2Fworkspace%2Frepo')));
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('updates the agent image when a newer image is available', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const health = configApiServer([], []);
+  const healthPort = await listen(health);
+  const id = 'ws-image';
+  await mkdir(join(root, id, 'workspace', 'repo'), { recursive: true });
+  await mkdir(join(root, id, 'opencode'), { recursive: true });
+  await writeFile(join(root, id, 'opencode-password'), 'image-test-password', { mode: 0o600 });
+  await writeFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'keep');
+  const docker = new FakeDocker(
+    new Map([[4096, healthPort], [5173, 49996]]),
+    {
+      state: 'running',
+      image: 'sha256:old',
+      labels: {
+        'forge.agent.name': 'image',
+        'forge.agent.template': 'fallback',
+        'forge.agent.image': 'forge-agent-runtime:old',
+        'forge.agent.repos': JSON.stringify([{ fullName: 'owner/repo', branch: 'main', folder: '/workspace/repo' }]),
+      },
+    },
+  );
+  docker.imageIdValue = 'sha256:new';
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    const result = await service.refresh(id);
+    assert.equal(result.refresh.imageUpdated, true);
+    assert.equal(result.refresh.recreated, true);
+    assert.equal(result.refresh.skipped, true);
+    assert.equal(result.refresh.verified, true);
+    const run = docker.runs.find(args => args[0] === 'run' && args.includes(`forge-agent-${id}`));
+    assert.ok(run, 'docker run was not called');
+    assert.ok(run.includes('forge-agent-runtime:latest'));
+    assert.ok(!run.some(arg => arg.includes(':/home/agent/.config/opencode')));
+    assert.ok(!run.includes('OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode'));
+    assert.ok(run.includes('forge.agent.template=fallback'));
+    assert.equal(await readFile(join(root, id, 'workspace', 'repo', 'marker.txt'), 'utf8'), 'keep');
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('reports missing global config agents and skills after refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await writeGlobalConfig(configRoot, REQUIRED_AGENTS, ['feature-dispatch']);
+  const health = configApiServer(['dispatcher'], []);
+  const healthPort = await listen(health);
+  const id = 'ws-missing';
+  await mkdir(join(root, id, 'workspace'), { recursive: true });
+  await mkdir(join(root, id, 'opencode'), { recursive: true });
+  await writeFile(join(root, id, 'opencode-password'), 'missing-test-password', { mode: 0o600 });
+  const docker = new FakeDocker(
+    new Map([[4096, healthPort], [5173, 49995]]),
+    {
+      state: 'running',
+      image: 'sha256:current',
+      labels: {
+        'forge.agent.name': 'missing',
+        'forge.agent.template': 'global-config',
+        'forge.agent.image': 'forge-agent-runtime:latest',
+      },
+    },
+  );
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), globalConfigRoot: configRoot },
+  );
+  try {
+    const result = await service.refresh(id);
+    assert.equal(result.workspace.status, 'running');
+    assert.equal(result.refresh.verified, false);
+    assert.equal(result.refresh.skipped, false);
+    assert.deepEqual(result.refresh.agents, ['dispatcher']);
+    assert.deepEqual(result.refresh.skills, []);
+    for (const agent of REQUIRED_AGENTS.filter(name => name !== 'dispatcher')) {
+      assert.ok(result.refresh.missingAgents.includes(agent));
+    }
+    assert.deepEqual(result.refresh.missingSkills, ['feature-dispatch']);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('starts a stopped workspace when refreshing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await writeGlobalConfig(configRoot, REQUIRED_AGENTS, ['feature-dispatch']);
+  const health = configApiServer(REQUIRED_AGENTS, ['feature-dispatch']);
+  const healthPort = await listen(health);
+  const id = 'ws-stopped-refresh';
+  await mkdir(join(root, id, 'opencode'), { recursive: true });
+  await writeFile(join(root, id, 'opencode-password'), 'stopped-test-password', { mode: 0o600 });
+  const docker = new FakeDocker(
+    new Map([[4096, healthPort], [5173, 49994]]),
+    {
+      state: 'exited',
+      image: 'sha256:current',
+      labels: {
+        'forge.agent.name': 'stopped',
+        'forge.agent.template': 'global-config',
+        'forge.agent.image': 'forge-agent-runtime:latest',
+      },
+    },
+  );
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    { ...config(root), globalConfigRoot: configRoot },
+  );
+  try {
+    const result = await service.refresh(id);
+    assert.equal(result.workspace.status, 'running');
+    assert.equal(result.refresh.restarted, true);
+    assert.equal(result.refresh.verified, true);
+    assert.ok(docker.runs.some(args => args[0] === 'start' && args[1] === `forge-agent-${id}`));
+    assert.ok(!docker.runs.some(args => args[0] === 'restart'));
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('returns 404 when refreshing a missing workspace', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const docker = new FakeDocker(new Map(), null);
+  const service = new DockerWorkspaceService(docker as unknown as Docker, config(root));
+  try {
+    await assert.rejects(() => service.refresh('missing'), /Workspace not found/);
+    assert.ok(!docker.runs.some(args => args[0] === 'run' || args[0] === 'restart' || args[0] === 'start'));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

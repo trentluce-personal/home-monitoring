@@ -683,6 +683,8 @@ export function AgentWorkspaces() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [refreshNotice, setRefreshNotice] = useState('');
+  const [refreshing, setRefreshing] = useState('');
   const [busy, setBusy] = useState('');
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
   const isMobile = useMediaQuery('(max-width: 640px)');
@@ -863,6 +865,10 @@ export function AgentWorkspaces() {
     if (selectedId && selectedId !== prevSelectedId.current && isMobile) setMobileListOpen(false);
     prevSelectedId.current = selectedId;
   }, [selectedId, isMobile]);
+
+  useEffect(() => {
+    setRefreshNotice('');
+  }, [selectedId]);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 900px)');
@@ -1318,6 +1324,41 @@ export function AgentWorkspaces() {
       setActionError(messageOf(cause, 'Could not start the task.'));
     } finally {
       setBusy('');
+    }
+  }
+
+  async function refreshWorkspace(id: string) {
+    if (busy) return;
+    setBusy(id);
+    setRefreshing(id);
+    setActionError('');
+    setRefreshNotice('');
+    try {
+      const result = await agentWorkspacesApi.refresh(id);
+      setWorkspaces(current => current.map(item => item.id === id ? result.workspace : item));
+      if (!result.refresh.verified) {
+        const missing = [...result.refresh.missingAgents, ...result.refresh.missingSkills];
+        setActionError(missing.length
+          ? `Config verification failed: missing ${missing.join(', ')}.`
+          : 'Config verification failed.');
+      } else if (result.refresh.skipped) {
+        setRefreshNotice('Workspace refreshed (global config not installed).');
+      } else {
+        const version = result.refresh.configVersion ? `config ${result.refresh.configVersion.slice(0, 12)}` : '';
+        const image = result.refresh.imageUpdated ? 'image updated' : '';
+        const detail = [version, image].filter(Boolean).join(', ');
+        setRefreshNotice(detail ? `Workspace refreshed (${detail}).` : 'Workspace refreshed.');
+      }
+      if (result.workspace.status === 'running') {
+        setChatKey(key => key + 1);
+        setPreviewKey(key => key + 1);
+        setLogKey(key => key + 1);
+      }
+    } catch (cause) {
+      setActionError(messageOf(cause, 'Could not refresh the workspace.'));
+    } finally {
+      setBusy('');
+      setRefreshing('');
     }
   }
 
@@ -1777,6 +1818,13 @@ export function AgentWorkspaces() {
     </>
   );
 
+  const refreshButton = selected ? (
+    <button className="button secondary" type="button" disabled={!!busy || cleaning} onClick={() => void refreshWorkspace(selected.id)}>
+      <Icon icon={refreshing === selected.id ? LoaderCircle : RefreshCw} className={refreshing === selected.id ? 'spin' : undefined} />
+      {refreshing === selected.id ? 'Refreshing…' : 'Refresh workspace'}
+    </button>
+  ) : null;
+
   const taskContext = draft ? (
     <div className="agent-task-draft">
       <div className="agent-task-field"><span>Task ID</span><code>{draftTaskId}</code></div>
@@ -1818,10 +1866,12 @@ export function AgentWorkspaces() {
         </ul>
       </div>
       <div className="agent-task-actions">
+        {refreshButton}
         <button className="button secondary" type="button" disabled={cleaning} onClick={() => { setCleanupError(''); setCleanupOpen(true); }}>
           <Icon icon={GitBranch} /> Merge / clean up
         </button>
       </div>
+      {refreshNotice && <p className="agent-task-hint" role="status">{refreshNotice}</p>}
     </div>
   ) : selected ? (
     <div className="agent-task-existing">
@@ -1829,8 +1879,10 @@ export function AgentWorkspaces() {
       <div className="agent-task-field"><span>Status</span><span className={`agent-status ${selected.status}`}>{taskStatusLabel(selected.status)}</span></div>
       <p className="agent-task-hint">Free-form chats have no task or repository.</p>
       <div className="agent-task-actions">
+        {refreshButton}
         <button className="button secondary" type="button" title="Starts a separate task; this chat stays free-form." aria-description="Starts a separate task; this chat stays free-form." onClick={newTask}><Icon icon={Plus} /> New task</button>
       </div>
+      {refreshNotice && <p className="agent-task-hint" role="status">{refreshNotice}</p>}
     </div>
   ) : (
     <div className="agent-task-existing">
