@@ -22,6 +22,11 @@ RUN runuser -u agent -- env HOME=/home/agent bash -lc "\
       curl -fsSL https://opencode.ai/install | bash -s -- --version ${OPENCODE_VERSION} --no-modify-path" \
  && /home/agent/.opencode/bin/opencode --version
 
+# OpenCode treats a writable ~/.opencode without node_modules as a trigger for
+# a background plugin install; read-only skips that while global config plugins
+# still load.
+RUN chmod 555 /home/agent/.opencode
+
 COPY agent/entrypoint.sh /usr/local/bin/agent-entrypoint
 RUN chmod 755 /usr/local/bin/agent-entrypoint
 

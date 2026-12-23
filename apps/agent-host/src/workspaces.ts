@@ -68,6 +68,7 @@ export interface WorkspaceService {
   create(input: CreateWorkspaceInput): Promise<WorkspaceView>;
   start(id: string): Promise<WorkspaceView>;
   stop(id: string): Promise<WorkspaceView>;
+  restart(id: string): Promise<WorkspaceView>;
   remove(id: string): Promise<void>;
   resolve(id: string): Promise<ResolvedWorkspace>;
   cleanupStale(): Promise<void>;
@@ -527,10 +528,19 @@ export class DockerWorkspaceService implements WorkspaceService {
     }
   }
 
-  private opencodeConfigContent(repos: RepoSpec[], harness: RepoSpec | null, workspaceDir: string): string {
+  private opencodeConfigContent(
+    repos: RepoSpec[],
+    harness: RepoSpec | null,
+    workspaceDir: string,
+    globalConfigInstalled: boolean,
+  ): string {
     const config: Record<string, unknown> = {
-      model: this.config.model,
-      default_agent: this.config.defaultAgent,
+      ...(globalConfigInstalled
+        ? {}
+        : {
+            model: this.config.model,
+            default_agent: this.config.defaultAgent,
+          }),
       experimental: { mcp_timeout: 15000 },
     };
     const instructions = repos
@@ -538,7 +548,7 @@ export class DockerWorkspaceService implements WorkspaceService {
       .filter(repo => existsSync(join(workspaceDir, repo.name, 'AGENTS.md')))
       .map(repo => `/workspace/${repo.name}/AGENTS.md`);
     if (instructions.length > 0) config.instructions = instructions;
-    if (this.config.forgeMcpUrl) {
+    if (!globalConfigInstalled && this.config.forgeMcpUrl) {
       config.mcp = {
         servers: {
           forge: {
@@ -655,6 +665,7 @@ export class DockerWorkspaceService implements WorkspaceService {
     const password = randomBytes(24).toString('base64url');
     const token = input.gitToken?.trim() || this.config.githubToken;
     const repoViews = repos.map(repoView);
+    const globalConfigInstalled = existsSync(join(this.config.globalConfigRoot, 'current'));
 
     await mkdir(workspaceDir, { recursive: true });
     await mkdir(opencodeDir, { recursive: true });
@@ -731,13 +742,20 @@ export class DockerWorkspaceService implements WorkspaceService {
         '--security-opt', 'no-new-privileges',
         '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
         '-e', 'PREVIEW_PORT=5173',
-        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir)}`,
+        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir, globalConfigInstalled)}`,
+        '-e', `FORGE_SECRETS_DIR=${harness ? `/workspace/${harness.name}/.secrets` : '/workspace/.secrets'}`,
+        ...(globalConfigInstalled
+          ? ['-e', 'OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode']
+          : []),
         ...(harness
           ? ['-e', `FORGE_GIT_TOKEN_FILE=/workspace/${harness.name}/.secrets/github-push-token`, '-e', 'GIT_TERMINAL_PROMPT=0']
           : []),
         '-p', '127.0.0.1::4096',
         '-p', '127.0.0.1::5173',
         '-v', `${workspaceDir}:/workspace`,
+        ...(globalConfigInstalled
+          ? ['-v', `${this.config.globalConfigRoot}:/home/agent/.config/opencode:ro`]
+          : []),
         ...repos.flatMap(repo => [
           '-v',
           `${join(this.config.repoCacheRoot, `${repo.fullName}.git`)}:/repo-cache/${repo.fullName}.git:ro`,
@@ -766,6 +784,19 @@ export class DockerWorkspaceService implements WorkspaceService {
     const info = await this.docker.inspect(this.containerName(id));
     if (!info) throw new HttpError(404, 'Workspace not found.');
     await this.docker.run(['start', this.containerName(id)], 30_000);
+    const opencodePort = await this.docker.port(this.containerName(id), 4096);
+    const previewPort = await this.docker.port(this.containerName(id), 5173);
+    await this.waitForHealth(opencodePort, await this.readPassword(id));
+    return this.view(id, 'running', info.labels, { opencode: opencodePort, preview: previewPort });
+  }
+
+  async restart(id: string): Promise<WorkspaceView> {
+    const info = await this.docker.inspect(this.containerName(id));
+    if (!info) throw new HttpError(404, 'Workspace not found.');
+    if (info.state !== 'running') {
+      return this.view(id, 'stopped', info.labels, { opencode: 0, preview: 0 });
+    }
+    await this.docker.run(['restart', this.containerName(id)], 60_000);
     const opencodePort = await this.docker.port(this.containerName(id), 4096);
     const previewPort = await this.docker.port(this.containerName(id), 5173);
     await this.waitForHealth(opencodePort, await this.readPassword(id));

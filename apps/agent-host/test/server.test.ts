@@ -15,6 +15,7 @@ const config: AgentHostConfig = {
   image: 'image',
   workspaceRoot: '/tmp/agent-host-test',
   repoCacheRoot: '/tmp/agent-host-test/_cache',
+  globalConfigRoot: '/tmp/agent-host-test/global-config',
   memoryLimit: '1g',
   cpuLimit: '1',
   pidsLimit: 128,
@@ -43,6 +44,7 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     create: async () => view,
     start: async () => view,
     stop: async () => ({ ...view, status: 'stopped' }),
+    restart: async () => view,
     remove: async () => {},
     resolve: async () => ({ view, password: 'pw' }),
     cleanupStale: async () => {},
@@ -75,6 +77,33 @@ test('reports health and lists workspaces', async () => {
     const list = await fetch(`http://127.0.0.1:${port}/workspaces`, { headers: auth });
     assert.equal(list.status, 200);
     assert.equal((await list.json() as { workspaces: WorkspaceView[] }).workspaces[0]?.id, 'ws1');
+  } finally {
+    close(server);
+  }
+});
+
+test('restarts a workspace through POST /workspaces/:id/restart', async () => {
+  let restarted = '';
+  const { server } = createAgentHostServer(config, {
+    service: service({
+      restart: async id => {
+        restarted = id;
+        return view;
+      },
+    }),
+    docker,
+  });
+  const port = await listen(server);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/restart`, {
+      method: 'POST',
+      headers: auth,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(restarted, 'ws1');
+    const body = await response.json() as { workspace: WorkspaceView };
+    assert.equal(body.workspace.id, 'ws1');
+    assert.equal(body.workspace.status, 'running');
   } finally {
     close(server);
   }
