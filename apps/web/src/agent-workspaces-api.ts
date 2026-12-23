@@ -155,7 +155,27 @@ function errorMessage(data: unknown, fallback: string): string {
   return fallback;
 }
 
-async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+function transientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+function serverFallback(status: number): string {
+  return transientStatus(status)
+    ? `The server is unavailable or restarting (${status}). Try again in a moment.`
+    : `The server could not complete this request (${status}).`;
+}
+
+function workspaceFallback(status: number): string {
+  return transientStatus(status)
+    ? `The workspace is unavailable or restarting (${status}). Try again in a moment.`
+    : `The workspace request failed (${status}).`;
+}
+
+export function isTransientWorkspaceError(error: unknown): boolean {
+  return error instanceof AgentWorkspacesApiError && transientStatus(error.status);
+}
+
+async function request<T>(path: string, method = 'GET', body?: unknown, timeoutMs?: number): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
@@ -163,16 +183,23 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'same-origin',
+      ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
     });
-  } catch {
+  } catch (error) {
+    const name = (error as Error)?.name;
+    if (name === 'TimeoutError' || name === 'AbortError') throw new Error('The request timed out. Check the workspace, then try again.');
     throw new Error('Could not reach the Forge server. Check that it is running, then try again.');
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new AgentWorkspacesApiError(errorMessage(data, `The server could not complete this request (${response.status}).`), response.status);
+    throw new AgentWorkspacesApiError(errorMessage(data, serverFallback(response.status)), response.status);
   }
   if (response.status === 204) return undefined as T;
-  return response.json();
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('The server returned an invalid response. Try again.');
+  }
 }
 
 async function agentRequest<T>(
@@ -199,10 +226,14 @@ async function agentRequest<T>(
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new AgentWorkspacesApiError(errorMessage(data, `The workspace request failed (${response.status}).`), response.status);
+    throw new AgentWorkspacesApiError(errorMessage(data, workspaceFallback(response.status)), response.status);
   }
   if (response.status === 204 || acknowledgementOnly) return undefined as T;
-  return response.json();
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('The workspace returned an invalid response. Try again.');
+  }
 }
 
 export const agentWorkspacesApi = {
@@ -218,7 +249,10 @@ export const agentWorkspacesApi = {
   stop: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/stop`, 'POST'),
   open: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/open`, 'POST'),
   refresh: (id: string) =>
-    request<{ workspace: AgentWorkspace; refresh: AgentWorkspaceRefresh }>(`/agents/${encodeURIComponent(id)}/refresh`, 'POST'),
+    // The Forge API waits up to 180s for the agent host to restart and verify
+    // the workspace; keep the client timeout slightly longer so the pending
+    // state always clears and a useful error is shown if the server stalls.
+    request<{ workspace: AgentWorkspace; refresh: AgentWorkspaceRefresh }>(`/agents/${encodeURIComponent(id)}/refresh`, 'POST', undefined, 200_000),
   logs: (id: string, lines = 200) =>
     request<{ log: AgentWorkspaceLog }>(`/agents/${encodeURIComponent(id)}/logs/opencode?${new URLSearchParams({ lines: String(lines) })}`),
 };

@@ -85,11 +85,11 @@ export class FakeAgentStore implements AgentWorkspaceStore {
 
 export interface FakeAgentHost {
   server: Server;
-  state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number };
+  state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number; refreshFailure: { status: number; message: string } | null };
 }
 
 export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
-  const state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number } = {
+  const state: { workspace: AgentHostWorkspace; removed: boolean; lastCreate: unknown; refreshCalls: number; refreshFailure: { status: number; message: string } | null } = {
     workspace: {
       id,
       name: 'demo',
@@ -104,6 +104,7 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
     removed: false,
     lastCreate: null,
     refreshCalls: 0,
+    refreshFailure: null,
   };
   const server = createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
@@ -147,6 +148,11 @@ export function fakeAgentHost(token: string, id = randomUUID()): FakeAgentHost {
     }
     if (url === `/workspaces/${state.workspace.id}/refresh` && request.method === 'POST') {
       state.refreshCalls += 1;
+      if (state.refreshFailure) {
+        response.writeHead(state.refreshFailure.status);
+        response.end(JSON.stringify({ error: state.refreshFailure.message }));
+        return;
+      }
       state.workspace = { ...state.workspace, status: 'running' };
       response.end(JSON.stringify({
         workspace: state.workspace,

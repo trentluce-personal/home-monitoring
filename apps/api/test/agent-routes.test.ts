@@ -233,3 +233,60 @@ test('returns 503 when agent workspaces are enabled without an agent host', asyn
   const response = await fetch(`${origin}/api/agents`);
   assert.equal(response.status, 503);
 });
+
+test('reports agent-host refresh failures and allows retrying the refresh', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-routes-'));
+  const dbPath = join(directory, 'test.sqlite');
+  const modelPath = join(directory, 'model.json');
+  const agentStore = new FakeAgentStore();
+  const { server: agentHost, state } = fakeAgentHost('secret');
+  const agentPort = await listen(agentHost);
+  const env = {
+    AGENT_WORKSPACES_ENABLED: 'true',
+    AGENT_HOST_URL: `http://127.0.0.1:${agentPort}`,
+    AGENT_HOST_TOKEN: 'secret',
+    GITHUB_TOKEN: 'test-token',
+  };
+  const server = createApp({
+    dbPath,
+    modelPath,
+    webRoot: directory,
+    backlogStore: { ...openStore(dbPath, false), agentWorkspaces: agentStore },
+    env,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const request = async (path: string, method = 'GET', body?: unknown) => {
+    const response = await fetch(origin + path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, data: response.status === 204 ? undefined : await response.json() };
+  };
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    close(agentHost);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const created = await request('/api/agents', 'POST', { name: 'demo' });
+  assert.equal(created.status, 201);
+  const id = created.data.workspace.id;
+
+  state.refreshFailure = { status: 502, message: 'The workspace OpenCode server did not become ready.' };
+  const failed = await request(`/api/agents/${id}/refresh`, 'POST');
+  assert.equal(failed.status, 503);
+  assert.equal(failed.data.error, 'The workspace OpenCode server did not become ready.');
+
+  state.refreshFailure = null;
+  const retried = await request(`/api/agents/${id}/refresh`, 'POST');
+  assert.equal(retried.status, 200);
+  assert.equal(retried.data.workspace.id, id);
+  assert.equal(retried.data.refresh.verified, true);
+  assert.equal(state.refreshCalls, 2);
+});

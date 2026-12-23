@@ -87,7 +87,7 @@ export async function agentsFixture(t, browser, {
       '2026-12-16T00:00:01Z ERROR service=session ProviderModelNotFoundError: model not found',
     ],
     failLogs: false, logRequests: [], logTruncatedBy: null,
-    refreshes: [], failRefresh: false,
+    refreshes: [], failRefresh: false, failRefreshRaw: false, refreshDelayMs: 0, refreshTransient: false, refreshing: false,
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -174,6 +174,9 @@ export async function agentsFixture(t, browser, {
     if (!match) return deny();
     const [, wid, op = ''] = match;
     if (!state.workspaces.some(w => w.id === wid)) return deny();
+    if (state.refreshing && state.refreshTransient && method === 'GET' && ['session', 'session/status', 'question', 'session/s1/message'].includes(op)) {
+      return route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad gateway' });
+    }
     const sessions = sessionsByAgent[wid];
     if (method !== 'GET') state.posts.push([wid, op]);
     const sessionOp = /^session\/(s\d+)(?:\/(message|prompt_async|abort))?$/.exec(op);
@@ -211,8 +214,18 @@ export async function agentsFixture(t, browser, {
         return json({ workspace: ws });
       }
       case 'POST refresh': {
-        if (state.failRefresh) return json({ error: 'Fixture refresh failed' }, 502);
+        if (state.failRefresh) {
+          return state.failRefreshRaw
+            ? route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad gateway' })
+            : json({ error: 'Fixture refresh failed' }, 502);
+        }
         state.refreshes.push(wid);
+        state.refreshing = true;
+        try {
+          if (state.refreshDelayMs > 0) await new Promise(resolve => setTimeout(resolve, state.refreshDelayMs));
+        } finally {
+          state.refreshing = false;
+        }
         const ws = state.workspaces.find(w => w.id === wid);
         ws.status = 'running';
         return json({

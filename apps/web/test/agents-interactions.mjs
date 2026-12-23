@@ -75,6 +75,47 @@ test('Agents refreshes a workspace from task details and reports verification', 
   await b('Refresh workspace').click();
   await failed;
   await page.getByText('Fixture refresh failed').waitFor();
+  await b('Refresh workspace').waitFor();
+  assert.equal(await b('Refresh workspace').isDisabled(), false);
+});
+
+test('Agents shows a useful error and clears pending when refresh returns a gateway error', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser);
+  state.failRefresh = true;
+  state.failRefreshRaw = true;
+  await openAgents();
+  await b('Task details').click();
+  const failed = page.waitForResponse(response => response.url().includes('/api/agents/agent1/refresh') && response.status() === 502);
+  await b('Refresh workspace').click();
+  await failed;
+  await page.getByText('The server is unavailable or restarting (502). Try again in a moment.').waitFor();
+  await b('Refresh workspace').waitFor();
+  assert.equal(await b('Refresh workspace').isDisabled(), false);
+});
+
+test('Agents ignores transient 502 polls during a refresh', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, emit, openAgents } = await agentsFixture(t, browser);
+  state.refreshDelayMs = 1200;
+  state.refreshTransient = true;
+  await openAgents();
+  await b('Task details').click();
+  const refreshed = page.waitForResponse(response => response.url().includes('/api/agents/agent1/refresh') && response.ok());
+  await b('Refresh workspace').click();
+  await page.getByRole('button', { name: 'Refreshing…' }).waitFor();
+  const polled = page.waitForResponse(response => response.url().includes('/api/agents/agent1/question') && response.status() === 502);
+  await emit('question.asked', { id: 'q-refresh', sessionID: 's1', questions: [] });
+  await polled;
+  await page.waitForTimeout(150);
+  assert.equal(await page.getByText('The workspace request failed (502).').count(), 0);
+  assert.equal(await page.getByText('The workspace is unavailable or restarting (502). Try again in a moment.').count(), 0);
+  await refreshed;
+  await b('Refresh workspace').waitFor();
+  assert.equal(await page.locator('.agent-main .error-banner').count(), 0);
+  assert.equal(await page.locator('.agent-chat .form-error').count(), 0);
 });
 
 test('Agents shows a friendly state when no preview server is running', async t => {

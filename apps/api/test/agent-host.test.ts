@@ -178,3 +178,23 @@ test('reports the agent host as unavailable when it is offline', async () => {
   const client = new AgentHostClient(`http://127.0.0.1:${port}`, 'secret');
   await assert.rejects(() => client.health(), (error: unknown) => error instanceof HttpError && error.status === 503);
 });
+
+test('maps agent-host refresh failures to a 503 with the upstream message', async () => {
+  const server = createServer((_request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    response.writeHead(502);
+    response.end(JSON.stringify({ error: 'The workspace OpenCode server did not become ready.' }));
+  });
+  const port = await listen(server);
+  const client = new AgentHostClient(`http://127.0.0.1:${port}`, 'secret');
+  try {
+    await assert.rejects(() => client.refresh(workspace.id), (error: unknown) => {
+      assert.ok(error instanceof HttpError);
+      assert.equal(error.status, 503);
+      assert.equal(error.message, 'The workspace OpenCode server did not become ready.');
+      return true;
+    });
+  } finally {
+    close(server);
+  }
+});
