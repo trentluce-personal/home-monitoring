@@ -969,7 +969,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         return;
       }
       const agentWorkspaceMatch = agentWorkspacesEnabled
-        ? /^\/api\/agents\/([0-9a-f-]{36})(?:\/(start|stop|open|cleanup))?$/.exec(url.pathname)
+        ? /^\/api\/agents\/([0-9a-f-]{36})(?:\/(start|stop|open|cleanup|refresh))?$/.exec(url.pathname)
         : null;
       if (agentWorkspaceMatch) {
         const workspaceId = agentWorkspaceMatch[1]!;
@@ -1003,6 +1003,10 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         }
         if (action === 'open' && method === 'POST') {
           json(response, 200, { workspace: await requireAgentWorkspaces().open(workspaceId) });
+          return;
+        }
+        if (action === 'refresh' && method === 'POST') {
+          json(response, 200, await requireAgentWorkspaces().refresh(workspaceId));
           return;
         }
         if (action === 'cleanup' && method === 'POST') {

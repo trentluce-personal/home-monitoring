@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readlinkSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AgentHostConfig } from './config.ts';
 import type { ContainerSummary, Docker } from './docker.ts';
 import { HttpError } from './http.ts';
@@ -14,6 +14,32 @@ export interface WorkspaceRepoView {
   branch: string;
   baseBranch?: string;
   folder: string;
+}
+
+export interface WorkspaceTemplateView {
+  kind: 'global-config' | 'fallback';
+  configVersion: string | null;
+  repos: string[];
+  taskScoped: boolean;
+  image: string | null;
+}
+
+export interface WorkspaceRefreshDetails {
+  configVersion: string | null;
+  imageUpdated: boolean;
+  recreated: boolean;
+  restarted: boolean;
+  verified: boolean;
+  skipped: boolean;
+  agents: string[];
+  skills: string[];
+  missingAgents: string[];
+  missingSkills: string[];
+}
+
+export interface WorkspaceRefreshResult {
+  workspace: WorkspaceView;
+  refresh: WorkspaceRefreshDetails;
 }
 
 export interface WorkspaceView {
@@ -31,6 +57,7 @@ export interface WorkspaceView {
   taskSlug: string | null;
   opencodePort: number;
   previewPort: number;
+  template?: WorkspaceTemplateView;
 }
 
 export interface ProviderAuth {
@@ -69,6 +96,7 @@ export interface WorkspaceService {
   start(id: string): Promise<WorkspaceView>;
   stop(id: string): Promise<WorkspaceView>;
   restart(id: string): Promise<WorkspaceView>;
+  refresh(id: string): Promise<WorkspaceRefreshResult>;
   remove(id: string): Promise<void>;
   resolve(id: string): Promise<ResolvedWorkspace>;
   cleanupStale(): Promise<void>;
@@ -330,6 +358,125 @@ function repoViewsFromLabels(labels: Record<string, string>): WorkspaceRepoView[
   }];
 }
 
+export const TEMPLATE_REQUIRED_AGENTS = [
+  'dispatcher',
+  'feature-implementer',
+  'repo-inspector',
+  'ui-verifier',
+  'ui-deployer',
+  'backlog-steward',
+] as const;
+
+export function globalConfigState(root: string): { installed: boolean; version: string | null } {
+  const current = join(root, 'current');
+  if (!existsSync(current)) return { installed: false, version: null };
+  let version: string | null = null;
+  try {
+    const target = readlinkSync(current);
+    const name = basename(target);
+    if (name && name !== 'current' && name !== '.' && name !== '..') version = name;
+  } catch {
+    version = null;
+  }
+  return { installed: true, version };
+}
+
+export function composeWorkspaceTemplate(input: {
+  repos: Array<{ fullName: string }>;
+  task: { taskId: string; taskSlug: string } | null;
+  globalConfigInstalled: boolean;
+  configVersion: string | null;
+  image: string;
+}): WorkspaceTemplateView {
+  if (input.task && input.repos.length === 0) {
+    throw new HttpError(400, 'A task workspace requires at least one repository.');
+  }
+  return {
+    kind: input.globalConfigInstalled ? 'global-config' : 'fallback',
+    configVersion: input.globalConfigInstalled ? input.configVersion : null,
+    repos: input.repos.map(repo => repo.fullName),
+    taskScoped: input.task !== null,
+    image: input.image,
+  };
+}
+
+function expectedConfigAgents(root: string): string[] {
+  try {
+    return readdirSync(join(root, 'current', 'agents'))
+      .filter(name => name.endsWith('.md'))
+      .map(name => name.slice(0, -3))
+      .filter(Boolean)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+function expectedConfigSkills(root: string): string[] {
+  try {
+    const directory = join(root, 'current', 'skills');
+    const names: string[] = [];
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory() && existsSync(join(directory, entry.name, 'SKILL.md'))) {
+        names.push(entry.name);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        names.push(entry.name.slice(0, -3));
+      }
+    }
+    return names.filter(Boolean).sort();
+  } catch {
+    return [];
+  }
+}
+
+function expectedTemplateAgents(root: string): string[] {
+  return [...new Set([...expectedConfigAgents(root), ...TEMPLATE_REQUIRED_AGENTS])].sort();
+}
+
+function namesFromEntries(entries: unknown[]): string[] {
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry === 'string' && entry) {
+      names.push(entry);
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as { name?: unknown; id?: unknown };
+    const name = typeof record.name === 'string' && record.name
+      ? record.name
+      : typeof record.id === 'string' && record.id
+        ? record.id
+        : null;
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+function apiNames(payload: unknown): string[] {
+  if (Array.isArray(payload)) return namesFromEntries(payload);
+  if (!payload || typeof payload !== 'object') return [];
+  const record = payload as Record<string, unknown>;
+  for (const key of ['agents', 'skills', 'data']) {
+    if (Array.isArray(record[key])) return namesFromEntries(record[key] as unknown[]);
+  }
+  const fromValues = namesFromEntries(Object.values(record));
+  return fromValues.length > 0 ? fromValues : Object.keys(record).filter(Boolean);
+}
+
+function repoSpecsFromViews(views: WorkspaceRepoView[]): RepoSpec[] {
+  return views.map(view => {
+    const name = view.folder.startsWith('/workspace/')
+      ? view.folder.slice('/workspace/'.length)
+      : view.fullName.split('/')[1]!;
+    return {
+      fullName: view.fullName,
+      branch: view.branch,
+      ...(view.baseBranch ? { baseBranch: view.baseBranch } : {}),
+      name,
+    };
+  });
+}
+
 export async function mergeProviderAuth(opencodeDir: string, auth: ProviderAuth): Promise<void> {
   const authPath = join(opencodeDir, 'auth.json');
   let providers: Record<string, unknown> = {};
@@ -568,6 +715,147 @@ export class DockerWorkspaceService implements WorkspaceService {
     return JSON.stringify(config);
   }
 
+  private templateView(labels: Record<string, string>, repos: WorkspaceRepoView[]): WorkspaceTemplateView {
+    const kind = labels['forge.agent.template'] === 'global-config' ? 'global-config' : 'fallback';
+    return {
+      kind,
+      configVersion: kind === 'global-config' ? globalConfigState(this.config.globalConfigRoot).version : null,
+      repos: repos.map(repo => repo.fullName),
+      taskScoped: Boolean(labels['forge.agent.task']),
+      image: labels['forge.agent.image'] ?? null,
+    };
+  }
+
+  private labelsFor(input: {
+    id: string;
+    name: string;
+    harness: RepoSpec | null;
+    repos: RepoSpec[];
+    task: { taskId: string; taskSlug: string } | null;
+    templateKind: 'global-config' | 'fallback';
+    image: string;
+  }): Record<string, string> {
+    const repoViews = input.repos.map(repoView);
+    return {
+      'forge.agent': input.id,
+      'forge.agent.name': input.name,
+      ...(input.harness
+        ? { 'forge.agent.repo': input.harness.fullName, 'forge.agent.branch': input.harness.branch }
+        : {}),
+      ...(repoViews.length > 0 ? { 'forge.agent.repos': JSON.stringify(repoViews) } : {}),
+      ...(input.task
+        ? { 'forge.agent.task': input.task.taskId, 'forge.agent.slug': input.task.taskSlug }
+        : {}),
+      'forge.agent.template': input.templateKind,
+      'forge.agent.image': input.image,
+    };
+  }
+
+  private labelArgs(labels: Record<string, string>): string[] {
+    return Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]);
+  }
+
+  private runContainerArgs(input: {
+    container: string;
+    id: string;
+    name: string;
+    password: string;
+    image: string;
+    workspaceDir: string;
+    opencodeDir: string;
+    repos: RepoSpec[];
+    harness: RepoSpec | null;
+    task: { taskId: string; taskSlug: string } | null;
+    globalConfigInstalled: boolean;
+    pushTokenConfigured: boolean;
+  }): string[] {
+    const labels = this.labelsFor({
+      id: input.id,
+      name: input.name,
+      harness: input.harness,
+      repos: input.repos,
+      task: input.task,
+      templateKind: input.globalConfigInstalled ? 'global-config' : 'fallback',
+      image: input.image,
+    });
+    return [
+      'run', '-d', '--name', input.container,
+      ...this.labelArgs(labels),
+      '--restart', 'unless-stopped',
+      '--memory', this.config.memoryLimit,
+      '--cpus', this.config.cpuLimit,
+      '--pids-limit', String(this.config.pidsLimit),
+      '--security-opt', 'no-new-privileges',
+      '-e', `OPENCODE_SERVER_PASSWORD=${input.password}`,
+      '-e', 'PREVIEW_PORT=5173',
+      '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(input.repos, input.harness, input.workspaceDir, input.globalConfigInstalled)}`,
+      '-e', 'FORGE_SECRETS_DIR=/workspace/.secrets',
+      ...(input.globalConfigInstalled
+        ? [
+            '-e', 'OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode',
+            '-e', 'OPENCODE_DISABLE_PROJECT_CONFIG=1',
+          ]
+        : []),
+      ...(input.pushTokenConfigured
+        ? ['-e', 'FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token', '-e', 'GIT_TERMINAL_PROMPT=0']
+        : []),
+      '-p', '127.0.0.1::4096',
+      '-p', '127.0.0.1::5173',
+      '-v', `${input.workspaceDir}:/workspace`,
+      ...(input.globalConfigInstalled
+        ? ['-v', `${this.config.globalConfigRoot}:/home/agent/.config/opencode:ro`]
+        : []),
+      ...input.repos.flatMap(repo => [
+        '-v',
+        `${join(this.config.repoCacheRoot, `${repo.fullName}.git`)}:/repo-cache/${repo.fullName}.git:ro`,
+      ]),
+      '-v', `${input.opencodeDir}:/home/agent/.local/share/opencode`,
+      input.image,
+    ];
+  }
+
+  private async fetchApiNames(url: string, authorization: string): Promise<string[]> {
+    try {
+      const response = await fetch(url, {
+        headers: { authorization },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) return [];
+      return apiNames(await response.json());
+    } catch {
+      return [];
+    }
+  }
+
+  private async verifyGlobalConfig(
+    opencodePort: number,
+    password: string,
+    folder: string,
+  ): Promise<WorkspaceRefreshDetails> {
+    const expectedAgents = expectedTemplateAgents(this.config.globalConfigRoot);
+    const expectedSkills = expectedConfigSkills(this.config.globalConfigRoot);
+    const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
+    const query = `?directory=${encodeURIComponent(folder)}`;
+    const [agents, skills] = await Promise.all([
+      this.fetchApiNames(`http://127.0.0.1:${opencodePort}/agent${query}`, authorization),
+      this.fetchApiNames(`http://127.0.0.1:${opencodePort}/skill${query}`, authorization),
+    ]);
+    const missingAgents = expectedAgents.filter(name => !agents.includes(name));
+    const missingSkills = expectedSkills.filter(name => !skills.includes(name));
+    return {
+      configVersion: globalConfigState(this.config.globalConfigRoot).version,
+      imageUpdated: false,
+      recreated: false,
+      restarted: false,
+      verified: missingAgents.length === 0 && missingSkills.length === 0,
+      skipped: false,
+      agents,
+      skills,
+      missingAgents,
+      missingSkills,
+    };
+  }
+
   private async view(
     id: string,
     state: string,
@@ -603,6 +891,7 @@ export class DockerWorkspaceService implements WorkspaceService {
       taskSlug: labels['forge.agent.slug'] ?? null,
       opencodePort: running ? opencodePort : 0,
       previewPort: running ? previewPort : 0,
+      template: this.templateView(labels, repos),
     };
   }
 
@@ -636,6 +925,9 @@ export class DockerWorkspaceService implements WorkspaceService {
         }
       }
     }
+    if (task && repos.length === 0) {
+      throw new HttpError(400, 'A task workspace requires at least one repository.');
+    }
     const name = validateName(input.name, task?.taskSlug ?? harness?.name ?? 'workspace');
     if (input.gitToken !== undefined) {
       if (typeof input.gitToken !== 'string' || input.gitToken.length > 4096 || /\s/.test(input.gitToken)) {
@@ -665,8 +957,14 @@ export class DockerWorkspaceService implements WorkspaceService {
     const container = this.containerName(id);
     const password = randomBytes(24).toString('base64url');
     const token = input.gitToken?.trim() || this.config.githubToken;
-    const repoViews = repos.map(repoView);
-    const globalConfigInstalled = existsSync(join(this.config.globalConfigRoot, 'current'));
+    const globalConfig = globalConfigState(this.config.globalConfigRoot);
+    const template = composeWorkspaceTemplate({
+      repos,
+      task,
+      globalConfigInstalled: globalConfig.installed,
+      configVersion: globalConfig.version,
+      image: this.config.image,
+    });
     const pushTokenConfigured = repos.length > 0
       && input.secrets !== undefined
       && Object.prototype.hasOwnProperty.call(input.secrets, 'github-push-token');
@@ -720,64 +1018,34 @@ export class DockerWorkspaceService implements WorkspaceService {
         }
       }
 
-      const labels = [
-        '--label', `forge.agent=${id}`,
-        '--label', `forge.agent.name=${name}`,
-        ...(harness
-          ? ['--label', `forge.agent.repo=${harness.fullName}`, '--label', `forge.agent.branch=${harness.branch}`]
-          : []),
-        ...(repoViews.length > 0
-          ? ['--label', `forge.agent.repos=${JSON.stringify(repoViews)}`]
-          : []),
-        ...(task
-          ? ['--label', `forge.agent.task=${task.taskId}`, '--label', `forge.agent.slug=${task.taskSlug}`]
-          : []),
-      ];
+      const labels = this.labelsFor({
+        id,
+        name,
+        harness,
+        repos,
+        task,
+        templateKind: template.kind,
+        image: this.config.image,
+      });
 
-      await this.docker.run([
-        'run', '-d', '--name', container,
-        ...labels,
-        '--restart', 'unless-stopped',
-        '--memory', this.config.memoryLimit,
-        '--cpus', this.config.cpuLimit,
-        '--pids-limit', String(this.config.pidsLimit),
-        '--security-opt', 'no-new-privileges',
-        '-e', `OPENCODE_SERVER_PASSWORD=${password}`,
-        '-e', 'PREVIEW_PORT=5173',
-        '-e', `OPENCODE_CONFIG_CONTENT=${this.opencodeConfigContent(repos, harness, workspaceDir, globalConfigInstalled)}`,
-        '-e', 'FORGE_SECRETS_DIR=/workspace/.secrets',
-        ...(globalConfigInstalled
-          ? [
-              '-e', 'OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode',
-              '-e', 'OPENCODE_DISABLE_PROJECT_CONFIG=1',
-            ]
-          : []),
-        ...(pushTokenConfigured
-          ? ['-e', 'FORGE_GIT_TOKEN_FILE=/workspace/.secrets/github-push-token', '-e', 'GIT_TERMINAL_PROMPT=0']
-          : []),
-        '-p', '127.0.0.1::4096',
-        '-p', '127.0.0.1::5173',
-        '-v', `${workspaceDir}:/workspace`,
-        ...(globalConfigInstalled
-          ? ['-v', `${this.config.globalConfigRoot}:/home/agent/.config/opencode:ro`]
-          : []),
-        ...repos.flatMap(repo => [
-          '-v',
-          `${join(this.config.repoCacheRoot, `${repo.fullName}.git`)}:/repo-cache/${repo.fullName}.git:ro`,
-        ]),
-        '-v', `${opencodeDir}:/home/agent/.local/share/opencode`,
-        this.config.image,
-      ], 60_000);
+      await this.docker.run(this.runContainerArgs({
+        container,
+        id,
+        name,
+        password,
+        image: this.config.image,
+        workspaceDir,
+        opencodeDir,
+        repos,
+        harness,
+        task,
+        globalConfigInstalled: globalConfig.installed,
+        pushTokenConfigured,
+      }), 60_000);
       const opencodePort = await this.docker.port(container, 4096);
       const previewPort = await this.docker.port(container, 5173);
       await this.waitForHealth(opencodePort, password);
-      return await this.view(id, 'running', {
-        'forge.agent': id,
-        'forge.agent.name': name,
-        ...(harness ? { 'forge.agent.repo': harness.fullName, 'forge.agent.branch': harness.branch } : {}),
-        ...(repoViews.length > 0 ? { 'forge.agent.repos': JSON.stringify(repoViews) } : {}),
-        ...(task ? { 'forge.agent.task': task.taskId, 'forge.agent.slug': task.taskSlug } : {}),
-      }, { opencode: opencodePort, preview: previewPort });
+      return await this.view(id, 'running', labels, { opencode: opencodePort, preview: previewPort });
     } catch (error) {
       await this.docker.run(['rm', '-f', container], 30_000).catch(() => {});
       await rm(root, { recursive: true, force: true }).catch(() => {});
@@ -806,6 +1074,122 @@ export class DockerWorkspaceService implements WorkspaceService {
     const previewPort = await this.docker.port(this.containerName(id), 5173);
     await this.waitForHealth(opencodePort, await this.readPassword(id));
     return this.view(id, 'running', info.labels, { opencode: opencodePort, preview: previewPort });
+  }
+
+  async refresh(id: string): Promise<WorkspaceRefreshResult> {
+    const container = this.containerName(id);
+    const info = await this.docker.inspect(container);
+    if (!info) throw new HttpError(404, 'Workspace not found.');
+    const root = this.rootDir(id);
+    const workspaceDir = join(root, 'workspace');
+    const opencodeDir = join(root, 'opencode');
+    const password = await this.readPassword(id);
+    const globalConfig = globalConfigState(this.config.globalConfigRoot);
+    const existingTemplate = info.labels['forge.agent.template'] === 'global-config' ? 'global-config' : 'fallback';
+    const existingImage = info.image ?? null;
+    const newImageId = await this.docker.imageId(this.config.image);
+    const imageUpdated = Boolean(newImageId && existingImage && newImageId !== existingImage);
+    const recreated = (globalConfig.installed && existingTemplate !== 'global-config') || imageUpdated;
+    const repos = repoSpecsFromViews(repoViewsFromLabels(info.labels));
+    const harnessFullName = info.labels['forge.agent.repo'] ?? null;
+    const harness = harnessFullName
+      ? repos.find(repo => repo.fullName === harnessFullName) ?? {
+          fullName: harnessFullName,
+          branch: info.labels['forge.agent.branch'] ?? 'main',
+          name: repoName(harnessFullName),
+        }
+      : null;
+    const taskId = info.labels['forge.agent.task'] ?? null;
+    const taskSlug = info.labels['forge.agent.slug'] ?? null;
+    const task = taskId && taskSlug ? { taskId, taskSlug } : null;
+    const name = info.labels['forge.agent.name'] ?? 'workspace';
+    const pushTokenConfigured = repos.length > 0 && existsSync(join(workspaceDir, '.secrets', 'github-push-token'));
+    const mountedGlobalConfig = recreated ? globalConfig.installed : existingTemplate === 'global-config';
+    const desiredImage = newImageId ? this.config.image : existingImage ?? this.config.image;
+    const template = composeWorkspaceTemplate({
+      repos,
+      task,
+      globalConfigInstalled: mountedGlobalConfig && globalConfig.installed,
+      configVersion: globalConfig.version,
+      image: desiredImage,
+    });
+    const labels = recreated
+      ? this.labelsFor({
+          id,
+          name,
+          harness,
+          repos,
+          task,
+          templateKind: template.kind,
+          image: template.image ?? desiredImage,
+        })
+      : info.labels;
+    let opencodePort: number;
+    let previewPort: number;
+    if (recreated) {
+      const backup = `${container}-old-${randomBytes(3).toString('hex')}`;
+      const wasRunning = info.state === 'running';
+      let backupCreated = false;
+      try {
+        if (wasRunning) await this.docker.run(['stop', container], 30_000);
+        await this.docker.run(['rename', container, backup], 30_000);
+        backupCreated = true;
+        try {
+          await this.docker.run(this.runContainerArgs({
+            container,
+            id,
+            name,
+            password,
+            image: desiredImage,
+            workspaceDir,
+            opencodeDir,
+            repos,
+            harness,
+            task,
+            globalConfigInstalled: globalConfig.installed,
+            pushTokenConfigured,
+          }), 60_000);
+          opencodePort = await this.docker.port(container, 4096);
+          previewPort = await this.docker.port(container, 5173);
+          await this.waitForHealth(opencodePort, password);
+        } catch (error) {
+          await this.docker.run(['rm', '-f', container], 30_000).catch(() => {});
+          await this.docker.run(['rename', backup, container], 30_000).catch(() => {});
+          if (wasRunning) await this.docker.run(['start', container], 30_000).catch(() => {});
+          throw error;
+        }
+        await this.docker.run(['rm', '-f', backup], 30_000).catch(() => {});
+      } catch (error) {
+        if (wasRunning && !backupCreated) {
+          await this.docker.run(['start', container], 30_000).catch(() => {});
+        }
+        throw error instanceof HttpError ? error : new HttpError(502, 'Could not refresh the workspace.');
+      }
+    } else {
+      await this.docker.run([info.state === 'running' ? 'restart' : 'start', container], 60_000);
+      opencodePort = await this.docker.port(container, 4096);
+      previewPort = await this.docker.port(container, 5173);
+      await this.waitForHealth(opencodePort, password);
+    }
+    let verification: WorkspaceRefreshDetails = {
+      configVersion: globalConfig.version,
+      imageUpdated,
+      recreated,
+      restarted: true,
+      verified: true,
+      skipped: true,
+      agents: [],
+      skills: [],
+      missingAgents: [],
+      missingSkills: [],
+    };
+    if (mountedGlobalConfig && globalConfig.installed) {
+      const folder = harness ? `/workspace/${harness.name}` : '/workspace';
+      const details = await this.verifyGlobalConfig(opencodePort, password, folder);
+      verification = { ...details, imageUpdated, recreated, restarted: true };
+    }
+    const workspace = await this.view(id, 'running', labels, { opencode: opencodePort, preview: previewPort });
+    return { workspace, refresh: verification };
   }
 
   async stop(id: string): Promise<WorkspaceView> {

@@ -58,6 +58,25 @@ test('Agents chat controls complete their actions against isolated task fixtures
   assert.equal(state.workspaces.length, 2); assert.ok(state.ptyClosed);
 });
 
+test('Agents refreshes a workspace from task details and reports verification', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openAgents } = await agentsFixture(t, browser);
+  await openAgents();
+  await b('Task details').click();
+  const refreshed = page.waitForResponse(response => response.url().includes('/api/agents/agent1/refresh') && response.ok());
+  await b('Refresh workspace').click();
+  await refreshed;
+  await page.getByText('Workspace refreshed (config abc123def456).').waitFor();
+  assert.deepEqual(state.refreshes, ['agent1']);
+
+  state.failRefresh = true;
+  const failed = page.waitForResponse(response => response.url().includes('/api/agents/agent1/refresh'));
+  await b('Refresh workspace').click();
+  await failed;
+  await page.getByText('Fixture refresh failed').waitFor();
+});
+
 test('Agents shows a friendly state when no preview server is running', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());

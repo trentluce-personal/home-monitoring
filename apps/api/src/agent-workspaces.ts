@@ -1,5 +1,13 @@
 import type { AgentWorkspace, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore } from './backlog-store.ts';
-import type { AgentHostClient, AgentHostOpencodeLog, AgentHostRepo, AgentHostWorkspace, ProviderAuth } from './agent-host.ts';
+import type {
+  AgentHostClient,
+  AgentHostOpencodeLog,
+  AgentHostRefresh,
+  AgentHostRepo,
+  AgentHostTemplate,
+  AgentHostWorkspace,
+  ProviderAuth,
+} from './agent-host.ts';
 import { HttpError } from './validation.ts';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -21,6 +29,12 @@ export type AgentWorkspaceCleanupMode = 'merged' | 'abandon';
 export interface AgentWorkspaceView extends AgentWorkspace {
   status: AgentWorkspaceStatus;
   url: string | null;
+  template?: AgentHostTemplate;
+}
+
+export interface AgentWorkspaceRefreshResult {
+  workspace: AgentWorkspaceView;
+  refresh: AgentHostRefresh;
 }
 
 export interface AgentWorkspaceList {
@@ -64,6 +78,7 @@ export interface AgentWorkspaceService {
   start(id: string): Promise<AgentWorkspaceView>;
   stop(id: string): Promise<AgentWorkspaceView>;
   open(id: string): Promise<AgentWorkspaceView>;
+  refresh(id: string): Promise<AgentWorkspaceRefreshResult>;
   logs(id: string, lines: number): Promise<AgentWorkspaceLog>;
 }
 
@@ -182,8 +197,13 @@ function liveHarness(live: AgentHostWorkspace, fallback: AgentWorkspaceRepo | nu
   return { fullName, branch, folder };
 }
 
-function view(record: AgentWorkspace, status: AgentWorkspaceStatus): AgentWorkspaceView {
-  return { ...record, status, url: status === 'running' ? `/preview/${record.id}/` : null };
+function view(record: AgentWorkspace, status: AgentWorkspaceStatus, template?: AgentHostTemplate): AgentWorkspaceView {
+  return {
+    ...record,
+    status,
+    url: status === 'running' ? `/preview/${record.id}/` : null,
+    ...(template ? { template } : {}),
+  };
 }
 
 function merge(record: AgentWorkspace, live: AgentHostWorkspace | null): AgentWorkspaceView {
@@ -200,7 +220,7 @@ function merge(record: AgentWorkspace, live: AgentHostWorkspace | null): AgentWo
     harnessRepoBranch: harness?.branch ?? null,
     opencodePort: live.opencodePort,
     previewPort: live.previewPort,
-  }, live.status);
+  }, live.status, live.template);
 }
 
 function unavailable(error: unknown): boolean {
@@ -270,12 +290,13 @@ export function createAgentWorkspaceService(
         throw new HttpError(400, 'Repositories must be an array.');
       }
       const multiRepo = input.repos !== undefined;
+      const task = resolveTask(input);
       const requestedSpecs = multiRepo ? validateRepos(input.repos!)
         : input.repo === null ? []
         : input.repo ? [validateRepo(input.repo)]
+        : task ? []
         : defaultRepo ? [validateRepo({ fullName: defaultRepo })]
         : [];
-      const task = resolveTask(input);
       const specs = withTaskBranches(requestedSpecs, task);
       if (task && specs.length === 0) throw new HttpError(400, 'A task workspace requires at least one repository.');
       if (task) {
@@ -355,7 +376,7 @@ export function createAgentWorkspaceService(
           opencodePort: live.opencodePort,
           previewPort: live.previewPort,
         });
-        return view(record, live.status);
+        return view(record, live.status, live.template);
       } catch (error) {
         await client.remove(live.id).catch(() => {});
         throw error;
@@ -461,6 +482,19 @@ export function createAgentWorkspaceService(
         lastOpenedAt: new Date().toISOString(),
       });
       return merge(updated, live);
+    },
+
+    async refresh(id: string) {
+      await requireStore().get(id);
+      const result = await client.refresh(id);
+      const record = await requireStore().update(id, {
+        opencodePort: result.workspace.opencodePort,
+        previewPort: result.workspace.previewPort,
+      });
+      return {
+        workspace: merge(record, result.workspace),
+        refresh: result.refresh,
+      };
     },
   };
 }

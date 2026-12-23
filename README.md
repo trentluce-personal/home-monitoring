@@ -302,7 +302,7 @@ Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 
 - `GET /healthz`
 - `GET /workspaces`, `POST /workspaces`
-- `GET /workspaces/:id`, `POST /workspaces/:id/start|stop|restart`, `DELETE /workspaces/:id`
+- `GET /workspaces/:id`, `POST /workspaces/:id/start|stop|restart|refresh`, `DELETE /workspaces/:id`
 - `GET /workspaces/:id/logs/opencode?lines=200` returns the last OpenCode log
   lines (default 200, hard cap 500 lines / 256 KB) from
   `/srv/agents/<id>/opencode/log/opencode.log`
@@ -312,6 +312,25 @@ Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 `POST /workspaces/:id/restart` restarts a running container, re-reads its ports,
 and waits for OpenCode health with the stored workspace password; a stopped
 workspace is returned unchanged and a missing workspace returns 404.
+
+`POST /workspaces/:id/refresh` reloads the workspace from the current published
+global config and image. It recreates the container (renaming the old one as a
+temporary backup and restoring it on failure) when the global config is not yet
+mounted or `AGENT_IMAGE` resolves to a different image ID, otherwise it restarts
+the container; a stopped workspace is started. It preserves `/workspace`
+repos/data, `.secrets`, the OpenCode data directory, and the password, waits for
+health, then verifies `GET /agent` and `GET /skill` include the global config
+agents (including `dispatcher`, `feature-implementer`, `repo-inspector`,
+`ui-verifier`, `ui-deployer`, and `backlog-steward`) and skills. It returns
+`{ workspace, refresh }` with `configVersion`, `imageUpdated`, `recreated`,
+`restarted`, `verified`, `skipped`, observed agents/skills, and missing names.
+It never restarts `docker.service` or `sshd`.
+
+Workspace creation composes the template explicitly: the published global config
+(when `current` exists) plus a task workspace containing only the requested
+repositories. A task create requires explicit repositories and never adds the
+workbench implicitly; free-form chats still create a no-repo workspace. Workspace
+views expose `template` (`kind`, `configVersion`, `repos`, `taskScoped`, `image`).
 
 When `AGENT_GLOBAL_CONFIG_ROOT` contains `current` (installed by
 `scripts/config-sync`), the agent-host mounts that directory read-only at
@@ -423,6 +442,25 @@ non-built-in `AGENT_DEFAULT_AGENT` (for example `dispatcher`) so OpenCode uses
 its built-in default and injects the fallback `model`/`mcp`. A single chat
 cannot yet move between free-form and task contexts; session/task portability
 remains a follow-up.
+
+Task details includes **Refresh workspace**, which calls the refresh route and
+reports verification failures without hiding the workspace. New agent tokens
+default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
+`read:graph`, `read:release`, `release:operate`, `read:host`, `host:operate`,
+`read:browser`, and `browser:use`; `browser:prod` remains an explicit opt-in.
+
+### Intentional limits
+
+- The dispatcher is read-only; it delegates writes and shell to scoped workers.
+- Host operations use a per-host allowlist, not a general shell.
+- The agent image has no Chrome/Playwright and no `test:ui`; use
+  `forge_browser_*` for UI evidence and the server-side release gate for
+  `test:ui`.
+- Secrets, graph, and models are read-only to agents.
+- Prod writes and releases require owner approval; agents submit requests and
+  never write prod directly.
+- `browser:prod` is an explicit opt-in; default tokens include dev browser read
+  and use scopes.
 
 ### Deploy on `agent-host`
 

@@ -48,6 +48,21 @@ function service(overrides: Partial<WorkspaceService> = {}): WorkspaceService {
     start: async () => view,
     stop: async () => ({ ...view, status: 'stopped' }),
     restart: async () => view,
+    refresh: async () => ({
+      workspace: view,
+      refresh: {
+        configVersion: 'config-v1',
+        imageUpdated: false,
+        recreated: false,
+        restarted: true,
+        verified: true,
+        skipped: false,
+        agents: ['dispatcher'],
+        skills: ['feature-dispatch'],
+        missingAgents: [],
+        missingSkills: [],
+      },
+    }),
     remove: async () => {},
     resolve: async () => ({ view, password: 'pw' }),
     cleanupStale: async () => {},
@@ -164,6 +179,48 @@ test('restarts a workspace through POST /workspaces/:id/restart', async () => {
     const body = await response.json() as { workspace: WorkspaceView };
     assert.equal(body.workspace.id, 'ws1');
     assert.equal(body.workspace.status, 'running');
+  } finally {
+    close(server);
+  }
+});
+
+test('refreshes a workspace through POST /workspaces/:id/refresh', async () => {
+  let refreshed = '';
+  const { server } = createAgentHostServer(config, {
+    service: service({
+      refresh: async id => {
+        refreshed = id;
+        return {
+          workspace: view,
+          refresh: {
+            configVersion: 'config-v1',
+            imageUpdated: true,
+            recreated: true,
+            restarted: true,
+            verified: true,
+            skipped: false,
+            agents: ['dispatcher'],
+            skills: ['feature-dispatch'],
+            missingAgents: [],
+            missingSkills: [],
+          },
+        };
+      },
+    }),
+    docker,
+  });
+  const port = await listen(server);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/workspaces/ws1/refresh`, {
+      method: 'POST',
+      headers: auth,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(refreshed, 'ws1');
+    const body = await response.json() as { workspace: WorkspaceView; refresh: { verified: boolean; imageUpdated: boolean } };
+    assert.equal(body.workspace.id, 'ws1');
+    assert.equal(body.refresh.verified, true);
+    assert.equal(body.refresh.imageUpdated, true);
   } finally {
     close(server);
   }

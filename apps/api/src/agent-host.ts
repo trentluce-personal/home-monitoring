@@ -7,6 +7,32 @@ export interface AgentHostRepo {
   folder?: string;
 }
 
+export interface AgentHostTemplate {
+  kind: 'global-config' | 'fallback';
+  configVersion: string | null;
+  repos: string[];
+  taskScoped: boolean;
+  image: string | null;
+}
+
+export interface AgentHostRefresh {
+  configVersion: string | null;
+  imageUpdated: boolean;
+  recreated: boolean;
+  restarted: boolean;
+  verified: boolean;
+  skipped: boolean;
+  agents: string[];
+  skills: string[];
+  missingAgents: string[];
+  missingSkills: string[];
+}
+
+export interface AgentHostRefreshResult {
+  workspace: AgentHostWorkspace;
+  refresh: AgentHostRefresh;
+}
+
 export interface AgentHostWorkspace {
   id: string;
   name: string;
@@ -22,6 +48,7 @@ export interface AgentHostWorkspace {
   taskSlug?: string | null;
   opencodePort: number;
   previewPort: number;
+  template?: AgentHostTemplate;
 }
 
 export interface ProviderAuth {
@@ -132,6 +159,10 @@ export class AgentHostClient {
   async stop(id: string): Promise<AgentHostWorkspace> {
     const payload = await this.request<{ workspace: AgentHostWorkspace }>(`/workspaces/${encodeURIComponent(id)}/stop`, { method: 'POST' }, 60_000);
     return payload.workspace;
+  }
+
+  async refresh(id: string): Promise<AgentHostRefreshResult> {
+    return this.request<AgentHostRefreshResult>(`/workspaces/${encodeURIComponent(id)}/refresh`, { method: 'POST' }, 180_000);
   }
 
   async remove(id: string): Promise<void> {

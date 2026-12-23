@@ -6,6 +6,27 @@ export interface AgentWorkspaceRepo {
   folder?: string;
 }
 
+export interface AgentWorkspaceTemplate {
+  kind: 'global-config' | 'fallback';
+  configVersion: string | null;
+  repos: string[];
+  taskScoped: boolean;
+  image: string | null;
+}
+
+export interface AgentWorkspaceRefresh {
+  configVersion: string | null;
+  imageUpdated: boolean;
+  recreated: boolean;
+  restarted: boolean;
+  verified: boolean;
+  skipped: boolean;
+  agents: string[];
+  skills: string[];
+  missingAgents: string[];
+  missingSkills: string[];
+}
+
 export interface AgentWorkspace {
   id: string;
   name: string;
@@ -26,6 +47,7 @@ export interface AgentWorkspace {
   lastOpenedAt: string | null;
   status: 'running' | 'stopped' | 'missing' | 'unknown';
   url: string | null;
+  template?: AgentWorkspaceTemplate;
 }
 
 export interface AgentWorkspaceList {
@@ -195,6 +217,8 @@ export const agentWorkspacesApi = {
   start: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/start`, 'POST'),
   stop: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/stop`, 'POST'),
   open: (id: string) => request<{ workspace: AgentWorkspace }>(`/agents/${encodeURIComponent(id)}/open`, 'POST'),
+  refresh: (id: string) =>
+    request<{ workspace: AgentWorkspace; refresh: AgentWorkspaceRefresh }>(`/agents/${encodeURIComponent(id)}/refresh`, 'POST'),
   logs: (id: string, lines = 200) =>
     request<{ log: AgentWorkspaceLog }>(`/agents/${encodeURIComponent(id)}/logs/opencode?${new URLSearchParams({ lines: String(lines) })}`),
 };

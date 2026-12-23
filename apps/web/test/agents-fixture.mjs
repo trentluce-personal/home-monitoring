@@ -87,6 +87,7 @@ export async function agentsFixture(t, browser, {
       '2026-12-16T00:00:01Z ERROR service=session ProviderModelNotFoundError: model not found',
     ],
     failLogs: false, logRequests: [], logTruncatedBy: null,
+    refreshes: [], failRefresh: false,
   };
   await context.routeWebSocket('**/*', ws => {
     if (ws.url() === 'wss://fixture.invalid/api/agents/agent1/pty/p1/connect?ticket=fixture') ws.onMessage(data => ws.send(data));
@@ -208,6 +209,27 @@ export async function agentsFixture(t, browser, {
         const ws = state.workspaces.find(w => w.id === wid);
         ws.status = op === 'start' ? 'running' : 'stopped';
         return json({ workspace: ws });
+      }
+      case 'POST refresh': {
+        if (state.failRefresh) return json({ error: 'Fixture refresh failed' }, 502);
+        state.refreshes.push(wid);
+        const ws = state.workspaces.find(w => w.id === wid);
+        ws.status = 'running';
+        return json({
+          workspace: ws,
+          refresh: {
+            configVersion: 'abc123def456',
+            imageUpdated: false,
+            recreated: false,
+            restarted: true,
+            verified: true,
+            skipped: false,
+            agents: ['dispatcher', 'feature-implementer', 'repo-inspector', 'ui-verifier', 'ui-deployer', 'backlog-steward'],
+            skills: ['feature-dispatch'],
+            missingAgents: [],
+            missingSkills: [],
+          },
+        });
       }
       case 'DELETE ': state.workspaces = state.workspaces.filter(w => w.id !== wid); return ack();
       case 'GET session': {

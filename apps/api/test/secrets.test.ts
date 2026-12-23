@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertSecretsKeyAllowed, devSecretsKeyPath, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
+import { assertSecretsKeyAllowed, defaultTokenScopes, devSecretsKeyPath, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { HttpError } from '../src/validation.ts';
 import { assert } from './expected-v3.ts';
@@ -221,6 +221,33 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   clock += 2_000;
   await assert.rejects(service.validateToken(expiring.token), (error: unknown) => error instanceof HttpError && error.status === 401);
   await assert.rejects(service.validateToken('fsk_nope'), (error: unknown) => error instanceof HttpError && error.status === 401);
+});
+
+test('default agent tokens carry the full agent scopes except browser:prod', async (t) => {
+  const service = new SecretsService(new MemorySecrets(), { keyPath: await keyPath(t) });
+  const created = await service.createToken({ name: 'Default' });
+  assert.deepEqual(created.scopes, [
+    'read:secrets',
+    'read:backlog',
+    'write:backlog',
+    'read:models',
+    'read:graph',
+    'read:release',
+    'release:operate',
+    'read:host',
+    'host:operate',
+    'read:browser',
+    'browser:use',
+  ]);
+  assert.deepEqual(created.scopes, [...defaultTokenScopes]);
+  assert.ok(!created.scopes.includes('browser:prod'));
+  for (const scope of created.scopes) {
+    await service.authorize(created.token, scope as (typeof defaultTokenScopes)[number]);
+  }
+  await assert.rejects(
+    service.authorize(created.token, 'browser:prod'),
+    (error: unknown) => error instanceof HttpError && error.status === 403,
+  );
 });
 
 test('agent token can save its plaintext as a secret', async (t) => {

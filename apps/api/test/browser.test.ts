@@ -165,10 +165,11 @@ async function fixture(t: TestContext, options: { configured?: boolean } = {}) {
   return { request, fake, secretsPersistence, reader, operator, other, defaultToken };
 }
 
-test('browser scopes gate agent routes and stay out of default token scopes', async (t) => {
+test('browser scopes gate agent routes and default tokens include read/use but not prod', async (t) => {
   const f = await fixture(t);
-  assert.ok(!f.defaultToken.scopes.includes('read:browser'));
-  assert.ok(!f.defaultToken.scopes.includes('browser:use'));
+  assert.ok(f.defaultToken.scopes.includes('read:browser'));
+  assert.ok(f.defaultToken.scopes.includes('browser:use'));
+  assert.ok(!f.defaultToken.scopes.includes('browser:prod'));
 
   assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.other)).status, 403);
   assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.reader)).status, 200);
@@ -182,6 +183,9 @@ test('browser scopes gate agent routes and stay out of default token scopes', as
   assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.operator)).status, 200);
   assert.equal((await f.request('/api/agent/browser/click', 'POST', { sessionId: 'session-1', selector: '#go' }, f.operator)).status, 200);
   assert.equal((await f.request('/api/agent/browser/fill', 'POST', { sessionId: 'session-1', selector: '#name', value: 'demo' }, f.operator)).status, 200);
+
+  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.defaultToken.token)).status, 200);
+  assert.equal((await f.request('/api/agent/browser/click', 'POST', { sessionId: 'session-1', selector: '#go' }, f.defaultToken.token)).status, 200);
 });
 
 test('browser_open stays dev-only and rejects the prod target', async (t) => {
