@@ -103,7 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
     pidsLimit: positiveInt(env.AGENT_PIDS_LIMIT, 512, 'AGENT_PIDS_LIMIT'),
     githubToken: env.GITHUB_TOKEN?.trim() || '',
     model: text(env.AGENT_MODEL, 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017', 'AGENT_MODEL'),
-    defaultAgent: text(env.AGENT_DEFAULT_AGENT, 'dispatcher', 'AGENT_DEFAULT_AGENT'),
+    defaultAgent: text(env.AGENT_DEFAULT_AGENT, 'sandbox', 'AGENT_DEFAULT_AGENT'),
     forgeMcpUrl: httpUrl(env.FORGE_MCP_URL, 'FORGE_MCP_URL'),
   };
 }

@@ -310,7 +310,7 @@ test('omits a non-built-in default agent and creates a free-form workspace witho
   const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
   const service = new DockerWorkspaceService(
     docker as unknown as Docker,
-    { ...config(root), githubToken: 'token', defaultAgent: 'dispatcher', forgeMcpUrl: 'https://forge.example.com/mcp' },
+    { ...config(root), githubToken: 'token', defaultAgent: 'sandbox', forgeMcpUrl: 'https://forge.example.com/mcp' },
   );
   try {
     const view = await service.create({
@@ -1256,7 +1256,7 @@ test('checks out and recreates a task branch that only exists in the shared cach
   }
 });
 
-test('mounts the published global config read-only and omits global settings from OPENCODE_CONFIG_CONTENT', async () => {
+test('mounts the published global config read-only and injects only workspace settings plus a valid default agent', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
   await mkdir(join(configRoot, 'current'), { recursive: true });
@@ -1300,9 +1300,96 @@ test('mounts the published global config read-only and omits global settings fro
     const entry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
     assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
     assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), {
+      default_agent: 'build',
       experimental: { mcp_timeout: 15000 },
       instructions: ['/workspace/home-monitoring/AGENTS.md'],
     });
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('sets default_agent to sandbox when the mounted global config provides it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await writeGlobalConfig(configRoot, ['sandbox', ...REQUIRED_AGENTS], ['feature-dispatch']);
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    {
+      ...config(root),
+      globalConfigRoot: configRoot,
+      model: 'deepinfra/custom-model',
+      defaultAgent: 'sandbox',
+      forgeMcpUrl: 'https://forge.example.com/mcp',
+    },
+  );
+  try {
+    await service.create({ name: 'sandbox-default' });
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    const entry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    const openCodeConfig = JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
+      model?: string;
+      default_agent?: string;
+      mcp?: unknown;
+      experimental?: { mcp_timeout?: number };
+    };
+    assert.equal(openCodeConfig.default_agent, 'sandbox');
+    assert.equal(openCodeConfig.model, undefined);
+    assert.equal(openCodeConfig.mcp, undefined);
+    assert.equal(openCodeConfig.experimental?.mcp_timeout, 15000);
+  } finally {
+    close(health);
+    await rm(root, { recursive: true, force: true });
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
+
+test('omits default_agent when the mounted global config lacks the configured agent', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
+  await writeGlobalConfig(configRoot, REQUIRED_AGENTS, ['feature-dispatch']);
+  const health = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end('{"healthy":true}');
+  });
+  const healthPort = await listen(health);
+  const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
+  const service = new DockerWorkspaceService(
+    docker as unknown as Docker,
+    {
+      ...config(root),
+      globalConfigRoot: configRoot,
+      model: 'deepinfra/custom-model',
+      defaultAgent: 'sandbox',
+      forgeMcpUrl: 'https://forge.example.com/mcp',
+    },
+  );
+  try {
+    await service.create({ name: 'older-config' });
+    const run = docker.runs.find(args => args[0] === 'run');
+    assert.ok(run, 'docker run was not called');
+    const entry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
+    assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
+    const openCodeConfig = JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
+      model?: string;
+      default_agent?: string;
+      mcp?: unknown;
+      experimental?: { mcp_timeout?: number };
+    };
+    assert.equal(openCodeConfig.default_agent, undefined);
+    assert.equal(openCodeConfig.model, undefined);
+    assert.equal(openCodeConfig.mcp, undefined);
+    assert.equal(openCodeConfig.experimental?.mcp_timeout, 15000);
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
