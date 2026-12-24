@@ -18,7 +18,7 @@ test('applies defaults', () => {
   assert.equal(config.cpuLimit, '1');
   assert.equal(config.pidsLimit, 512);
   assert.equal(config.model, 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017');
-  assert.equal(config.defaultAgent, 'sandbox');
+  assert.equal(config.defaultAgent, 'dispatcher');
   assert.equal(config.forgeMcpUrl, undefined);
 });
 

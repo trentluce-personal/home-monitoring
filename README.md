@@ -297,7 +297,7 @@ AGENT_HOST_TOKEN=... AGENT_WORKSPACE_ROOT=/srv/agents \
 | `AGENT_CPU_LIMIT` | `1` | Per-workspace CPU cap |
 | `AGENT_PIDS_LIMIT` | `512` | Per-workspace PID cap |
 | `GITHUB_TOKEN` | empty | Token used to clone a requested repository |
-| `AGENT_DEFAULT_AGENT` | `sandbox` | Default agent for Forge workspaces when built-in or present in the mounted global config |
+| `AGENT_DEFAULT_AGENT` | `dispatcher` | Default agent for Forge workspaces when built-in or present in the mounted global config |
 
 Routes (all require `Authorization: Bearer <AGENT_HOST_TOKEN>`):
 
@@ -339,8 +339,9 @@ When `AGENT_GLOBAL_CONFIG_ROOT` contains `current` (installed by
 `OPENCODE_CONFIG_SYNC_ROOT=/home/agent/.config/opencode` and
 `OPENCODE_DISABLE_PROJECT_CONFIG=1` in the workspace container. In that mode
 `OPENCODE_CONFIG_CONTENT` carries `experimental.mcp_timeout`, `instructions`
-for non-harness `AGENTS.md` files, and `default_agent` when
-`AGENT_DEFAULT_AGENT` (default `sandbox`) is a built-in agent or present in
+for non-harness `AGENTS.md` files, the Forge-only full-access
+`agent.dispatcher.permission` override, and `default_agent` when
+`AGENT_DEFAULT_AGENT` (default `dispatcher`) is a built-in agent or present in
 the mounted global config; an older config snapshot without that agent omits
 `default_agent` so OpenCode keeps its built-in default. The mounted global
 config remains the source for `model` and `mcp`. `OPENCODE_DISABLE_PROJECT_CONFIG=1`
@@ -449,17 +450,21 @@ first prompt. Task workspaces keep `taskId`/`taskSlug`, task branches, the
 tooling home, and per-repo push configuration. The sidebar and switcher list
 both free-form chats and tasks.
 
-Forge workspaces default to the full-access `sandbox` agent
-(`AGENT_DEFAULT_AGENT`, default `sandbox`), which has the full local OpenCode
-toolset inside the container sandbox: bash/terminal, edit/write, file tools,
-skills, and subagents. The local Workbench default remains `dispatcher`. The
-agent image does not bake the global OpenCode agents/skills. When a published
-global config is mounted, it supplies the global agents, skills, model, and MCP
-servers and selects `sandbox` as `default_agent` when present; otherwise the
-agent-host omits a non-built-in `AGENT_DEFAULT_AGENT` so OpenCode uses its
-built-in default and injects the fallback `model`/`mcp`. A single chat cannot
-yet move between free-form and task contexts; session/task portability remains
-a follow-up.
+Forge workspaces default to `dispatcher` (`AGENT_DEFAULT_AGENT`, default
+`dispatcher`), the same primary agent as Workbench, with the five scoped
+subagents. In Forge workspaces the agent host injects a Forge-only full-access
+`agent.dispatcher.permission` override in `OPENCODE_CONFIG_CONTENT`, so the
+dispatcher has the full local OpenCode toolset inside the container for setup,
+recon, and quick work: bash/terminal, edit/write, file tools, repo clone, local
+secret reads, sudo, skills, and subagents; scoped implementation and
+verification still go to the five workers. The Workbench dispatcher remains
+read-only. The agent image does not bake the global OpenCode agents/skills.
+When a published global config is mounted, it supplies the global agents,
+skills, model, and MCP servers and selects `dispatcher` as `default_agent` when
+present; otherwise the agent-host omits a non-built-in `AGENT_DEFAULT_AGENT` so
+OpenCode uses its built-in default and injects the fallback `model`/`mcp`. A
+single chat cannot yet move between free-form and task contexts; session/task
+portability remains a follow-up.
 
 Task details includes **Refresh workspace**, which calls the refresh route and
 reports verification failures without hiding the workspace. New agent tokens
@@ -469,9 +474,9 @@ default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
 
 ### Intentional limits
 
-- The dispatcher is read-only and remains the local Workbench default; Forge
-  workspaces default to the full-access `sandbox` agent inside the container
-  sandbox.
+- The Workbench dispatcher is read-only; Forge workspaces default to the
+  `dispatcher` primary with a Forge-only full-access permission override, while
+  scoped implementation and verification still go to the five workers.
 - Host operations use a per-host allowlist, not a general shell.
 - The agent image has no Chrome/Playwright and no `test:ui`; use
   `forge_browser_*` for UI evidence and the server-side release gate for
