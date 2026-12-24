@@ -229,6 +229,65 @@ function validateName(value: unknown, fallback: string): string {
 
 const MAX_REPOS = 6;
 const BUILT_IN_AGENTS = new Set(['build', 'plan', 'general', 'explore']);
+
+// Forge-only full-access override for the primary dispatcher. The source
+// dispatcher markdown stays read-only for Workbench; agent-host injects this
+// through OPENCODE_CONFIG_CONTENT so the Forge dispatcher can use the container
+// tools directly while still delegating scoped implementation/verification.
+// The read image allows neutralize the dispatcher markdown's image denies that
+// would otherwise survive the config/markdown permission merge.
+export const FORGE_DISPATCHER_PERMISSION = {
+  "*": "allow",
+  read: {
+    "*": "allow",
+    "*.env": "allow",
+    "*.env.*": "allow",
+    ".secrets/*": "allow",
+    "**/.secrets/*": "allow",
+    ".env": "allow",
+    ".env.*": "allow",
+    "**/.env": "allow",
+    "**/.env.*": "allow",
+    "*.secrets/*": "allow",
+    "*/.ssh/*": "allow",
+    "*.pem": "allow",
+    "*.png": "allow",
+    "*.jpg": "allow",
+    "*.jpeg": "allow",
+    "*.webp": "allow",
+    "*.gif": "allow",
+  },
+  edit: "allow",
+  write: "allow",
+  patch: "allow",
+  glob: "allow",
+  grep: "allow",
+  list: "allow",
+  bash: {
+    "*": "allow",
+    "sudo *": "allow",
+    "*sudo *": "allow",
+  },
+  external_directory: {
+    "*": "allow",
+    "**/.ssh/**": "allow",
+    "**/.secrets/**": "allow",
+    "**/.env": "allow",
+    "**/.env.*": "allow",
+    "**/*.pem": "allow",
+  },
+  skill: { "*": "allow" },
+  task: { "*": "allow" },
+  todowrite: "allow",
+  question: "allow",
+  webfetch: "allow",
+  websearch: "allow",
+  doom_loop: "allow",
+  plan_enter: "allow",
+  plan_exit: "allow",
+  "forge_*": "allow",
+  "github_*": "allow",
+} as const;
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -691,6 +750,11 @@ export class DockerWorkspaceService implements WorkspaceService {
             model: this.config.model,
             ...(defaultAgentValid ? { default_agent: defaultAgent } : {}),
           }),
+      agent: {
+        dispatcher: {
+          permission: FORGE_DISPATCHER_PERMISSION,
+        },
+      },
       experimental: { mcp_timeout: 15000 },
     };
     const instructions = repos

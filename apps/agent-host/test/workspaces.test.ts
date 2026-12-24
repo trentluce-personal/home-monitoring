@@ -8,7 +8,12 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentHostConfig } from '../src/config.ts';
 import type { ContainerInfo, ContainerSummary, Docker } from '../src/docker.ts';
-import { DockerWorkspaceService, mergeProviderAuth, workspaceCloneScript } from '../src/workspaces.ts';
+import {
+  DockerWorkspaceService,
+  FORGE_DISPATCHER_PERMISSION,
+  mergeProviderAuth,
+  workspaceCloneScript,
+} from '../src/workspaces.ts';
 import { close, listen } from './helpers.ts';
 
 const execFileAsync = promisify(execFile);
@@ -92,6 +97,72 @@ const REQUIRED_AGENTS = [
   'ui-deployer',
   'backlog-steward',
 ];
+
+function assertFullAccessPermission(permission: Record<string, unknown>): void {
+  for (const [tool, entry] of Object.entries(permission)) {
+    if (typeof entry === 'string') {
+      assert.equal(entry, 'allow', `permission ${tool} must allow`);
+      continue;
+    }
+    assert.equal(typeof entry, 'object', `permission ${tool} must be a map`);
+    for (const [pattern, decision] of Object.entries(entry as Record<string, unknown>)) {
+      assert.equal(decision, 'allow', `permission ${tool} ${pattern} must allow`);
+    }
+  }
+  assert.equal(permission['*'], 'allow');
+  for (const tool of [
+    'edit',
+    'write',
+    'patch',
+    'glob',
+    'grep',
+    'list',
+    'todowrite',
+    'question',
+    'webfetch',
+    'websearch',
+    'doom_loop',
+    'plan_enter',
+    'plan_exit',
+    'forge_*',
+    'github_*',
+  ]) {
+    assert.equal(permission[tool], 'allow', `permission ${tool} must allow`);
+  }
+  for (const pattern of ['*', 'sudo *', '*sudo *']) {
+    assert.equal((permission.bash as Record<string, string>)[pattern], 'allow', `bash ${pattern} must allow`);
+  }
+  for (const pattern of ['*', '**/.ssh/**', '**/.secrets/**', '**/.env', '**/.env.*', '**/*.pem']) {
+    assert.equal(
+      (permission.external_directory as Record<string, string>)[pattern],
+      'allow',
+      `external_directory ${pattern} must allow`,
+    );
+  }
+  for (const pattern of [
+    '*',
+    '*.env',
+    '*.env.*',
+    '.secrets/*',
+    '**/.secrets/*',
+    '.env',
+    '.env.*',
+    '**/.env',
+    '**/.env.*',
+    '*.secrets/*',
+    '*/.ssh/*',
+    '*.pem',
+    '*.png',
+    '*.jpg',
+    '*.jpeg',
+    '*.webp',
+    '*.gif',
+  ]) {
+    assert.equal((permission.read as Record<string, string>)[pattern], 'allow', `read ${pattern} must allow`);
+  }
+  assert.equal((permission.skill as Record<string, string>)['*'], 'allow');
+  assert.equal((permission.task as Record<string, string>)['*'], 'allow');
+}
 
 async function writeConfigSnapshot(directory: string, agents: string[], skills: string[]): Promise<void> {
   await mkdir(join(directory, 'agents'), { recursive: true });
@@ -289,11 +360,19 @@ test('injects the configured model and a built-in default agent into OPENCODE_CO
     const run = docker.runs.find(args => args[0] === 'run');
     const entry = run?.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
     assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
-    assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), {
+    const openCodeConfig = JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
+      model?: string;
+      default_agent?: string;
+      agent?: { dispatcher?: { permission?: Record<string, unknown> } };
+      experimental?: { mcp_timeout?: number };
+    };
+    assert.deepEqual(openCodeConfig, {
       model: 'deepinfra/custom-model',
       default_agent: 'build',
+      agent: { dispatcher: { permission: FORGE_DISPATCHER_PERMISSION } },
       experimental: { mcp_timeout: 15000 },
     });
+    assertFullAccessPermission(openCodeConfig.agent?.dispatcher?.permission ?? {});
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
@@ -310,7 +389,7 @@ test('omits a non-built-in default agent and creates a free-form workspace witho
   const docker = new FakeDocker(new Map([[4096, healthPort], [5173, 49999]]));
   const service = new DockerWorkspaceService(
     docker as unknown as Docker,
-    { ...config(root), githubToken: 'token', defaultAgent: 'sandbox', forgeMcpUrl: 'https://forge.example.com/mcp' },
+    { ...config(root), githubToken: 'token', defaultAgent: 'legacy-agent', forgeMcpUrl: 'https://forge.example.com/mcp' },
   );
   try {
     const view = await service.create({
@@ -1301,6 +1380,7 @@ test('mounts the published global config read-only and injects only workspace se
     assert.ok(entry, 'OPENCODE_CONFIG_CONTENT was not set');
     assert.deepEqual(JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)), {
       default_agent: 'build',
+      agent: { dispatcher: { permission: FORGE_DISPATCHER_PERMISSION } },
       experimental: { mcp_timeout: 15000 },
       instructions: ['/workspace/home-monitoring/AGENTS.md'],
     });
@@ -1311,10 +1391,10 @@ test('mounts the published global config read-only and injects only workspace se
   }
 });
 
-test('sets default_agent to sandbox when the mounted global config provides it', async () => {
+test('sets default_agent to dispatcher and injects the full-access override when the mounted global config provides it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agent-host-ws-'));
   const configRoot = await mkdtemp(join(tmpdir(), 'agent-host-global-config-'));
-  await writeGlobalConfig(configRoot, ['sandbox', ...REQUIRED_AGENTS], ['feature-dispatch']);
+  await writeGlobalConfig(configRoot, REQUIRED_AGENTS, ['feature-dispatch']);
   const health = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end('{"healthy":true}');
@@ -1327,12 +1407,12 @@ test('sets default_agent to sandbox when the mounted global config provides it',
       ...config(root),
       globalConfigRoot: configRoot,
       model: 'deepinfra/custom-model',
-      defaultAgent: 'sandbox',
+      defaultAgent: 'dispatcher',
       forgeMcpUrl: 'https://forge.example.com/mcp',
     },
   );
   try {
-    await service.create({ name: 'sandbox-default' });
+    await service.create({ name: 'dispatcher-default' });
     const run = docker.runs.find(args => args[0] === 'run');
     assert.ok(run, 'docker run was not called');
     const entry = run.find(arg => arg.startsWith('OPENCODE_CONFIG_CONTENT='));
@@ -1340,13 +1420,16 @@ test('sets default_agent to sandbox when the mounted global config provides it',
     const openCodeConfig = JSON.parse(entry.slice('OPENCODE_CONFIG_CONTENT='.length)) as {
       model?: string;
       default_agent?: string;
+      agent?: { dispatcher?: { permission?: Record<string, unknown> } };
       mcp?: unknown;
       experimental?: { mcp_timeout?: number };
     };
-    assert.equal(openCodeConfig.default_agent, 'sandbox');
+    assert.equal(openCodeConfig.default_agent, 'dispatcher');
     assert.equal(openCodeConfig.model, undefined);
     assert.equal(openCodeConfig.mcp, undefined);
     assert.equal(openCodeConfig.experimental?.mcp_timeout, 15000);
+    assert.deepEqual(openCodeConfig.agent?.dispatcher?.permission, FORGE_DISPATCHER_PERMISSION);
+    assertFullAccessPermission(openCodeConfig.agent?.dispatcher?.permission ?? {});
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
@@ -1370,7 +1453,7 @@ test('omits default_agent when the mounted global config lacks the configured ag
       ...config(root),
       globalConfigRoot: configRoot,
       model: 'deepinfra/custom-model',
-      defaultAgent: 'sandbox',
+      defaultAgent: 'legacy-agent',
       forgeMcpUrl: 'https://forge.example.com/mcp',
     },
   );
@@ -1390,6 +1473,10 @@ test('omits default_agent when the mounted global config lacks the configured ag
     assert.equal(openCodeConfig.model, undefined);
     assert.equal(openCodeConfig.mcp, undefined);
     assert.equal(openCodeConfig.experimental?.mcp_timeout, 15000);
+    assert.deepEqual(
+      (openCodeConfig as { agent?: { dispatcher?: { permission?: Record<string, unknown> } } }).agent?.dispatcher?.permission,
+      FORGE_DISPATCHER_PERMISSION,
+    );
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
@@ -1437,6 +1524,10 @@ test('keeps fallback config content and no global mount when config-sync is not 
     assert.equal(openCodeConfig.default_agent, 'build');
     assert.equal(openCodeConfig.experimental?.mcp_timeout, 15000);
     assert.equal(openCodeConfig.mcp?.servers?.forge?.url, 'https://forge.example.com/mcp');
+    assert.deepEqual(
+      (openCodeConfig as { agent?: { dispatcher?: { permission?: Record<string, unknown> } } }).agent?.dispatcher?.permission,
+      FORGE_DISPATCHER_PERMISSION,
+    );
   } finally {
     close(health);
     await rm(root, { recursive: true, force: true });
