@@ -1404,6 +1404,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
                   dueTime,
                   status: data.status,
                   tagIds,
+                  blockedBy,
                   todos,
                   createdAt,
                   updatedAt: createdAt,

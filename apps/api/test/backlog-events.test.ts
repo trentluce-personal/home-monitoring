@@ -6,6 +6,8 @@ import {
   BacklogEventValidationError,
   createBacklogEventDraft,
   parseBacklogEventDraft,
+  taskEventSnapshot,
+  type TaskEventSource,
 } from '../src/backlog-events.ts';
 
 const schemaPath = new URL('../backlog-event.schema.json', import.meta.url);
@@ -54,6 +56,31 @@ test('vendored schema matches the event type contract', async () => {
   ]) {
     assert.ok(schema.required.includes(field), field);
   }
+});
+
+test('task snapshots copy and sort blockedBy', () => {
+  const blockerA = 'c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f';
+  const blockerB = 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80';
+  const source: TaskEventSource = {
+    id: '3f2a6c1e-8b4d-4a7f-9c2e-1d5b7a9c0e3f',
+    projectId: '8d1c4b2a-6f3e-4d9a-b7c5-2e0f1a3b4c5d',
+    title: 'Emit event',
+    description: '',
+    priority: 'medium',
+    dueDate: null,
+    dueTime: null,
+    status: 'backlog',
+    tagIds: [],
+    blockedBy: [blockerB, blockerA],
+    createdAt: '2026-11-27T18:00:00.000Z',
+    updatedAt: '2026-11-27T18:00:00.000Z',
+  };
+
+  const snapshot = taskEventSnapshot(source);
+  assert.deepEqual(snapshot.blockedBy, [blockerA, blockerB]);
+  assert.notEqual(snapshot.blockedBy, source.blockedBy);
+  source.blockedBy.push('e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091');
+  assert.deepEqual(snapshot.blockedBy, [blockerA, blockerB]);
 });
 
 test('accepts a valid draft and rejects invalid envelopes', () => {

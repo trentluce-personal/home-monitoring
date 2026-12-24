@@ -18,7 +18,7 @@ export function createEventsBacklogStore(
 ): Neo4jBacklogStore {
   const environment = config.environment ?? 'dev';
   const timeoutMs = config.writeTimeoutMs ?? 2000;
-  const driver: Driver = neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
+  const driver: Driver = config.driver ?? neo4j.driver(config.uri, neo4j.auth.basic(config.user, config.password), {
     disableLosslessIntegers: true,
     connectionTimeout: 10_000,
     maxConnectionPoolSize: 5,
@@ -86,6 +86,32 @@ export function createEventsBacklogStore(
       if (tasks.some((task) => task.id !== excludeTaskId && task.todos.some((todo) => todo.id === id))) {
         throw new HttpError(400, 'To-do ID is already in use.');
       }
+    }
+  }
+
+  async function requireBlockerRefs(taskId: string, blockedBy: string[]): Promise<void> {
+    if (!blockedBy.length) return;
+    if (blockedBy.includes(taskId)) throw new HttpError(400, 'A task cannot block itself.');
+    const tasks = await base.tasks();
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    for (const id of blockedBy) {
+      if (!byId.has(id)) throw new HttpError(400, 'Blocked-by task does not exist.');
+    }
+    const byTask = new Map(tasks.map((task) => [task.id, task.blockedBy]));
+    const reaches = (start: string, target: string): boolean => {
+      const seen = new Set<string>();
+      const stack = [start];
+      while (stack.length) {
+        const current = stack.pop()!;
+        if (current === target) return true;
+        if (seen.has(current)) continue;
+        seen.add(current);
+        stack.push(...(byTask.get(current) ?? []));
+      }
+      return false;
+    };
+    for (const blockerId of blockedBy) {
+      if (reaches(blockerId, taskId)) throw new HttpError(400, 'Blocked-by tasks would create a cycle.');
     }
   }
 
@@ -251,18 +277,21 @@ export function createEventsBacklogStore(
         dueTime: null,
         status: 'backlog',
         tagIds: [],
+        blockedBy: [],
         todos: [],
         ...input,
       } as TaskInput;
       const dueTime = resolveDueTime(data.dueDate, input.dueTime);
       const tagIds = [...data.tagIds].sort();
+      const blockedBy = [...(data.blockedBy ?? [])].sort();
       const todos = data.todos ?? [];
       const todoIds = todos.map((todo) => todo.id);
       if (new Set(todoIds).size !== todoIds.length) throw new HttpError(400, 'To-do IDs must be unique.');
+      const id = randomUUID();
       await requireProjectRef(data.projectId);
       await requireTagRefs(tagIds);
+      await requireBlockerRefs(id, blockedBy);
       await requireTodoIdsFree(todoIds);
-      const id = randomUUID();
       const createdAt = new Date().toISOString();
       await append(createBacklogEventDraft({
         type: 'backlog.task.created',
@@ -280,6 +309,7 @@ export function createEventsBacklogStore(
             dueTime,
             status: data.status,
             tagIds,
+            blockedBy,
             todos,
             createdAt,
             updatedAt: createdAt,
@@ -298,6 +328,7 @@ export function createEventsBacklogStore(
       const previous = await activeTask(id);
       const data = { ...previous, ...input };
       const tagIds = input.tagIds === undefined ? previous.tagIds : [...input.tagIds].sort();
+      const blockedBy = input.blockedBy === undefined ? previous.blockedBy : [...input.blockedBy].sort();
       const todos = input.todos === undefined ? previous.todos : input.todos;
       const todoIds = todos.map((todo) => todo.id);
       if (input.todos !== undefined && new Set(todoIds).size !== todoIds.length) {
@@ -306,6 +337,7 @@ export function createEventsBacklogStore(
       const dueTime = resolveDueTime(data.dueDate, input.dueTime, previous.dueTime);
       await requireProjectRef(data.projectId);
       if (input.tagIds !== undefined) await requireTagRefs(tagIds);
+      if (input.blockedBy !== undefined) await requireBlockerRefs(id, blockedBy);
       if (input.todos !== undefined) await requireTodoIdsFree(todoIds, id);
       const updatedAt = new Date().toISOString();
       const after = {
@@ -318,6 +350,7 @@ export function createEventsBacklogStore(
         dueTime,
         status: data.status,
         tagIds,
+        blockedBy,
         todos,
         createdAt: previous.createdAt,
         updatedAt,
