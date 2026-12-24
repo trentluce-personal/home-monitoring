@@ -15,6 +15,7 @@ export interface ContainerInfo {
   state: string;
   labels: Record<string, string>;
   image?: string;
+  env?: Record<string, string>;
 }
 
 export class Docker {
@@ -125,6 +126,23 @@ export class Docker {
     } catch {
       labels = {};
     }
-    return { state, labels, ...(image ? { image } : {}) };
+    let env: Record<string, string> | undefined;
+    try {
+      const envOutput = await this.run(['inspect', '--format', '{{json .Config.Env}}', container], 10_000);
+      const parsed = JSON.parse(envOutput) as unknown;
+      if (Array.isArray(parsed)) {
+        const entries: Record<string, string> = {};
+        for (const item of parsed) {
+          if (typeof item !== 'string') continue;
+          const separator = item.indexOf('=');
+          if (separator <= 0) continue;
+          entries[item.slice(0, separator)] = item.slice(separator + 1);
+        }
+        env = entries;
+      }
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 503) throw error;
+    }
+    return { state, labels, ...(image ? { image } : {}), ...(env ? { env } : {}) };
   }
 }

@@ -1155,7 +1155,6 @@ export class DockerWorkspaceService implements WorkspaceService {
     const existingImage = info.image ?? null;
     const newImageId = await this.docker.imageId(this.config.image);
     const imageUpdated = Boolean(newImageId && existingImage && newImageId !== existingImage);
-    const recreated = (globalConfig.installed && existingTemplate !== 'global-config') || imageUpdated;
     const repos = repoSpecsFromViews(repoViewsFromLabels(info.labels));
     const harnessFullName = info.labels['forge.agent.repo'] ?? null;
     const harness = harnessFullName
@@ -1170,6 +1169,12 @@ export class DockerWorkspaceService implements WorkspaceService {
     const task = taskId && taskSlug ? { taskId, taskSlug } : null;
     const name = info.labels['forge.agent.name'] ?? 'workspace';
     const pushTokenConfigured = repos.length > 0 && existsSync(join(workspaceDir, '.secrets', 'github-push-token'));
+    const desiredConfigContent = this.opencodeConfigContent(repos, harness, workspaceDir, globalConfig.installed);
+    const existingConfigContent = info.env?.OPENCODE_CONFIG_CONTENT;
+    const configDrift = existingConfigContent !== desiredConfigContent;
+    const recreated = (globalConfig.installed && existingTemplate !== 'global-config')
+      || imageUpdated
+      || configDrift;
     const mountedGlobalConfig = recreated ? globalConfig.installed : existingTemplate === 'global-config';
     const desiredImage = newImageId ? this.config.image : existingImage ?? this.config.image;
     const template = composeWorkspaceTemplate({
