@@ -193,6 +193,7 @@ export interface TaskEventSource {
   dueTime: string | null;
   status: string;
   tagIds: string[];
+  blockedBy: string[];
   todos?: TaskEventTodo[];
   createdAt: string;
   updatedAt: string;
@@ -247,6 +248,7 @@ export function taskEventSnapshot(
     dueTime: source.dueTime,
     status: source.status,
     tagIds: [...source.tagIds],
+    blockedBy: [...source.blockedBy].sort(),
     ...(source.todos === undefined
       ? {}
       : { todos: source.todos.map((todo) => ({ id: todo.id, text: todo.text, done: todo.done })) }),
