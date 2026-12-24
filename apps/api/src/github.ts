@@ -104,6 +104,8 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const newId = options.randomId ?? randomUUID;
+  const apiBaseUrl = (env.GITHUB_API_BASE_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '');
+  const oauthBaseUrl = (env.GITHUB_OAUTH_BASE_URL?.trim() || 'https://github.com').replace(/\/+$/, '');
   const clientId = env.GITHUB_CLIENT_ID?.trim() ?? '';
   const clientSecret = env.GITHUB_CLIENT_SECRET?.trim() ?? '';
   const redirectUri = env.GITHUB_OAUTH_REDIRECT_URI?.trim() || `http://127.0.0.1:${env.PORT ?? '3001'}/api/github/oauth/callback`;
@@ -184,7 +186,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
 
   async function fetchUser(token: string): Promise<UserResult | UserFailure> {
     try {
-      const response = await fetchImpl('https://api.github.com/user', {
+      const response = await fetchImpl(`${apiBaseUrl}/user`, {
         headers: headers(token),
         signal: AbortSignal.timeout(10_000),
       });
@@ -260,7 +262,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     });
     let response: Response;
     try {
-      response = await fetchImpl(`https://api.github.com/user/repos?${query}`, {
+      response = await fetchImpl(`${apiBaseUrl}/user/repos?${query}`, {
         headers: headers(token),
         signal: AbortSignal.timeout(20_000),
       });
@@ -340,7 +342,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
       state,
       allow_signup: 'true',
     });
-    return `https://github.com/login/oauth/authorize?${query}`;
+    return `${oauthBaseUrl}/login/oauth/authorize?${query}`;
   }
 
   async function completeWebFlow(code: unknown, state: unknown): Promise<GitHubWebFlowComplete> {
@@ -354,7 +356,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     }
     let response: Response;
     try {
-      response = await fetchImpl('https://github.com/login/oauth/access_token', {
+      response = await fetchImpl(`${oauthBaseUrl}/login/oauth/access_token`, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
@@ -405,7 +407,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     pruneFlows();
     let response: Response;
     try {
-      response = await fetchImpl('https://github.com/login/device/code', {
+      response = await fetchImpl(`${oauthBaseUrl}/login/device/code`, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
@@ -456,7 +458,7 @@ export function createGitHubService(options: GitHubServiceOptions = {}) {
     }
     let response: Response;
     try {
-      response = await fetchImpl('https://github.com/login/oauth/access_token', {
+      response = await fetchImpl(`${oauthBaseUrl}/login/oauth/access_token`, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
