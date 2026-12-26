@@ -26,8 +26,20 @@ description = "Build and exercise isolated browser interaction fixtures"
 run = "npm run test:ui"
 
 [tasks.offline]
-description = "Start local Neo4j with demo data and the app against it"
+description = "Start local Neo4j with demo data and the app against it (foreground; terminal only)"
 run = "npm run offline"
+
+[tasks."offline:start"]
+description = "Start the offline stack detached and return when healthy"
+run = "npm run offline:start"
+
+[tasks."offline:stop"]
+description = "Stop the detached offline stack and Neo4j container, preserving the volume"
+run = "npm run offline:stop"
+
+[tasks."offline:status"]
+description = "Report offline stack health"
+run = "npm run offline:status"
 
 [tasks."offline:seed"]
 description = "Start local Neo4j and seed demo data without the app"

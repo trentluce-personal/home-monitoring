@@ -63,7 +63,10 @@ resolved volume mapping.
 | `mise run agent-host:build` | `npm run build --workspace apps/agent-host` |
 | `mise run agent-host:test` | `npm run test --workspace apps/agent-host` |
 | `mise run agent-host:start` | `npm run start --workspace apps/agent-host` |
-| `mise run offline` | `npm run offline` |
+| `mise run offline` | `npm run offline` (foreground; terminal only) |
+| `mise run offline:start` | `npm run offline:start` |
+| `mise run offline:stop` | `npm run offline:stop` |
+| `mise run offline:status` | `npm run offline:status` |
 | `mise run offline:seed` | `npm run offline:seed` |
 | `mise run offline:down` | `npm run offline:down` |
 | `mise run offline:reset` | `npm run offline:reset` |
@@ -206,7 +209,29 @@ local recovery, but never leave it off on a public host.
 ## Offline development
 
 Use the offline stack when you are away from the home network or want seeded
-demo data without touching production:
+demo data without touching production.
+
+### Detached startup (agents and tool calls)
+
+`offline:start` starts the same stack in the background, waits until the API
+and web server are healthy, and then returns with a summary and URLs. Use this
+in agent sessions and any tool call that must not block:
+
+```sh
+mise run offline:start
+```
+
+State and logs live in `temp/offline-stack/` (`offline.pid`, `offline.json`,
+`offline.log`). It is idempotent: when the stack is already healthy it prints
+"already running" and exits 0. On Windows it starts Docker Desktop when needed.
+Stop it with `mise run offline:stop` and check health with
+`mise run offline:status`.
+
+### Foreground startup (terminals only)
+
+`mise run offline` / `npm run offline` runs in the foreground and blocks until
+you press Ctrl+C. Use it only in an interactive terminal, never in an agent or
+tool call.
 
 ```sh
 mise run offline
@@ -224,14 +249,19 @@ data in the offline volume is preserved. The local default password is
 
 | Task | Purpose |
 | --- | --- |
-| `mise run offline` | Start local Neo4j, seed demo data, start the app |
+| `mise run offline` | Start local Neo4j, seed demo data, start the app (foreground; terminal only) |
+| `mise run offline:start` | Start the stack detached and return when healthy (use in agent/tool calls) |
+| `mise run offline:stop` | Stop the detached stack process and local Neo4j, preserve the volume |
+| `mise run offline:status` | Report stack health, `/api/status`, and state/log paths |
 | `mise run offline:seed` | Start local Neo4j and seed data, no app |
 | `mise run offline:down` | Stop local Neo4j, preserve the volume |
 | `mise run offline:reset` | Stop local Neo4j and delete its volume |
 | `mise run offline:logs` | Follow local Neo4j logs |
 
 The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
-home tunnel.
+home tunnel. Override ports with `OFFLINE_NEO4J_PORT`, `OFFLINE_NEO4J_HTTP_PORT`,
+`PORT`, and `BACKLOG_WEB_PORT`; set `OFFLINE_START_TIMEOUT_MS` to change the
+detached startup timeout (default `120000`).
 
 ## GitHub sign-in
 
