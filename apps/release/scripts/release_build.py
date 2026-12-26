@@ -5,6 +5,12 @@ it fetches the server-side clone, checks out the requested commit into a
 temporary checkout, installs from the lockfile, builds, and records a
 content-addressed manifest.
 
+The manifest's top-level `gate` field (`{'name': 'test:ui', 'passed': True,
+'at': <iso timestamp>}`) is the single source of truth for the UI release gate:
+it is written only after `npm run test:ui` succeeds, and promote refuses
+artifacts without it. Gate metadata is not part of the artifact ID/content
+digest.
+
 This is the server-side port of Workbench scripts/release_build.py. It uses a
 local clone at RELEASE_REPO instead of the Workbench .repos checkout, and writes
 artifacts under RELEASE_ARTIFACT_ROOT.
@@ -189,6 +195,11 @@ def main(argv):
         env = build_env(checkout)
         for args in (['ci'], ['run', 'build'], ['run', 'test:ui']):
             subprocess.run(['mise', 'exec', '--', 'npm', *args], cwd=checkout, env=env, check=True)
+        gate = {
+            'name': 'test:ui',
+            'passed': True,
+            'at': datetime.now(timezone.utc).isoformat(),
+        }
         if os.getenv('RELEASE_SKIP_AGENT_IMAGE') == '1':
             print('WARNING: RELEASE_SKIP_AGENT_IMAGE=1; artifact has no agent image digest.', file=sys.stderr)
             image = None
@@ -206,6 +217,7 @@ def main(argv):
         'revision': sha,
         'shortRevision': sha[:12],
         'generatedAt': datetime.now(timezone.utc).isoformat(),
+        'gate': gate,
         'agentImage': image,
         'bundle': bundle,
         'content': content,

@@ -103,13 +103,12 @@ const authAad = 'forge-secret:';
 const sharedEnvironmentName = 'Forge';
 
 export const prodSecretsKeyPath = '/var/lib/forge/secrets.key';
-export const devSecretsKeyPath = '/var/lib/forge-dev/secrets.key';
 
 export function assertSecretsKeyAllowed(environment: string, keyPath: string): void {
   if (environment === 'prod') return;
   if (resolve(keyPath) === resolve(prodSecretsKeyPath)) {
     throw new Error(
-      `Refusing to use the prod secrets key in ${environment}; set SECRETS_KEY_PATH to ${devSecretsKeyPath}.`,
+      `Refusing to use the prod secrets key in ${environment}; set SECRETS_KEY_PATH to a non-production key path.`,
     );
   }
 }

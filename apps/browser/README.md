@@ -9,21 +9,19 @@ and requires a bearer token.
 
 | Target | Env | Default | Access |
 | --- | --- | --- | --- |
-| `forge-dev` | `BROWSER_FORGE_DEV_URL` | `http://127.0.0.1:3101` | Dev default, read/write |
-| `luce-dev` | `BROWSER_LUCE_DEV_URL` | `http://dev.thelucelab.com:3101` | Dev default, read/write |
 | `prod` | `BROWSER_PROD_URL` | `http://127.0.0.1:3001` | Read-only |
 
-`forge-dev` and `luce-dev` are the default dev targets and keep their existing
-behavior. `prod` is never the default. The prod URL defaults to the prod app's
-loopback listener on `app-host`; `BROWSER_PROD_URL` accepts `http` or `https`
-URLs without credentials.
+`prod` is the only target; the hosted-dev targets (`forge-dev`, `luce-dev`) were
+retired with hosted dev. The prod URL defaults to the prod app's loopback
+listener on `app-host`; `BROWSER_PROD_URL` accepts `http` or `https` URLs
+without credentials.
 
 ## Endpoints
 
 - `GET /healthz` - unauthenticated Chrome health.
 - `POST /open` - open a session for `target`, `path`, `viewport`, `colorScheme`.
 - `POST /screenshot` - capture the page.
-- `POST /click`, `POST /fill` - mutate dev sessions only.
+- `POST /click`, `POST /fill` - return 403 `target-read-only` (the only target is read-only).
 - `POST /text` - read page text.
 - `GET /sessions` - list sessions; each entry includes `target`.
 - `POST /close` - close a session.
@@ -39,8 +37,7 @@ Every audit entry for open, actions, and close includes the session `target`.
 - `POST /screenshot`, `POST /text`, and `POST /close` are allowed.
 - Request routing aborts any non-`GET`/`HEAD`/`OPTIONS` request from a prod
   page, so a loaded page cannot issue writes through `fetch`/XHR.
-- Request origins are scoped to the session target: a `forge-dev` or `luce-dev`
-  session may only request its own dev origin, and a prod session may only
+- Request origins are scoped to the session target: a prod session may only
   request the prod origin. Cross-target requests are aborted.
 - The request origin allowlist is exact (scheme, host, and port); there are no
   wildcards or port-insensitive matches.
@@ -66,7 +63,10 @@ opening `prod` without approval is a policy failure in the API layer.
 ## Configuration
 
 Copy `forge-browser.env.example` to `/etc/forge-browser/forge-browser.env`
-(0600) and replace the token. Key values:
+(0600) and replace the token. `forge-browser.service` runs from `/srv/forge`
+with this prod-only env file; `release_promote` installs the unit and wires
+`BROWSER_SERVICE_URL` and `BROWSER_SERVICE_TOKEN` into `/etc/forge/forge.env`.
+Key values:
 
 | Variable | Default |
 | --- | --- |
@@ -85,7 +85,7 @@ npm run test --workspace apps/browser
 npm run build --workspace apps/browser
 ```
 
-`npm run verify:dev --workspace apps/browser` exercises the dev target
-end-to-end. `npm run verify:prod --workspace apps/browser` opens a prod session,
-takes a screenshot and text, and closes it without clicking or filling. Do not
-run the prod check against the deployed prod app without owner approval.
+`npm run verify:prod --workspace apps/browser` opens a prod session, takes a
+screenshot and text, and closes it without clicking or filling. Do not run the
+prod check against the deployed prod app without owner approval. For local UI
+verification, use the local dev stack and the pinned `npm run browser --` CLI.

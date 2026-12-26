@@ -478,19 +478,19 @@ test('public origin allows the Cloudflare host and reports public access', async
   assert.equal(local.data.publicAccess, false);
 });
 
-test('dev port origin allows the public site host for API reads and mutations', async (t) => {
+test('public port origin allows the public site host for API reads and mutations', async (t) => {
   const f = await fixture(t, {
-    PUBLIC_ORIGINS: 'https://dev.thelucelab.com,http://dev.thelucelab.com:3101',
-    PUBLIC_SITE_HOSTS: 'dev.thelucelab.com',
+    PUBLIC_ORIGINS: 'https://preview.example.com,http://preview.example.com:3101',
+    PUBLIC_SITE_HOSTS: 'preview.example.com',
   });
-  const headers = { Host: 'dev.thelucelab.com:3101' };
+  const headers = { Host: 'preview.example.com:3101' };
 
   const status = await f.request('/api/auth/status', 'GET', undefined, headers);
   assert.equal(status.status, 200);
 
   const login = await f.request('/api/auth/login', 'POST', { username: 'owner', password: 'owner-password-1' }, {
     ...headers,
-    Origin: 'http://dev.thelucelab.com:3101',
+    Origin: 'http://preview.example.com:3101',
   });
   assert.notEqual(login.status, 403);
 
@@ -501,17 +501,17 @@ test('dev port origin allows the public site host for API reads and mutations', 
   assert.equal(wrongOrigin.status, 403);
 });
 
-test('dev port host without the port origin is rejected with 403', async (t) => {
+test('public port host without the port origin is rejected with 403', async (t) => {
   const f = await fixture(t, {
-    PUBLIC_ORIGINS: 'https://dev.thelucelab.com',
-    PUBLIC_SITE_HOSTS: 'dev.thelucelab.com',
+    PUBLIC_ORIGINS: 'https://preview.example.com',
+    PUBLIC_SITE_HOSTS: 'preview.example.com',
   });
-  const headers = { Host: 'dev.thelucelab.com:3101' };
+  const headers = { Host: 'preview.example.com:3101' };
 
   assert.equal((await f.request('/api/auth/status', 'GET', undefined, headers)).status, 403);
   assert.equal((await f.request('/api/auth/login', 'POST', { username: 'owner', password: 'owner-password-1' }, {
     ...headers,
-    Origin: 'http://dev.thelucelab.com:3101',
+    Origin: 'http://preview.example.com:3101',
   })).status, 403);
 });
 

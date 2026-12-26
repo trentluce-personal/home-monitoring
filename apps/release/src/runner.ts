@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, readlink, readdir, mkdir, stat, unlink } from 'node:fs/promises';
+import { readFile, readdir, mkdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ReleaseConfig } from './config.ts';
@@ -11,8 +11,6 @@ const ARTIFACT_ID = /^[a-f0-9]{64}$/;
 const REVISION = /^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$/;
 const BACKUP_NAME = /^[0-9A-Za-z]+\.tar\.gz$/;
 const OUTPUT_LIMIT = 256 * 1024;
-const DEV_STATUS_TIMEOUT = 30_000;
-const DEV_MUTATION_TIMEOUT = 10 * 60 * 1000;
 
 interface ArtifactManifest {
   id?: string;
@@ -35,12 +33,6 @@ export interface BackupSummary {
   size: number;
 }
 
-export interface DevState {
-  currentArtifact: string | null;
-  status: unknown;
-  evidence: unknown;
-}
-
 export interface ProdState {
   currentUi: string | null;
   revision: string | null;
@@ -49,7 +41,6 @@ export interface ProdState {
 }
 
 export interface StatusResult {
-  dev: DevState;
   prod: ProdState;
   artifacts: ArtifactSummary[];
   backups: BackupSummary[];
@@ -57,20 +48,12 @@ export interface StatusResult {
 
 export interface ArtifactResult {
   manifest: unknown;
-  evidence: unknown;
 }
 
 export interface BuildResult {
   artifactId: string;
   revision: string;
   manifest: unknown;
-}
-
-export interface DeployResult {
-  artifactId: string;
-  current: string;
-  evidence: unknown;
-  status: unknown;
 }
 
 export interface PromoteResult {
@@ -87,37 +70,6 @@ export interface RollbackResult {
   status: unknown;
 }
 
-export interface DevUnitState {
-  loadState: string;
-  activeState: string;
-  subState: string;
-}
-
-export interface DevAppStatus {
-  ok: boolean | null;
-  store: string | null;
-  graph: string | null;
-  environment: string | null;
-}
-
-export interface DevStatus {
-  artifactId: string | null;
-  evidenceAt: string | null;
-  units: Record<string, DevUnitState>;
-  app: DevAppStatus;
-  checkedAt: string;
-}
-
-export interface DevStatusResult {
-  dev: DevStatus;
-  fingerprint: string;
-}
-
-export interface DevActionResult extends DevStatusResult {
-  action: 'dev-up' | 'dev-down' | 'dev-refresh';
-  [key: string]: unknown;
-}
-
 export interface ReleaseRunnerOptions {
   spawn?: typeof spawn;
 }
@@ -126,13 +78,8 @@ export interface ReleaseService {
   status(): Promise<StatusResult>;
   artifact(id: string): Promise<ArtifactResult>;
   build(revision: string): Promise<BuildResult>;
-  deployDev(artifactId: string): Promise<DeployResult>;
   promote(artifactId: string, approvalId: string): Promise<PromoteResult>;
   rollback(backup: string, approvalId: string): Promise<RollbackResult>;
-  devStatus(): Promise<DevStatusResult>;
-  devUp(approvalId: string, requestId?: string): Promise<DevActionResult>;
-  devDown(approvalId: string, requestId?: string): Promise<DevActionResult>;
-  devRefresh(approvalId: string, requestId?: string): Promise<DevActionResult>;
 }
 
 function invalid(code: string, message: string): HttpError {
@@ -219,15 +166,6 @@ export function releaseScriptEnv(
     RELEASE_REPO: config.repo,
     RELEASE_REPO_URL: config.repoUrl,
     RELEASE_ARTIFACT_ROOT: config.artifactRoot,
-    DEV_ROOT: config.devRoot,
-    DEV_PORT: String(config.devPort),
-    DEV_HOST: config.devHost,
-    DEV_AGENT_HOST_PORT: String(config.devAgentHostPort),
-    DEV_GRAPH_HOST: config.devGraph.host,
-    DEV_GRAPH_USER: config.devGraph.user,
-    DEV_GRAPH_SSH_KEY: config.devGraph.sshKey,
-    DEV_GRAPH_KNOWN_HOSTS: config.devGraph.knownHosts,
-    DEV_GRAPH_REFRESH_SCRIPT: config.devGraph.refreshScript,
     PROD_ROOT: config.prodRoot,
     RELEASE_RESULT_FILE: resultFile,
     ...extraEnv,
@@ -245,13 +183,12 @@ export class ReleaseRunner implements ReleaseService {
   }
 
   async status(): Promise<StatusResult> {
-    const [dev, prod, artifacts, backups] = await Promise.all([
-      this.devState(),
+    const [prod, artifacts, backups] = await Promise.all([
       this.prodState(),
       this.listArtifacts(),
       this.listBackups(),
     ]);
-    return { dev, prod, artifacts, backups };
+    return { prod, artifacts, backups };
   }
 
   async artifact(id: string): Promise<ArtifactResult> {
@@ -259,9 +196,7 @@ export class ReleaseRunner implements ReleaseService {
     const manifest = await readJsonFile<ArtifactManifest>(
       join(this.config.artifactRoot, artifactId, 'manifest.json'));
     if (!manifest) throw new HttpError(404, 'artifact-not-found', 'Artifact manifest not found.');
-    const evidence = await readJsonFile<unknown>(
-      join(this.config.devRoot, '.releases', artifactId, 'evidence.json'));
-    return { manifest, evidence };
+    return { manifest };
   }
 
   async build(revision: string): Promise<BuildResult> {
@@ -272,17 +207,6 @@ export class ReleaseRunner implements ReleaseService {
       join(this.config.artifactRoot, artifactId, 'manifest.json'));
     if (!manifest) throw new HttpError(500, 'invalid-result', 'Build did not produce a manifest.');
     return { artifactId, revision: String(field(result, 'revision', 'string')), manifest };
-  }
-
-  async deployDev(artifactId: string): Promise<DeployResult> {
-    const aid = validateArtifactId(artifactId);
-    const result = record(await this.runScript('release_deploy_dev.py', [aid]));
-    return {
-      artifactId: aid,
-      current: String(field(result, 'current', 'string')),
-      evidence: result.evidence,
-      status: result.status,
-    };
   }
 
   async promote(artifactId: string, approvalId: string): Promise<PromoteResult> {
@@ -313,64 +237,6 @@ export class ReleaseRunner implements ReleaseService {
       restored: String(field(result, 'restored', 'string')),
       status: result.status,
     };
-  }
-
-  async devStatus(): Promise<DevStatusResult> {
-    const result = record(await this.runScript(
-      'dev_status.py', [], {}, DEV_STATUS_TIMEOUT));
-    return this.devStatusResult(result);
-  }
-
-  async devUp(approvalId: string, requestId?: string): Promise<DevActionResult> {
-    return this.devAction('dev-up', 'dev_up.py', 'RELEASE_APPROVE_DEV_UP', approvalId, requestId);
-  }
-
-  async devDown(approvalId: string, requestId?: string): Promise<DevActionResult> {
-    return this.devAction('dev-down', 'dev_down.py', 'RELEASE_APPROVE_DEV_DOWN', approvalId, requestId);
-  }
-
-  async devRefresh(approvalId: string, requestId?: string): Promise<DevActionResult> {
-    return this.devAction('dev-refresh', 'dev_refresh.py', 'RELEASE_APPROVE_DEV_REFRESH', approvalId, requestId);
-  }
-
-  private async devAction(
-    action: DevActionResult['action'],
-    script: string,
-    approvalEnv: string,
-    approvalId: string,
-    requestId: string | undefined,
-  ): Promise<DevActionResult> {
-    const approval = validateApprovalId(approvalId);
-    const result = record(await this.runScript(script, [], {
-      [approvalEnv]: '1',
-      RELEASE_APPROVAL_ID: approval,
-      RELEASE_REQUEST_ID: requestId ?? '',
-    }, DEV_MUTATION_TIMEOUT));
-    const status = this.devStatusResult(result);
-    return { ...status, ...result, action, dev: status.dev, fingerprint: status.fingerprint };
-  }
-
-  private devStatusResult(result: Record<string, unknown>): DevStatusResult {
-    const dev = record(result.dev) as unknown as DevStatus;
-    const fingerprint = field(result, 'fingerprint', 'string');
-    if (typeof fingerprint !== 'string' || !ARTIFACT_ID.test(fingerprint)) {
-      throw new HttpError(500, 'invalid-result', 'Release script returned an invalid dev fingerprint.');
-    }
-    return { dev, fingerprint };
-  }
-
-  private async devState(): Promise<DevState> {
-    let currentArtifact: string | null = null;
-    try {
-      currentArtifact = basename(await readlink(join(this.config.devRoot, 'current')));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    const evidence = currentArtifact
-      ? await readJsonFile<Record<string, unknown>>(
-          join(this.config.devRoot, '.releases', currentArtifact, 'evidence.json'))
-      : null;
-    return { currentArtifact, status: evidence?.status ?? null, evidence };
   }
 
   private async prodState(): Promise<ProdState> {

@@ -231,7 +231,7 @@ data in the offline volume is preserved. The local default password is
 | `mise run offline:logs` | Follow local Neo4j logs |
 
 The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
-home tunnel or the dev instance.
+home tunnel.
 
 ## GitHub sign-in
 
@@ -478,14 +478,15 @@ default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
   `dispatcher` primary with a Forge-only full-access permission override, while
   scoped implementation and verification still go to the five workers.
 - Host operations use a per-host allowlist, not a general shell.
-- The agent image has no Chrome/Playwright and no `test:ui`; use
-  `forge_browser_*` for UI evidence and the server-side release gate for
-  `test:ui`.
+- The agent image has no Chrome/Playwright and no `test:ui`; verify UI on the
+  local dev stack with the pinned `npm run browser --` CLI, and use the
+  server-side release gate (`release_build` runs `npm run test:ui`). The
+  `forge_browser_*` tools target prod only and are read-only.
 - Secrets, graph, and models are read-only to agents.
 - Prod writes and releases require owner approval; agents submit requests and
   never write prod directly.
-- `browser:prod` is an explicit opt-in; default tokens include dev browser read
-  and use scopes.
+- `browser:prod` is an explicit opt-in; default tokens include browser read and
+  use scopes, while prod browser sessions require `browser:prod`.
 
 ### Deploy on `agent-host`
 
@@ -782,10 +783,12 @@ model directory and a matching older runtime. Keep that coordinated backup separ
 | `npm run build --workspace apps/api` | Backend typecheck and compile |
 | `npm run browser -- --help` | Pinned Playwright CLI for browser verification (uses installed Chrome; no bundled browser) |
 
-In a Forge agent workspace, use `forge_browser_*` against the dev targets for UI
-evidence. `npm run test:ui` is the server-side release gate on `app-host` (via
-`forge_release_build`) and the Workbench fallback; it needs installed Chrome and
-is unavailable in the Forge workspace unless Chrome is present.
+For UI verification, use the local dev stack (`npm run offline` or `npm run dev`)
+with the pinned `npm run browser --` CLI, or `npm run test:ui` for the isolated
+fixtures. `npm run test:ui` is also the server-side release gate that
+`release_build` runs on `app-host`; it needs installed Chrome and is unavailable
+in the Forge workspace unless Chrome is present. Hosted dev is retired, so the
+`forge_browser_*` tools target prod only and are read-only.
 
 Startup tests force `BACKLOG_STORE=sqlite` and override inherited
 `BACKLOG_DB_PATH` and `BACKLOG_MODEL_PATH` with isolated temporary paths; they
@@ -1130,12 +1133,21 @@ JSON endpoints under `/api`:
   `backlog_tags_update`, `backlog_tasks_get`, `backlog_tasks_create`, and
   `backlog_tasks_update`. MCP task get/update accept the same UUID or unique
   8+ character prefix, and descriptions are capped at 5000 characters.
-- Agent release/dev, host restart, and prod browser requests create an
-  owner-approved pending record. The API dedupes an exact pending request (same
-  actor, action, target, and fingerprint/revision) and returns the existing
+- Agent release promote/rollback, host restart, and prod browser requests create
+  an owner-approved pending record. The API dedupes an exact pending request
+  (same actor, action, target, and fingerprint/revision) and returns the existing
   request; a changed fingerprint/revision returns 409 with the existing request
   id, so re-read status and reconcile instead of resubmitting. Promote and
   rollback dedupe an exact artifact/revision only.
+- Release flow: `release_build` builds a pushed revision in an isolated checkout
+  (`npm ci`, `npm run build`, `npm run test:ui`) and records the passing
+  `test:ui` gate in the artifact manifest. `release_promote` refuses artifacts
+  without that gate (there is no hosted-dev step), backs up prod, deploys the
+  UI/backend from the artifact, installs prod capabilities (host-ops
+  app/helper/sudoers/service, browser service unit, prod `forge.env` wiring),
+  restarts `forge-mcp.service`, promotes the agent image to `agent-host`, and
+  verifies health; evidence includes `hostopsHealth`, `browserHealth`, and
+  `mcpHealth`.
 - `GET /vault/status` returns `{available,configured,unlocked,idleTimeoutMs}`.
   `available` is false when the Neo4j store is not configured; the vault is
   Neo4j-only and is not stored in SQLite.

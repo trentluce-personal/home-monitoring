@@ -124,7 +124,7 @@ export function shouldBlockRequest(
   target: Target,
   method: string,
   url: string,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+  config: Pick<BrowserConfig, 'prodUrl'>,
 ): boolean {
   if (!isAllowedRequestUrl(url, target, config)) return true;
   if (isReadOnlyTarget(target) && !isReadOnlyMethod(method)) return true;
@@ -668,10 +668,6 @@ export class PlaywrightBrowserManager implements BrowserManager {
 
   private launchArgs(): string[] {
     const mappings: string[] = [];
-    const luceHost = new URL(this.config.luceDevUrl).hostname;
-    if (luceHost && luceHost !== 'localhost' && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(luceHost)) {
-      mappings.push(`MAP ${luceHost} 127.0.0.1`);
-    }
     const prodHost = new URL(this.config.prodUrl).hostname;
     if (prodHost && !isLoopbackHost(prodHost)) {
       mappings.push(`MAP ${prodHost} 127.0.0.1`);

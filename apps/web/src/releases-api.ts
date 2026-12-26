@@ -1,6 +1,6 @@
 import { ApiError } from './api';
 
-export type ReleaseAction = 'build' | 'deploy-dev' | 'promote' | 'rollback' | 'dev-up' | 'dev-down' | 'dev-refresh';
+export type ReleaseAction = 'build' | 'promote' | 'rollback';
 export type ReleaseStatus = 'pending' | 'approved' | 'rejected' | 'running' | 'succeeded' | 'failed' | 'expired';
 
 export interface ReleaseRequest {
@@ -19,33 +19,6 @@ export interface ReleaseRequest {
   updatedAt: string;
   decidedAt: string | null;
   decidedByLabel: string | null;
-}
-
-export interface DevUnitState {
-  loadState: string | null;
-  activeState: string | null;
-  subState: string | null;
-}
-
-export interface DevAppStatus {
-  ok: boolean;
-  store: string | null;
-  graph: string | null;
-  environment: string | null;
-}
-
-export interface DevStatus {
-  artifactId: string | null;
-  evidenceAt: string | null;
-  units: Record<string, DevUnitState>;
-  app: DevAppStatus;
-  checkedAt: string;
-}
-
-export interface DevStatusResponse {
-  ok: boolean;
-  dev: DevStatus;
-  fingerprint: string;
 }
 
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -86,20 +59,4 @@ export function rejectRelease(id: string, reason?: string) {
     'POST',
     { reason: reason ?? '' },
   );
-}
-
-export function getDevStatus() {
-  return request<DevStatusResponse>('/dev/status');
-}
-
-export function requestDevUp(reason?: string) {
-  return request<{ request: ReleaseRequest }>('/dev/up', 'POST', { reason: reason ?? '' });
-}
-
-export function requestDevDown(reason?: string) {
-  return request<{ request: ReleaseRequest }>('/dev/down', 'POST', { reason: reason ?? '' });
-}
-
-export function requestDevRefresh(reason?: string) {
-  return request<{ request: ReleaseRequest }>('/dev/refresh', 'POST', { reason: reason ?? '' });
 }

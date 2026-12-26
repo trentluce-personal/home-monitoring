@@ -17,7 +17,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import release_deploy_dev as d  # noqa: E402
+import prod_capabilities as d  # noqa: E402
 from ui_release_target import require  # noqa: E402
 
 PROD_ROOT = Path(os.getenv('PROD_ROOT') or '/srv/forge')

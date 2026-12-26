@@ -10,7 +10,7 @@ import { createBrowserServer } from '../src/server.ts';
 import { BrowserError, MAX_TEXT_CHARS, shouldBlockRequest, type BrowserManager, type SessionSummary } from '../src/browser.ts';
 
 const auth = { authorization: 'Bearer test-token' };
-const page = { url: 'http://127.0.0.1:3101/', title: 'The Forge' };
+const page = { url: 'http://127.0.0.1:3001/', title: 'The Forge' };
 
 function listen(server: Server): Promise<number> {
   return new Promise(resolve => {
@@ -23,15 +23,13 @@ function close(server: Server): void {
   server.close();
 }
 
-type FakeTarget = 'forge-dev' | 'luce-dev' | 'prod';
+type FakeTarget = 'prod';
 
-function targetBase(target: FakeTarget): string {
-  if (target === 'forge-dev') return 'http://127.0.0.1:3101';
-  if (target === 'luce-dev') return 'http://dev.thelucelab.com:3101';
+function targetBase(_target: FakeTarget): string {
   return 'http://127.0.0.1:3001';
 }
 
-function summary(target: FakeTarget = 'forge-dev'): SessionSummary {
+function summary(target: FakeTarget = 'prod'): SessionSummary {
   return {
     id: 'session-1',
     target,
@@ -167,27 +165,27 @@ test('opens sessions with defaults and explicit options', async t => {
     await rm(root, { recursive: true, force: true });
   });
 
-  const defaults = await post(port, '/open', { target: 'forge-dev' });
+  const defaults = await post(port, '/open', { target: 'prod' });
   assert.equal(defaults.status, 200);
   assert.deepEqual((await defaults.json() as { session: Record<string, unknown> }).session, {
     id: 'session-1',
-    target: 'forge-dev',
+    target: 'prod',
     path: '/',
-    url: 'http://127.0.0.1:3101/',
+    url: 'http://127.0.0.1:3001/',
     title: 'The Forge',
     viewport: 'desktop',
     colorScheme: 'light',
   });
 
   const explicit = await post(port, '/open', {
-    target: 'luce-dev',
+    target: 'prod',
     path: '/tasks?x=1',
     viewport: 'mobile',
     colorScheme: 'dark',
   });
   assert.equal(explicit.status, 200);
   const session = (await explicit.json() as { session: Record<string, unknown> }).session;
-  assert.equal(session.target, 'luce-dev');
+  assert.equal(session.target, 'prod');
   assert.equal(session.path, '/tasks?x=1');
   assert.equal(session.viewport, 'mobile');
   assert.equal(session.colorScheme, 'dark');
@@ -207,10 +205,10 @@ test('opens prod sessions with the loopback target', async t => {
   assert.equal(session.url, 'http://127.0.0.1:3001/api/status');
 });
 
-test('reports each session target in /sessions', async t => {
+test('reports sessions in /sessions', async t => {
   const { root, server, port } = await setup({
     sessions: () => [
-      summary('forge-dev'),
+      summary('prod'),
       { ...summary('prod'), id: 'session-2' },
     ],
   });
@@ -224,7 +222,7 @@ test('reports each session target in /sessions', async t => {
   const body = await response.json() as { sessions: Array<{ id: string; target: string }> };
   assert.deepEqual(
     body.sessions.map(session => [session.id, session.target]),
-    [['session-1', 'forge-dev'], ['session-2', 'prod']],
+    [['session-1', 'prod'], ['session-2', 'prod']],
   );
 });
 
@@ -318,10 +316,11 @@ test('rejects invalid open fields before calling the browser', async t => {
 
   const cases: Array<[Record<string, unknown>, string]> = [
     [{ target: 'forge' }, 'invalid-target'],
-    [{ target: 'forge-dev', path: '//evil.example' }, 'invalid-path'],
-    [{ target: 'forge-dev', path: '/%2e%2e/secret' }, 'invalid-path'],
-    [{ target: 'forge-dev', viewport: 'tablet' }, 'invalid-viewport'],
-    [{ target: 'forge-dev', colorScheme: 'system' }, 'invalid-color-scheme'],
+    [{ target: 'dev' }, 'invalid-target'],
+    [{ target: 'prod', path: '//evil.example' }, 'invalid-path'],
+    [{ target: 'prod', path: '/%2e%2e/secret' }, 'invalid-path'],
+    [{ target: 'prod', viewport: 'tablet' }, 'invalid-viewport'],
+    [{ target: 'prod', colorScheme: 'system' }, 'invalid-color-scheme'],
   ];
   for (const [body, code] of cases) {
     const response = await post(port, '/open', body);
@@ -435,7 +434,7 @@ test('redacts fill values from page info and results', async t => {
       action: 'fill',
       valueLength: value.length,
       page: {
-        url: `http://127.0.0.1:3101/search?q=${value}`,
+        url: `http://127.0.0.1:3001/search?q=${value}`,
         title: `Results for ${value}`,
       },
     }),
@@ -502,7 +501,7 @@ test('writes a 0600 audit log with page, value-length, and screenshot metadata',
   });
 
   const secret = 'm3-super-secret-value';
-  await post(port, '/open', { target: 'forge-dev', path: '/tasks' });
+  await post(port, '/open', { target: 'prod', path: '/tasks' });
   await post(port, '/screenshot', { sessionId: 'session-1', format: 'png' });
   await post(port, '/click', { sessionId: 'session-1', selector: '#auth-title' });
   await post(port, '/fill', {
@@ -532,7 +531,7 @@ test('writes a 0600 audit log with page, value-length, and screenshot metadata',
 
   const open = entries.find(entry => entry.action === 'open');
   assert.equal(open?.sessionId, 'session-1');
-  assert.equal(open?.target, 'forge-dev');
+  assert.equal(open?.target, 'prod');
   assert.equal(open?.path, '/tasks');
   assert.equal(open?.status, 'ok');
   assert.ok(open?.pageUrl);
@@ -540,27 +539,27 @@ test('writes a 0600 audit log with page, value-length, and screenshot metadata',
   assert.equal(typeof open?.durationMs, 'number');
 
   const screenshot = entries.find(entry => entry.action === 'screenshot');
-  assert.equal(screenshot?.target, 'forge-dev');
+  assert.equal(screenshot?.target, 'prod');
   assert.equal(screenshot?.screenshotBytes, 5);
   assert.equal(screenshot?.screenshotSha256, 'abc123');
   assert.equal(screenshot?.pageUrl, page.url);
 
   const fill = entries.find(entry => entry.action === 'fill');
-  assert.equal(fill?.target, 'forge-dev');
+  assert.equal(fill?.target, 'prod');
   assert.equal(fill?.selector, '#login-username');
   assert.equal(fill?.valueLength, secret.length);
   assert.equal('value' in (fill ?? {}), false);
 
   const click = entries.find(entry => entry.action === 'click');
-  assert.equal(click?.target, 'forge-dev');
+  assert.equal(click?.target, 'prod');
   assert.equal(click?.selector, '#auth-title');
 
   const text = entries.find(entry => entry.action === 'text');
-  assert.equal(text?.target, 'forge-dev');
+  assert.equal(text?.target, 'prod');
   assert.equal(text?.selector, '.auth-card');
 
   const closed = entries.find(entry => entry.action === 'close');
-  assert.equal(closed?.target, 'forge-dev');
+  assert.equal(closed?.target, 'prod');
   assert.equal(closed?.status, 'ok');
 
   assert.equal((await stat(config.auditFile)).mode & 0o777, 0o600);
@@ -604,16 +603,13 @@ test('maps manager errors and audits failures', async t => {
   assert.ok(entries.some(entry => entry.action === 'screenshot' && entry.error === 'boom'));
 });
 
-test('scopes request origins to the session target', () => {
+test('scopes request origins to the prod target', () => {
   const origins = {
-    forgeDevUrl: 'http://127.0.0.1:3101',
-    luceDevUrl: 'http://dev.thelucelab.com:3101',
     prodUrl: 'http://127.0.0.1:3001',
   };
-  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3101/', origins), false);
-  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
   assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/', origins), false);
   assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3101/', origins), true);
+  assert.equal(shouldBlockRequest('prod', 'POST', 'http://127.0.0.1:3001/api/x', origins), true);
 });
 
 test('rejects unknown routes and wrong methods', async t => {

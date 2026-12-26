@@ -1,5 +1,5 @@
 import { test, type TestContext } from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -37,7 +37,6 @@ async function fixture(
   const env: NodeJS.ProcessEnv = {
     RELEASE_SERVICE_URL: releaseBase,
     RELEASE_SERVICE_TOKEN: 'release-token',
-    AUTONOMY_AUDIT_LOG: join(directory, 'autonomy-audit.jsonl'),
     ...(options.auth === false ? { AUTH_MODE: 'off' } : {}),
     ...options.env,
   };
@@ -96,16 +95,18 @@ async function fixture(
     reader,
     operator,
     other,
-    autonomyAuditLogPath: env.AUTONOMY_AUDIT_LOG!,
   };
 }
 
-function artifact(id: string, revision: string, verified = true) {
+function artifact(id: string, revision: string, gated = true) {
   return {
     id,
     revision,
-    verified,
-    ...(verified ? { evidence: { checks: ['test:ui'], verifiedAt: '2026-12-10T00:00:00.000Z' } } : {}),
+    manifest: {
+      id,
+      revision,
+      ...(gated ? { gate: { name: 'test:ui', passed: true, at: '2026-12-10T00:00:00.000Z' } } : {}),
+    },
   };
 }
 
@@ -119,7 +120,7 @@ test('release scopes gate agent routes', async (t) => {
   assert.equal(f.fake.state.calls.length, 0);
 });
 
-test('agent build and deploy execute through the release service and are audited', async (t) => {
+test('agent build executes through the release service and is audited', async (t) => {
   const f = await fixture(t);
   const build = await f.request('/api/agent/releases/build', 'POST', { revision: 'rev-a' }, { token: f.operator });
   assert.equal(build.status, 200);
@@ -127,22 +128,15 @@ test('agent build and deploy execute through the release service and are audited
   assert.equal(build.data.request.action, 'build');
   assert.equal(build.data.request.revision, 'rev-a');
 
-  const deploy = await f.request('/api/agent/releases/deploy-dev', 'POST', { artifactId: 'artifact-rev-a' }, { token: f.operator });
-  assert.equal(deploy.status, 200);
-  assert.equal(deploy.data.request.status, 'succeeded');
-  assert.equal(deploy.data.request.action, 'deploy-dev');
-  assert.equal(deploy.data.request.artifactId, 'artifact-rev-a');
-
-  assert.deepEqual(f.fake.state.calls.map(call => `${call.method} ${call.path}`), ['POST /build', 'POST /deploy-dev']);
+  assert.deepEqual(f.fake.state.calls.map(call => `${call.method} ${call.path}`), ['POST /build']);
 
   const list = await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader });
   assert.equal(list.status, 200);
   assert.deepEqual(
     list.data.requests.map((request: { action: string }) => request.action).sort(),
-    ['build', 'deploy-dev'],
+    ['build'],
   );
   assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.build' && record.actorType === 'token'));
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.deploy-dev' && record.status === 'succeeded'));
   assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.build'));
 });
 
@@ -239,7 +233,7 @@ test('owner rejection accepts a request with no body or content type', async (t)
   assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
 });
 
-test('evidence mismatch and missing evidence refuse promotion', async (t) => {
+test('gate mismatch and missing gate refuse promotion', async (t) => {
   const f = await fixture(t);
   const owner = await f.owner();
   f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-2'));
@@ -257,6 +251,18 @@ test('evidence mismatch and missing evidence refuse promotion', async (t) => {
   f.fake.state.artifacts.set('artifact-3', artifact('artifact-3', 'rev-4', false));
   const missing = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-3' }, { token: f.operator });
   assert.equal(missing.status, 409);
+
+  f.fake.state.artifacts.set('artifact-4', {
+    id: 'artifact-4',
+    revision: 'rev-5',
+    manifest: {
+      id: 'artifact-4',
+      revision: 'rev-5',
+      gate: { name: 'test:ui', passed: false },
+    },
+  });
+  const failed = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-4' }, { token: f.operator });
+  assert.equal(failed.status, 409);
 });
 
 test('expired pending requests cannot be approved', async (t) => {
@@ -281,7 +287,7 @@ test('expired pending requests cannot be approved', async (t) => {
 test('rollback binds the release status revision and executes after approval', async (t) => {
   const f = await fixture(t);
   const owner = await f.owner();
-  f.fake.state.status = { ok: true, status: 'ok', revision: 'dev-revision' };
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'prod-revision' };
 
   const rollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1', reason: 'recover' }, { token: f.operator });
   assert.equal(rollback.status, 200);
@@ -289,7 +295,7 @@ test('rollback binds the release status revision and executes after approval', a
   assert.equal(request.status, 'pending');
   assert.equal(request.action, 'rollback');
   assert.equal(request.artifactId, 'backup-1');
-  assert.equal(request.revision, 'dev-revision');
+  assert.equal(request.revision, 'prod-revision');
 
   const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(approved.status, 200);
@@ -307,148 +313,6 @@ test('rollback binds the release status revision and executes after approval', a
   const refused = await f.request(`/api/releases/${second.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
   assert.equal(refused.status, 409);
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
-});
-
-test('dev status needs read:release and dev mutations need release:operate', async (t) => {
-  const f = await fixture(t);
-  assert.equal((await f.request('/api/agent/dev/status', 'GET', undefined, { token: f.other })).status, 403);
-  const status = await f.request('/api/agent/dev/status', 'GET', undefined, { token: f.reader });
-  assert.equal(status.status, 200);
-  assert.equal(status.data.fingerprint, 'fingerprint-dev');
-  assert.equal(status.data.dev.artifactId, 'artifact-dev');
-  assert.equal((await f.request('/api/agent/dev/up', 'POST', {}, { token: f.reader })).status, 403);
-  assert.equal((await f.request('/api/agent/dev/up', 'POST', {}, { token: f.other })).status, 403);
-  assert.equal(f.fake.state.calls.filter(call => call.method === 'POST' && call.path.startsWith('/dev-')).length, 0);
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.dev-status' && record.actorType === 'token'));
-});
-
-test('dev up stays pending until owner approval, then executes exactly once', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-
-  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'start dev' }, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const request = submitted.data.request;
-  assert.equal(request.status, 'pending');
-  assert.equal(request.action, 'dev-up');
-  assert.equal(request.fingerprint, 'fingerprint-dev');
-  assert.equal(request.reason, 'start dev');
-  assert.ok(request.approvalId);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
-
-  const agentList = await f.request('/api/agent/releases', 'GET', undefined, { token: f.reader });
-  assert.ok(agentList.data.requests.some((candidate: { id: string }) => candidate.id === request.id));
-  const uiList = await f.request('/api/releases', 'GET', undefined, { cookie: owner.cookie });
-  assert.ok(uiList.data.requests.some((candidate: { id: string }) => candidate.id === request.id));
-
-  const approved = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(approved.status, 200);
-  assert.equal(approved.data.request.status, 'succeeded');
-  assert.ok(approved.data.request.consumedAt);
-  assert.equal(approved.data.request.decidedByLabel, 'owner');
-
-  const calls = f.fake.state.calls.filter(call => call.path === '/dev-up');
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.body, { approvalId: request.approvalId, requestId: request.id });
-
-  const duplicate = await f.request(`/api/releases/${request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(duplicate.status, 409);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 1);
-
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.dev-up.request' && record.status === 'pending'));
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.approve' && record.status === 'succeeded' && record.actorType === 'user'));
-  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.dev-up.request'));
-});
-
-test('an agent token cannot approve a dev request', async (t) => {
-  const f = await fixture(t);
-  await f.owner();
-  const submitted = await f.request('/api/agent/dev/down', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const denied = await f.request(`/api/releases/${submitted.data.request.id}/approve`, 'POST', undefined, { token: f.operator });
-  assert.equal(denied.status, 401);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 0);
-});
-
-test('owner rejection of a dev request executes nothing', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-  const submitted = await f.request('/api/agent/dev/down', 'POST', { reason: 'stop' }, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const requestId = submitted.data.request.id;
-
-  const rejected = await f.request(`/api/releases/${requestId}/reject`, 'POST', { reason: 'keep running' }, { cookie: owner.cookie });
-  assert.equal(rejected.status, 200);
-  assert.equal(rejected.data.request.status, 'rejected');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 0);
-  assert.equal((await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie })).status, 409);
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.reject' && record.status === 'rejected'));
-});
-
-test('dev approval rejects a changed fingerprint without executing', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-  const submitted = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const requestId = submitted.data.request.id;
-
-  f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
-  const mismatch = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(mismatch.status, 409);
-  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'pending');
-  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-refresh').length, 0);
-});
-
-test('expired dev requests cannot be approved', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const requestId = submitted.data.request.id;
-  const stored = f.releasePersistence.requestsById.get(requestId);
-  assert.ok(stored);
-  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
-
-  const expired = await f.request(`/api/releases/${requestId}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(expired.status, 409);
-  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'expired');
-  assert.equal(f.releasePersistence.requestsById.get(requestId)?.consumedAt, null);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
-  assert.ok(f.releasePersistence.auditList.some(record => record.action === 'release.expire' && record.status === 'expired'));
-});
-
-test('ui dev routes read status and create pending requests for admins', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-  const status = await f.request('/api/dev/status', 'GET', undefined, { cookie: owner.cookie });
-  assert.equal(status.status, 200);
-  assert.equal(status.data.fingerprint, 'fingerprint-dev');
-
-  const submitted = await f.request('/api/dev/refresh', 'POST', { reason: 'ui refresh' }, { cookie: owner.cookie });
-  assert.equal(submitted.status, 200);
-  assert.equal(submitted.data.request.action, 'dev-refresh');
-  assert.equal(submitted.data.request.status, 'pending');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-refresh').length, 0);
-});
-
-test('exact duplicate dev lifecycle requests reuse the pending request', async (t) => {
-  const f = await fixture(t);
-  for (const action of ['up', 'down', 'refresh']) {
-    const first = await f.request(`/api/agent/dev/${action}`, 'POST', {}, { token: f.operator });
-    assert.equal(first.status, 200);
-    const count = f.releasePersistence.requestsById.size;
-
-    const second = await f.request(`/api/agent/dev/${action}`, 'POST', {}, { token: f.operator });
-    assert.equal(second.status, 200);
-    assert.equal(second.data.request.id, first.data.request.id);
-    assert.equal(second.data.request.approvalId, first.data.request.approvalId);
-    assert.equal(f.releasePersistence.requestsById.size, count);
-    assert.equal(
-      f.releasePersistence.auditList.filter(record => record.action === `release.dev-${action}.request`).length,
-      1,
-    );
-  }
 });
 
 test('exact duplicate promote and rollback requests reuse the pending request', async (t) => {
@@ -486,47 +350,6 @@ test('exact duplicate promote and rollback requests reuse the pending request', 
   assert.equal(differentRollback.status, 200);
   assert.notEqual(differentRollback.data.request.id, rollback.data.request.id);
   assert.equal(f.releasePersistence.requestsById.size, rollbackCount + 1);
-});
-
-test('a changed dev fingerprint returns 409 instead of creating a duplicate request', async (t) => {
-  const f = await fixture(t);
-  const first = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
-  assert.equal(first.status, 200);
-  const count = f.releasePersistence.requestsById.size;
-
-  f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
-  const conflict = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
-  assert.equal(conflict.status, 409);
-  assert.match(conflict.data.error, /different fingerprint/);
-  assert.match(conflict.data.error, new RegExp(first.data.request.id));
-  assert.equal(f.releasePersistence.requestsById.size, count);
-  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.dev-refresh.request').length, 1);
-});
-
-test('an expired pending dev request does not block a new request', async (t) => {
-  const f = await fixture(t);
-  const first = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(first.status, 200);
-  const stored = f.releasePersistence.requestsById.get(first.data.request.id);
-  assert.ok(stored);
-  stored.createdAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
-
-  const second = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(second.status, 200);
-  assert.notEqual(second.data.request.id, first.data.request.id);
-  assert.equal(f.releasePersistence.requestsById.size, 2);
-});
-
-test('a different actor does not reuse another actor pending dev request', async (t) => {
-  const f = await fixture(t);
-  const owner = await f.owner();
-  const ui = await f.request('/api/dev/refresh', 'POST', {}, { cookie: owner.cookie });
-  assert.equal(ui.status, 200);
-
-  const agent = await f.request('/api/agent/dev/refresh', 'POST', {}, { token: f.operator });
-  assert.equal(agent.status, 200);
-  assert.notEqual(agent.data.request.id, ui.data.request.id);
-  assert.equal(f.releasePersistence.requestsById.size, 2);
 });
 
 function runningRequest(
@@ -573,7 +396,7 @@ function approvedRequest(
     requestedById: 'token-1',
     requestedByLabel: 'operator',
     approvalId: 'approval-1',
-    fingerprint: action === 'dev-up' || action === 'dev-down' || action === 'dev-refresh' ? 'fingerprint-dev' : null,
+    fingerprint: null,
     resultJson: null,
     error: null,
     createdAt: now,
@@ -604,11 +427,11 @@ test('startup reconciliation finalizes running requests from release results', a
   const failedId = '00000000-0000-4000-8000-000000000002';
   const f = await fixture(t, {
     seed: (persistence, state) => {
-      persistence.requestsById.set(succeededId, runningRequest(succeededId, 'deploy-dev'));
+      persistence.requestsById.set(succeededId, runningRequest(succeededId, 'promote'));
       persistence.requestsById.set(failedId, runningRequest(failedId, 'build'));
       state.results.set(succeededId, {
         requestId: succeededId,
-        operation: 'deploy-dev',
+        operation: 'promote',
         status: 'succeeded',
         result: { artifactId: 'artifact-1', current: 'artifact-1' },
         error: null,
@@ -646,14 +469,14 @@ test('reconciliation retries until a delayed release result appears', async (t) 
   const f = await fixture(t, {
     releaseOptions: { reconcileIntervalMs: 10, reconcileTimeoutMs: 2_000 },
     seed: (persistence) => {
-      persistence.requestsById.set(id, runningRequest(id, 'deploy-dev'));
+      persistence.requestsById.set(id, runningRequest(id, 'promote'));
     },
   });
 
   setTimeout(() => {
     f.fake.state.results.set(id, {
       requestId: id,
-      operation: 'deploy-dev',
+      operation: 'promote',
       status: 'succeeded',
       result: { artifactId: 'artifact-1', current: 'artifact-1' },
       error: null,
@@ -700,18 +523,14 @@ test('reconciliation leaves a recent running request with no result running', as
   assert.ok(f.fake.state.calls.filter(call => call.path === `/results/${id}`).length >= 2);
 });
 
-test('startup reconciliation finalizes approved+consumed promote, rollback, and dev requests from results', async (t) => {
+test('startup reconciliation finalizes approved+consumed promote and rollback requests from results', async (t) => {
   const promoteId = '00000000-0000-4000-8000-000000000011';
   const rollbackId = '00000000-0000-4000-8000-000000000012';
-  const devUpId = '00000000-0000-4000-8000-000000000013';
-  const devRefreshId = '00000000-0000-4000-8000-000000000014';
   const runningPromoteId = '00000000-0000-4000-8000-000000000015';
   const f = await fixture(t, {
     seed: (persistence, state) => {
       persistence.requestsById.set(promoteId, approvedRequest(promoteId, 'promote'));
       persistence.requestsById.set(rollbackId, approvedRequest(rollbackId, 'rollback'));
-      persistence.requestsById.set(devUpId, approvedRequest(devUpId, 'dev-up'));
-      persistence.requestsById.set(devRefreshId, approvedRequest(devRefreshId, 'dev-refresh'));
       persistence.requestsById.set(runningPromoteId, runningRequest(runningPromoteId, 'promote'));
       state.results.set(promoteId, {
         requestId: promoteId, operation: 'promote', status: 'succeeded',
@@ -721,15 +540,6 @@ test('startup reconciliation finalizes approved+consumed promote, rollback, and 
       state.results.set(rollbackId, {
         requestId: rollbackId, operation: 'rollback', status: 'failed',
         result: null, error: 'rollback failed', finishedAt: '2026-12-11T00:00:00.000Z',
-      });
-      state.results.set(devUpId, {
-        requestId: devUpId, operation: 'dev-up', status: 'succeeded',
-        result: { ok: true, action: 'dev-up' }, error: null,
-        finishedAt: '2026-12-11T00:00:00.000Z',
-      });
-      state.results.set(devRefreshId, {
-        requestId: devRefreshId, operation: 'dev-refresh', status: 'failed',
-        result: null, error: 'dev refresh failed', finishedAt: '2026-12-11T00:00:00.000Z',
       });
       state.results.set(runningPromoteId, {
         requestId: runningPromoteId, operation: 'promote', status: 'succeeded',
@@ -749,18 +559,14 @@ test('startup reconciliation finalizes approved+consumed promote, rollback, and 
   assert.equal(rollback.error, 'rollback failed');
   assert.equal(rollback.decidedByLabel, 'owner');
 
-  const devUp = await waitForRequest(f.releasePersistence, devUpId, 'succeeded');
-  assert.match(devUp.resultJson ?? '', /dev-up/);
-  const devRefresh = await waitForRequest(f.releasePersistence, devRefreshId, 'failed');
-  assert.equal(devRefresh.error, 'dev refresh failed');
   const runningPromote = await waitForRequest(f.releasePersistence, runningPromoteId, 'succeeded');
   assert.match(runningPromote.resultJson ?? '', /artifact-1/);
 
   assert.equal(f.fake.state.calls.filter(call => call.method === 'POST').length, 0);
-  for (const id of [promoteId, rollbackId, devUpId, devRefreshId, runningPromoteId]) {
+  for (const id of [promoteId, rollbackId, runningPromoteId]) {
     assert.ok(f.fake.state.calls.some(call => call.method === 'GET' && call.path === `/results/${id}`));
   }
-  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.reconcile').length, 5);
+  assert.equal(f.releasePersistence.auditList.filter(record => record.action === 'release.reconcile').length, 3);
 
   const owner = await f.owner();
   const list = await f.request('/api/releases', 'GET', undefined, { cookie: owner.cookie });
@@ -857,13 +663,13 @@ test('approval marks a promote request running before calling the release servic
   assert.equal(persistence.auditList.filter(record => record.action === 'release.approve').length, 1);
 });
 
-test('rollback binds the prod revision when status reports dev and prod revisions', async (t) => {
+test('rollback binds the prod revision when status reports nested revisions', async (t) => {
   const f = await fixture(t);
   const owner = await f.owner();
   f.fake.state.status = {
     ok: true,
     status: 'ok',
-    dev: { currentArtifact: 'artifact-dev', revision: 'dev-revision' },
+    current: { revision: 'stale-revision' },
     prod: { currentUi: 'ui-prod', revision: 'prod-revision' },
   };
 
@@ -877,117 +683,4 @@ test('rollback binds the prod revision when status reports dev and prod revision
   assert.equal(approved.status, 200);
   assert.equal(approved.data.request.status, 'succeeded');
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
-});
-
-test('autonomy mode auto-approves dev lifecycle and records policy audit fields', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
-  });
-  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'auto start' }, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const request = submitted.data.request;
-  assert.equal(request.status, 'succeeded');
-  assert.equal(request.action, 'dev-up');
-  assert.ok(request.consumedAt);
-  assert.equal(request.decidedByLabel, 'autonomy-policy');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 1);
-
-  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
-  assert.ok(audit);
-  assert.equal(audit.riskClass, 'R1');
-  assert.equal(audit.decision, 'auto');
-  assert.match(audit.policyReason ?? '', /auto-approved/);
-  assert.equal(audit.fingerprint, 'fingerprint-dev');
-  const executed = f.releasePersistence.auditList.find(record =>
-    record.action === 'release.approve' && record.actorId === 'autonomy-policy');
-  assert.ok(executed);
-  assert.equal(executed.decision, 'auto');
-  assert.equal(executed.riskClass, 'R1');
-});
-
-test('a disabled per-action flag keeps dev requests on the owner path', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'off' },
-  });
-  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  assert.equal(submitted.data.request.status, 'pending');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
-  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
-  assert.ok(audit);
-  assert.equal(audit.decision, 'owner');
-  assert.equal(audit.riskClass, 'R1');
-});
-
-test('dev auto-approval stays pending without the dev secrets isolation prerequisite', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on' },
-  });
-  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  assert.equal(submitted.data.request.status, 'pending');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
-  const audit = f.releasePersistence.auditList.find(record => record.action === 'release.dev-up.request');
-  assert.ok(audit);
-  assert.equal(audit.decision, 'owner');
-  assert.match(audit.policyReason ?? '', /AUTONOMY_DEV_SECRETS_ISOLATED/);
-});
-
-test('an auto approval falls back to pending when the dev fingerprint drifts', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
-  });
-  f.fake.state.onDevStatus = call => {
-    if (call === 2) f.fake.state.devStatus = { ...f.fake.state.devStatus, fingerprint: 'fingerprint-changed' };
-  };
-  const submitted = await f.request('/api/agent/dev/up', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  assert.equal(submitted.data.request.status, 'pending');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-up').length, 0);
-  const fallback = f.releasePersistence.auditList.find(record => record.action === 'release.autonomy-fallback');
-  assert.ok(fallback);
-  assert.equal(fallback.decision, 'auto');
-  assert.match(fallback.resultJson, /changed/);
-});
-
-test('an auto-approved dev request executes once and cannot be approved again', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_DOWN: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
-  });
-  const owner = await f.owner();
-  const submitted = await f.request('/api/agent/dev/down', 'POST', {}, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  assert.equal(submitted.data.request.status, 'succeeded');
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 1);
-
-  const duplicate = await f.request(`/api/releases/${submitted.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(duplicate.status, 409);
-  assert.equal(f.fake.state.calls.filter(call => call.path === '/dev-down').length, 1);
-});
-
-test('autonomy decision log survives a Neo4j wipe and records decision before result', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_DEV_UP: 'on', AUTONOMY_DEV_SECRETS_ISOLATED: '1' },
-  });
-  const submitted = await f.request('/api/agent/dev/up', 'POST', { reason: 'durable decision' }, { token: f.operator });
-  assert.equal(submitted.status, 200);
-  const requestId = submitted.data.request.id;
-
-  f.releasePersistence.requestsById.clear();
-  f.releasePersistence.auditList.length = 0;
-
-  const lines = (await readFile(f.autonomyAuditLogPath, 'utf8'))
-    .trim()
-    .split('\n')
-    .map(line => JSON.parse(line) as Record<string, unknown>);
-  const decisionIndex = lines.findIndex(line => line.phase === 'decision' && line.requestId === requestId);
-  const resultIndex = lines.findIndex(line => line.phase === 'result' && line.requestId === requestId);
-  assert.ok(decisionIndex >= 0, 'decision entry is missing after the simulated wipe');
-  assert.ok(resultIndex > decisionIndex, 'result entry must follow the decision entry');
-  const decision = lines[decisionIndex]!;
-  assert.equal(decision.action, 'dev.up');
-  assert.equal(decision.riskClass, 'R1');
-  assert.equal(decision.decision, 'auto');
-  assert.equal(decision.fingerprint, 'fingerprint-dev');
-  assert.equal(lines[resultIndex]!.status, 'succeeded');
 });

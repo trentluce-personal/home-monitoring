@@ -5,24 +5,16 @@ import {
   Copy,
   Hammer,
   LoaderCircle,
-  Play,
-  PowerOff,
   RefreshCw,
   Rocket,
   RotateCcw,
-  UploadCloud,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import {
   approveRelease,
-  getDevStatus,
   listReleases,
   rejectRelease,
-  requestDevDown,
-  requestDevRefresh,
-  requestDevUp,
-  type DevStatus,
   type ReleaseAction,
   type ReleaseRequest,
   type ReleaseStatus,
@@ -35,22 +27,14 @@ import './ReleasesWorkspace.css';
 
 const actionLabels: Record<ReleaseAction, string> = {
   build: 'Build',
-  'deploy-dev': 'Deploy dev',
   promote: 'Promote',
   rollback: 'Rollback',
-  'dev-up': 'Start dev',
-  'dev-down': 'Stop dev',
-  'dev-refresh': 'Refresh dev',
 };
 
 const actionIcons: Record<ReleaseAction, LucideIcon> = {
   build: Hammer,
-  'deploy-dev': UploadCloud,
   promote: Rocket,
   rollback: RotateCcw,
-  'dev-up': Play,
-  'dev-down': PowerOff,
-  'dev-refresh': RefreshCw,
 };
 
 const statusLabels: Record<ReleaseStatus, string> = {
@@ -90,9 +74,6 @@ function decidable(request: ReleaseRequest) {
   return request.status === 'pending' && (
     request.action === 'promote'
     || request.action === 'rollback'
-    || request.action === 'dev-up'
-    || request.action === 'dev-down'
-    || request.action === 'dev-refresh'
   );
 }
 
@@ -108,8 +89,6 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
   const [copiedId, setCopiedId] = useState('');
   const [rejectTarget, setRejectTarget] = useState<ReleaseRequest | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  const [devStatus, setDevStatus] = useState<DevStatus | null>(null);
-  const [devBusy, setDevBusy] = useState('');
 
   const canDecide = user?.role === 'owner';
   const canOperate = user?.role === 'owner' || user?.role === 'admin';
@@ -119,18 +98,14 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
     if (!silent) setLoading(true);
     setError('');
     try {
-      const [result, dev] = await Promise.all([
-        listReleases(),
-        canOperate ? getDevStatus().catch(() => null) : Promise.resolve(null),
-      ]);
+      const result = await listReleases();
       setRequests([...result.requests].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
-      setDevStatus(dev?.dev ?? null);
     } catch (cause) {
       if (!silent) setError(message(cause, 'Could not load release requests.'));
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [canOperate]);
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -150,24 +125,6 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
     setRefreshing(true);
     await load(true);
     setRefreshing(false);
-  }
-
-  async function requestDev(action: 'up' | 'down' | 'refresh') {
-    if (devBusy) return;
-    setDevBusy(action);
-    setActionError('');
-    setNotice('');
-    try {
-      if (action === 'up') await requestDevUp();
-      else if (action === 'down') await requestDevDown();
-      else await requestDevRefresh();
-      setNotice(`${actionLabels[`dev-${action}`]} request submitted for owner approval.`);
-      await load(true);
-    } catch (cause) {
-      setActionError(message(cause, 'Could not submit the dev request.'));
-    } finally {
-      setDevBusy('');
-    }
   }
 
   async function copyArtifact(value: string, id: string) {
@@ -226,7 +183,7 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
       <div className="releases-heading">
         <p className="eyebrow">RELEASE CONTROL</p>
         <h1 id="releases-title"><Icon icon={Rocket} /> Releases</h1>
-        <p className="releases-subtitle">Agents request builds, dev deploys, dev lifecycle actions, promotions, and rollbacks. You decide the risky ones.</p>
+        <p className="releases-subtitle">Agents request builds, promotions, and rollbacks. You decide the risky ones.</p>
       </div>
       <div className="releases-header-actions">
         <span className="releases-summary"><strong>{pending}</strong> pending · <strong>{requests.length}</strong> {requests.length === 1 ? 'request' : 'requests'}</span>
@@ -239,35 +196,6 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
     {notice && <div className="releases-notice" role="status">{notice}</div>}
     {actionError && <div className="error-banner" role="alert"><p>{actionError}</p><button className="text-button" onClick={() => setActionError('')}>Dismiss</button></div>}
 
-    {devStatus && <section className="release-dev-panel" aria-label="Dev environment status">
-      <div className="release-dev-head">
-        <h2>Dev environment</h2>
-        <span className={`release-status is-${devStatus.app.ok ? 'succeeded' : 'failed'}`}>{devStatus.app.ok ? 'Healthy' : 'Unhealthy'}</span>
-        <time className="release-time" dateTime={devStatus.checkedAt} title={formatWhen(devStatus.checkedAt)}>{formatWhen(devStatus.checkedAt)}</time>
-      </div>
-      <dl className="release-facts">
-        <div>
-          <dt>Artifact</dt>
-          <dd>{devStatus.artifactId ? <code title={devStatus.artifactId}>{shortId(devStatus.artifactId)}</code> : <span className="release-muted">—</span>}</dd>
-        </div>
-        <div>
-          <dt>App</dt>
-          <dd>{[devStatus.app.store, devStatus.app.graph, devStatus.app.environment].filter(Boolean).join(' · ') || '—'}</dd>
-        </div>
-      </dl>
-      {Object.keys(devStatus.units).length > 0 && <ul className="release-dev-units">
-        {Object.entries(devStatus.units).map(([unit, state]) => <li key={unit}>
-          <code>{unit}</code>
-          <span>{state.activeState ?? state.loadState ?? 'unknown'}</span>
-        </li>)}
-      </ul>}
-      {canOperate && <div className="release-dev-actions">
-        <button className="button secondary" type="button" disabled={Boolean(devBusy)} onClick={() => void requestDev('up')}><Icon icon={Play} /> Start dev</button>
-        <button className="button secondary" type="button" disabled={Boolean(devBusy)} onClick={() => void requestDev('down')}><Icon icon={PowerOff} /> Stop dev</button>
-        <button className="button secondary" type="button" disabled={Boolean(devBusy)} onClick={() => void requestDev('refresh')}><Icon icon={RefreshCw} className={devBusy === 'refresh' ? 'releases-spin' : ''} /> Refresh dev</button>
-      </div>}
-    </section>}
-
     <BrowserProdPanel active={active} canOperate={canOperate} />
 
     {loading
@@ -275,7 +203,7 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
       : error
         ? <div className="releases-state releases-error" role="alert"><Icon icon={CircleAlert} /><span>{error}</span><button className="button secondary" type="button" onClick={() => void load()}>Try again</button></div>
         : requests.length === 0
-          ? <div className="releases-state releases-empty"><Icon icon={Rocket} /><h2>No release requests yet</h2><p>When an agent asks to build, deploy, promote, or roll back, it will appear here for review.</p></div>
+          ? <div className="releases-state releases-empty"><Icon icon={Rocket} /><h2>No release requests yet</h2><p>When an agent asks to build, promote, or roll back, it will appear here for review.</p></div>
           : <ul className="releases-list">
             {requests.map(request => <li key={request.id} className={`release-card is-${request.status}`}>
               <div className="release-card-head">

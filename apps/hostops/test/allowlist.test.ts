@@ -28,7 +28,7 @@ test('accepts each host status allowlist and its restart subset', () => {
 });
 
 test('app-host keeps its restart subset', () => {
-  for (const unit of ['forge.service', 'forge-dev.service', 'forge-release.service', 'forge-browser.service']) {
+  for (const unit of ['forge.service', 'forge-release.service', 'forge-browser.service']) {
     assert.equal(restartAllowed('app-host', unit), false);
     assert.throws(() => validateUnit('app-host', unit, 'restart'), /restart/);
   }
@@ -54,9 +54,7 @@ test('agent-host denies ssh, self, systemd, and app-host units', () => {
     'systemd-journald.service',
     'systemd-logind.service',
     'forge.service',
-    'forge-dev.service',
-    'forge-mcp-dev.service',
-    'forge-agent-host-dev.service',
+    'forge-mcp.service',
   ];
   for (const unit of denied) {
     assert.equal(restartAllowed('agent-host', unit), false);

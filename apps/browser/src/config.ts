@@ -14,8 +14,6 @@ export interface BrowserConfig {
   navTimeoutMs: number;
   actionTimeoutMs: number;
   screenshotMaxBytes: number;
-  forgeDevUrl: string;
-  luceDevUrl: string;
   prodUrl: string;
 }
 
@@ -125,16 +123,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BrowserConfig 
       1_024,
       104_857_600,
       'BROWSER_SCREENSHOT_MAX_BYTES',
-    ),
-    forgeDevUrl: httpUrl(
-      env.BROWSER_FORGE_DEV_URL,
-      'http://127.0.0.1:3101',
-      'BROWSER_FORGE_DEV_URL',
-    ),
-    luceDevUrl: httpUrl(
-      env.BROWSER_LUCE_DEV_URL,
-      'http://dev.thelucelab.com:3101',
-      'BROWSER_LUCE_DEV_URL',
     ),
     prodUrl: httpUrl(
       env.BROWSER_PROD_URL,

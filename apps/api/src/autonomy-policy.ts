@@ -42,21 +42,16 @@ interface ActionRule {
   riskClass: RiskClass;
   requiresApproval: boolean;
   ttlMs: number;
-  requiresDevSecretsIsolation?: boolean;
   guard?: (context: AutonomyContext) => string | null;
 }
 
 export const autoApprovalTtlMs = 5 * 60 * 1000;
 export const ownerApprovalTtlMs = 24 * 60 * 60 * 1000;
 
-export const autoRestartUnits: ReadonlySet<string> = new Set([
-  'forge-mcp-dev.service',
-  'forge-agent-host-dev.service',
-]);
+export const autoRestartUnits: ReadonlySet<string> = new Set([]);
 
 export const neverAutoRestartUnits: ReadonlySet<string> = new Set([
   'forge-mcp.service',
-  'forge-dev.service',
   'agent-host.service',
   'docker.service',
   'docker.socket',
@@ -76,11 +71,6 @@ export function isHostRestartAutoEligible(unit: string): boolean {
   return autoRestartUnits.has(unit);
 }
 
-function devGuard(context: AutonomyContext): string | null {
-  if (!text(context.fingerprint)) return 'A dev status fingerprint is required before auto-approval.';
-  return null;
-}
-
 function hostRestartGuard(context: AutonomyContext): string | null {
   const host = text(context.host);
   const unit = text(context.unit);
@@ -93,30 +83,8 @@ function hostRestartGuard(context: AutonomyContext): string | null {
 
 const registry: Record<AutonomyActionKey, ActionRule> = {
   'release.build': { riskClass: 'R1', requiresApproval: false, ttlMs: 0 },
-  'release.deploy-dev': { riskClass: 'R1', requiresApproval: false, ttlMs: 0 },
   'release.promote': { riskClass: 'R2', requiresApproval: true, ttlMs: ownerApprovalTtlMs },
   'release.rollback': { riskClass: 'R2', requiresApproval: true, ttlMs: ownerApprovalTtlMs },
-  'dev.up': {
-    riskClass: 'R1',
-    requiresApproval: true,
-    ttlMs: autoApprovalTtlMs,
-    requiresDevSecretsIsolation: true,
-    guard: devGuard,
-  },
-  'dev.down': {
-    riskClass: 'R1',
-    requiresApproval: true,
-    ttlMs: autoApprovalTtlMs,
-    requiresDevSecretsIsolation: true,
-    guard: devGuard,
-  },
-  'dev.refresh': {
-    riskClass: 'R1',
-    requiresApproval: true,
-    ttlMs: autoApprovalTtlMs,
-    requiresDevSecretsIsolation: true,
-    guard: devGuard,
-  },
   'host.restart': {
     riskClass: 'R1',
     requiresApproval: true,
@@ -197,13 +165,6 @@ export function createAutonomyPolicy(
           ...base,
           decision: 'owner',
           reason: `Autonomy is disabled for ${action}.`,
-        };
-      }
-      if (rule.requiresDevSecretsIsolation && !config.devSecretsIsolated) {
-        return {
-          ...base,
-          decision: 'owner',
-          reason: 'Dev secrets isolation prerequisite is not met (AUTONOMY_DEV_SECRETS_ISOLATED).',
         };
       }
       const rejection = rule.guard?.(context) ?? null;

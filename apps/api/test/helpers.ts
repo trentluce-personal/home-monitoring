@@ -481,8 +481,8 @@ export class MemoryAuth implements AuthPersistence {
 export interface FakeReleaseArtifact {
   id: string;
   revision: string;
-  verified?: boolean;
-  evidence?: unknown;
+  gate?: unknown;
+  manifest?: Record<string, unknown>;
 }
 
 export interface FakeReleaseCall {
@@ -495,9 +495,6 @@ export interface FakeReleaseState {
   artifacts: Map<string, FakeReleaseArtifact>;
   results: Map<string, unknown>;
   status: Record<string, unknown>;
-  devStatus: Record<string, unknown>;
-  devStatusCalls: number;
-  onDevStatus?: (call: number) => void;
   calls: FakeReleaseCall[];
 }
 
@@ -505,21 +502,7 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
   const state: FakeReleaseState = {
     artifacts: new Map(),
     results: new Map(),
-    status: { ok: true, status: 'ok', revision: 'dev-revision' },
-    devStatus: {
-      ok: true,
-      dev: {
-        artifactId: 'artifact-dev',
-        evidenceAt: '2026-12-10T00:00:00.000Z',
-        units: {
-          'forge-dev.service': { loadState: 'loaded', activeState: 'active', subState: 'running' },
-        },
-        app: { ok: true, store: 'neo4j', graph: 'connected', environment: 'dev' },
-        checkedAt: '2026-12-10T00:00:00.000Z',
-      },
-      fingerprint: 'fingerprint-dev',
-    },
-    devStatusCalls: 0,
+    status: { ok: true, status: 'ok', revision: 'prod-revision' },
     calls: [],
   };
   const server = createServer(async (request, response) => {
@@ -541,12 +524,6 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     response.setHeader('Content-Type', 'application/json');
     if (url.pathname === '/status' && request.method === 'GET') {
       response.end(JSON.stringify(state.status));
-      return;
-    }
-    if (url.pathname === '/dev-status' && request.method === 'GET') {
-      state.devStatusCalls += 1;
-      state.onDevStatus?.(state.devStatusCalls);
-      response.end(JSON.stringify(state.devStatus));
       return;
     }
     const artifactMatch = /^\/artifacts\/([^/]+)$/.exec(url.pathname);
@@ -578,15 +555,14 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
       const artifact: FakeReleaseArtifact = {
         id,
         revision,
-        verified: true,
-        evidence: { verifiedAt: new Date().toISOString(), checks: ['test:ui'] },
+        manifest: {
+          id,
+          revision,
+          gate: { name: 'test:ui', passed: true, at: new Date().toISOString() },
+        },
       };
       state.artifacts.set(id, artifact);
       response.end(JSON.stringify({ artifact }));
-      return;
-    }
-    if (url.pathname === '/deploy-dev' && request.method === 'POST') {
-      response.end(JSON.stringify({ ok: true, ...payload }));
       return;
     }
     if (url.pathname === '/promote' && request.method === 'POST') {
@@ -595,18 +571,6 @@ export function fakeReleaseService(token: string): { server: Server; state: Fake
     }
     if (url.pathname === '/rollback' && request.method === 'POST') {
       response.end(JSON.stringify({ ok: true, ...payload }));
-      return;
-    }
-    const devMatch = /^\/dev-(up|down|refresh)$/.exec(url.pathname);
-    if (devMatch && request.method === 'POST') {
-      response.end(JSON.stringify({
-        ok: true,
-        operation: `dev-${devMatch[1]}`,
-        action: `dev-${devMatch[1]}`,
-        dev: state.devStatus.dev,
-        fingerprint: state.devStatus.fingerprint,
-        ...payload,
-      }));
       return;
     }
     response.writeHead(404);
@@ -741,7 +705,7 @@ export function fakeBrowserService(token: string): { server: Server; state: Fake
     calls: [],
     sessions: [{
       id: 'session-1',
-      target: 'forge-dev',
+      target: 'prod',
       path: '/',
       url: 'http://127.0.0.1:3101/',
       title: 'Forge',
@@ -756,7 +720,7 @@ export function fakeBrowserService(token: string): { server: Server; state: Fake
       open: {
         session: {
           id: 'session-1',
-          target: 'forge-dev',
+          target: 'prod',
           path: '/',
           url: 'http://127.0.0.1:3101/',
           title: 'Forge',

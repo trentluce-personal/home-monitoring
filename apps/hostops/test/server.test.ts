@@ -115,17 +115,17 @@ test('routes inventory, status, and logs with validated query parameters', async
   assert.equal(inventoryBody.hosts[0]?.units.length, 1);
 
   const status = await fetch(
-    `http://127.0.0.1:${port}/status?host=app-host&unit=forge-dev.service`,
+    `http://127.0.0.1:${port}/status?host=app-host&unit=forge.service`,
     { headers: auth },
   );
   assert.equal(status.status, 200);
   const statusBody = await status.json() as { host: string; unit: string; status: { ActiveState: string } };
   assert.equal(statusBody.host, 'app-host');
-  assert.equal(statusBody.unit, 'forge-dev.service');
+  assert.equal(statusBody.unit, 'forge.service');
   assert.equal(statusBody.status.ActiveState, 'active');
 
   const logs = await fetch(
-    `http://127.0.0.1:${port}/logs?host=app-host&unit=forge-dev.service&lines=100&since=1h`,
+    `http://127.0.0.1:${port}/logs?host=app-host&unit=forge.service&lines=100&since=1h`,
     { headers: auth },
   );
   assert.equal(logs.status, 200);
@@ -139,7 +139,7 @@ test('routes inventory, status, and logs with validated query parameters', async
   assert.equal(logsBody.truncated, false);
 
   const defaults = await fetch(
-    `http://127.0.0.1:${port}/logs?host=app-host&unit=forge-dev.service`,
+    `http://127.0.0.1:${port}/logs?host=app-host&unit=forge.service`,
     { headers: auth },
   );
   const defaultsBody = await defaults.json() as { lines: number; since: string };
@@ -308,7 +308,7 @@ test('restart requires requestId, approvalId, and a restartable unit', async t =
     headers,
     body: JSON.stringify({
       host: 'app-host',
-      unit: 'forge-mcp-dev.service',
+      unit: 'forge-mcp.service',
       requestId: 'request-1',
       approvalId: 'approval-1',
     }),
@@ -319,16 +319,16 @@ test('restart requires requestId, approvalId, and a restartable unit', async t =
   };
   assert.equal(restartBody.ok, true);
   assert.equal(restartBody.host, 'app-host');
-  assert.equal(restartBody.unit, 'forge-mcp-dev.service');
+  assert.equal(restartBody.unit, 'forge-mcp.service');
   assert.equal(restartBody.restarted, true);
   assert.equal(restartBody.status.ActiveState, 'active');
 
   const cases: Array<[Record<string, unknown>, string]> = [
-    [{ host: 'app-host', unit: 'forge-mcp-dev.service', approvalId: 'approval-1' }, 'invalid-request-id'],
-    [{ host: 'app-host', unit: 'forge-mcp-dev.service', requestId: 'request-1' }, 'invalid-approval'],
+    [{ host: 'app-host', unit: 'forge-mcp.service', approvalId: 'approval-1' }, 'invalid-request-id'],
+    [{ host: 'app-host', unit: 'forge-mcp.service', requestId: 'request-1' }, 'invalid-approval'],
     [{ host: 'app-host', unit: 'forge.service', requestId: 'request-1', approvalId: 'approval-1' }, 'unit-not-allowed'],
     [{ host: 'app-host', unit: 'forge-hostops.service', requestId: 'request-1', approvalId: 'approval-1' }, 'unit-not-allowed'],
-    [{ host: 'localhost', unit: 'forge-mcp-dev.service', requestId: 'request-1', approvalId: 'approval-1' }, 'invalid-host'],
+    [{ host: 'localhost', unit: 'forge-mcp.service', requestId: 'request-1', approvalId: 'approval-1' }, 'invalid-host'],
   ];
   for (const [body, code] of cases) {
     const response = await fetch(`http://127.0.0.1:${port}/restart`, {
@@ -364,7 +364,7 @@ test('stores restart results and audits the operation with 0600 files', async t 
     headers: { ...auth, 'content-type': 'application/json' },
     body: JSON.stringify({
       host: 'app-host',
-      unit: 'forge-mcp-dev.service',
+      unit: 'forge-mcp.service',
       requestId: 'request-1',
       approvalId: 'approval-1',
     }),
@@ -384,7 +384,7 @@ test('stores restart results and audits the operation with 0600 files', async t 
   assert.equal(stored.operation, 'restart');
   assert.equal(stored.status, 'succeeded');
   assert.equal(stored.result.host, 'app-host');
-  assert.equal(stored.result.unit, 'forge-mcp-dev.service');
+  assert.equal(stored.result.unit, 'forge-mcp.service');
   assert.equal(stored.result.restarted, true);
   assert.equal(stored.error, null);
   assert.ok(stored.finishedAt);
@@ -413,7 +413,7 @@ test('stores restart results and audits the operation with 0600 files', async t 
     entry.requestId === 'request-1'
     && entry.approvalId === 'approval-1'
     && entry.host === 'app-host'
-    && entry.unit === 'forge-mcp-dev.service'));
+    && entry.unit === 'forge-mcp.service'));
   assert.equal((await stat(config.auditFile)).mode & 0o777, 0o600);
 });
 
@@ -437,7 +437,7 @@ test('runs one mutating operation at a time and audits the rejection', async t =
     method: 'POST',
     headers,
     body: JSON.stringify({
-      host: 'app-host', unit: 'forge-mcp-dev.service', requestId: 'first', approvalId: 'approval-1',
+      host: 'app-host', unit: 'forge-mcp.service', requestId: 'first', approvalId: 'approval-1',
     }),
   });
   await started.promise;
@@ -479,7 +479,7 @@ test('writes a failed result and audits failures', async t => {
     method: 'POST',
     headers: { ...auth, 'content-type': 'application/json' },
     body: JSON.stringify({
-      host: 'app-host', unit: 'forge-mcp-dev.service', requestId: 'failed', approvalId: 'approval-1',
+      host: 'app-host', unit: 'forge-mcp.service', requestId: 'failed', approvalId: 'approval-1',
     }),
   });
   assert.equal(response.status, 500);

@@ -634,7 +634,7 @@ test('maps policy fields from top-level release and host audit properties', () =
     actorType: 'token',
     actorId: 'agent',
     actorLabel: 'agent',
-    action: 'release.dev-up.request',
+    action: 'release.build',
     requestId: 'request-1',
     artifactId: null,
     status: 'pending',
@@ -645,13 +645,13 @@ test('maps policy fields from top-level release and host audit properties', () =
     createdAt: 'now',
     riskClass: 'R1',
     decision: 'auto',
-    policyReason: 'R1 dev.up auto-approved by policy.',
+    policyReason: 'R1 release.build auto-approved by policy.',
     fingerprint: 'fp-1',
     revision: 'rev-1',
   } });
   assert.equal(release.riskClass, 'R1');
   assert.equal(release.decision, 'auto');
-  assert.equal(release.policyReason, 'R1 dev.up auto-approved by policy.');
+  assert.equal(release.policyReason, 'R1 release.build auto-approved by policy.');
   assert.equal(release.fingerprint, 'fp-1');
   assert.equal(release.revision, 'rev-1');
 
@@ -663,7 +663,7 @@ test('maps policy fields from top-level release and host audit properties', () =
     action: 'hostops.restart.request',
     requestId: 'request-2',
     host: 'app-host',
-    unit: 'forge-mcp-dev.service',
+    unit: 'forge-mcp.service',
     status: 'pending',
     requestJson: '{"policy":{}}',
     resultJson: '{}',
@@ -683,7 +683,7 @@ test('maps policy fields from top-level release and host audit properties', () =
   assert.equal(host.revision, null);
 });
 
-test('no-policy audits supply null policy parameters for dev-status, list, and host reads', () => {
+test('no-policy audits supply null policy parameters for build, get, list, and host reads', () => {
   const releaseBase = {
     id: 'audit-1',
     actorType: 'token',
@@ -699,7 +699,7 @@ test('no-policy audits supply null policy parameters for dev-status, list, and h
     createdAt: 'now',
   };
 
-  for (const action of ['release.dev-status', 'release.list']) {
+  for (const action of ['release.build', 'release.list']) {
     const params = releaseAuditParams({ ...releaseBase, action });
     assert.equal(params.riskClass, null);
     assert.equal(params.decision, null);
@@ -722,7 +722,7 @@ test('no-policy audits supply null policy parameters for dev-status, list, and h
 
   const policyParams = releaseAuditParams({
     ...releaseBase,
-    action: 'release.dev-up.request',
+    action: 'release.build',
     riskClass: 'R1',
     decision: 'auto',
     policyReason: 'auto',
@@ -778,7 +778,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     actorType: 'token',
     actorId: 'agent',
     actorLabel: 'agent',
-    action: 'release.dev-up.request',
+    action: 'release.build',
     requestId: 'request-1',
     artifactId: null,
     status: 'pending',
@@ -789,7 +789,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     createdAt,
     riskClass: 'R1',
     decision: 'auto',
-    policyReason: 'R1 dev.up auto-approved by policy.',
+    policyReason: 'R1 release.build auto-approved by policy.',
     fingerprint: 'fp-1',
     revision: 'rev-1',
   });
@@ -801,7 +801,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     action: 'hostops.restart.request',
     requestId: 'request-2',
     host: 'app-host',
-    unit: 'forge-mcp-dev.service',
+    unit: 'forge-mcp.service',
     status: 'pending',
     requestJson: '{"policy":{}}',
     resultJson: '{}',
@@ -819,7 +819,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     actorType: 'token',
     actorId: 'agent',
     actorLabel: 'agent',
-    action: 'release.dev-status',
+    action: 'release.get',
     requestId: null,
     artifactId: null,
     status: 'ok',
@@ -864,7 +864,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
   const release = (await store.release.audits(10)).find(record => record.id === releaseId);
   assert.equal(release?.riskClass, 'R1');
   assert.equal(release?.decision, 'auto');
-  assert.equal(release?.policyReason, 'R1 dev.up auto-approved by policy.');
+  assert.equal(release?.policyReason, 'R1 release.build auto-approved by policy.');
   assert.equal(release?.fingerprint, 'fp-1');
   assert.equal(release?.revision, 'rev-1');
 
@@ -875,7 +875,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
   assert.equal(host?.revision, null);
 
   const releaseNoPolicy = (await store.release.audits(10)).find(record => record.id === releaseNoPolicyId);
-  assert.equal(releaseNoPolicy?.action, 'release.dev-status');
+  assert.equal(releaseNoPolicy?.action, 'release.get');
   assert.equal(releaseNoPolicy?.riskClass, undefined);
   assert.equal(releaseNoPolicy?.decision, undefined);
   const releaseList = (await store.release.audits(10)).find(record => record.id === releaseListId);
@@ -891,7 +891,7 @@ test('Neo4j release and host audit policy columns persist and read', { skip: !en
     const releaseProperties = rawRelease.records[0]!.get('a').properties as Record<string, unknown>;
     assert.equal(releaseProperties.riskClass, 'R1');
     assert.equal(releaseProperties.decision, 'auto');
-    assert.equal(releaseProperties.policyReason, 'R1 dev.up auto-approved by policy.');
+    assert.equal(releaseProperties.policyReason, 'R1 release.build auto-approved by policy.');
     assert.equal(releaseProperties.fingerprint, 'fp-1');
     assert.equal(releaseProperties.revision, 'rev-1');
 

@@ -38,7 +38,6 @@ import {
 import { VaultService } from './vault.ts';
 import { AuthService, sessionCookie, type AuthRequestMeta, type ForgeCapability } from './auth.ts';
 import type { AuthPersistence, ForgeUserRecord } from './auth-store.ts';
-import { readDevVerifyCredential } from './dev-verify.ts';
 import { openModelStore, openNamedModelStore } from './model-store.ts';
 import { MODEL_BODY_LIMIT } from './model-schema.ts';
 import { candidate, compose } from './model-validation.ts';
@@ -59,7 +58,6 @@ function liveDomains(path: string): LiveDomain[] {
   if (path === '/api/model-validation' || path === '/api/model-export') return [];
   if (path === '/api/github/device/poll' || path === '/api/vault/touch') return [];
   if (/^\/api\/(agent\/)?releases(\/|$)/.test(path)) return ['release'];
-  if (/^\/api\/(agent\/)?dev(\/|$)/.test(path)) return ['release'];
   if (/^\/api\/(agent\/)?hostops(\/|$)/.test(path)) return ['hostops'];
   if (/^\/api\/(agent\/)?browser-prod(\/|$)/.test(path)) return ['browser'];
   if (/^\/api\/agent\/browser(\/|$)/.test(path)) return ['browser'];
@@ -332,7 +330,6 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
     return /^\/api\/releases\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
-  if (pathname === '/api/dev' || pathname.startsWith('/api/dev/')) return 'admin';
   if (pathname === '/api/hostops' || pathname.startsWith('/api/hostops/')) {
     return /^\/api\/hostops\/[0-9a-f-]{36}\/(approve|reject)$/.test(pathname) ? 'owner' : 'admin';
   }
@@ -438,11 +435,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
     token: env.RELEASE_SERVICE_TOKEN,
   });
   const releases = backlog.release
-    ? new ReleaseService(backlog.release, releaseClient, {
-        ...options.releaseOptions,
-        autonomy: options.releaseOptions?.autonomy ?? autonomy,
-        autonomyAuditLog: options.releaseOptions?.autonomyAuditLog ?? autonomyAuditLog,
-      })
+    ? new ReleaseService(backlog.release, releaseClient, options.releaseOptions)
     : undefined;
   if (releases) {
     void releases.reconcile().catch(error => {
@@ -1364,26 +1357,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, { available: true, connected: !result.error, ...result });
         return;
       }
-      if (url.pathname === '/api/agent/dev/status' && method === 'GET') {
-        const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
-        const status = await requireReleases().devStatus(tokenReleaseActor(record), meta);
-        await agentAudit(record, request, 'release.dev-status', null, 0);
-        return json(response, 200, status);
-      }
-      if (url.pathname === '/api/agent/dev/verify-credential' && method === 'GET') {
-        const record = await requireSecrets().authorize(bearerToken(request), 'browser:use');
-        const credential = await readDevVerifyCredential(requireSecrets());
-        await agentAudit(record, request, 'dev.verify-credential', credential.environmentId, 1);
-        return json(response, 200, { username: credential.username, password: credential.password });
-      }
-      const agentDevMatch = /^\/api\/agent\/dev\/(up|down|refresh)$/.exec(url.pathname);
-      if (agentDevMatch && method === 'POST') {
-        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
-        const action = `dev-${agentDevMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
-        const release = await requireReleases().requestDevAction(tokenReleaseActor(record), action, await optionalBody(request), meta);
-        await agentAudit(record, request, `release.${action}.request`, null, 1);
-        return json(response, 200, { request: release });
-      }
       if (url.pathname === '/api/agent/releases' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
@@ -1402,12 +1375,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
         const release = await requireReleases().build(tokenReleaseActor(record), await body(request), meta);
         await agentAudit(record, request, 'release.build', null, 1);
-        return json(response, 200, { request: release });
-      }
-      if (url.pathname === '/api/agent/releases/deploy-dev' && method === 'POST') {
-        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
-        const release = await requireReleases().deployDev(tokenReleaseActor(record), await body(request), meta);
-        await agentAudit(record, request, 'release.deploy-dev', null, 1);
         return json(response, 200, { request: release });
       }
       if (url.pathname === '/api/agent/releases/promote' && method === 'POST') {
@@ -1538,18 +1505,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const browserRequest = await requireBrowserProd().get(tokenBrowserProdActor(record), agentBrowserProdMatch[1]!, meta);
         await agentAudit(record, request, 'browser.prod.get', null, 1);
         return json(response, 200, { request: browserRequest });
-      }
-      if (url.pathname === '/api/dev/status' && method === 'GET') {
-        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
-        const status = await requireReleases().devStatus(userReleaseActor(user), meta);
-        return json(response, 200, status);
-      }
-      const devMatch = /^\/api\/dev\/(up|down|refresh)$/.exec(url.pathname);
-      if (devMatch && method === 'POST') {
-        const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
-        const action = `dev-${devMatch[1]}` as 'dev-up' | 'dev-down' | 'dev-refresh';
-        const release = await requireReleases().requestDevAction(userReleaseActor(user), action, await optionalBody(request), meta);
-        return json(response, 200, { request: release });
       }
       if (url.pathname === '/api/releases' && method === 'GET') {
         const user = currentUser ?? (authEnabled ? await requireAuth().requireUser(sessionToken(request)) : null);
