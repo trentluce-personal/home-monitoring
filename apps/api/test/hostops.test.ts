@@ -15,7 +15,7 @@ import type { HostopsServiceOptions } from '../src/hostops.ts';
 import { assert } from './expected-v3.ts';
 
 const host = 'app-1';
-const unit = 'forge-mcp-dev.service';
+const unit = 'forge-mcp.service';
 
 async function fixture(
   t: TestContext,
@@ -153,11 +153,11 @@ test('rejects restart requests for units the service does not allow', async (t) 
   assert.equal(f.hostopsPersistence.requestsById.size, 0);
 
   const allowed = await f.request('/api/agent/hostops/restart', 'POST', {
-    host, unit: 'forge-mcp-dev.service', reason: 'deploy',
+    host, unit: 'forge-mcp.service', reason: 'deploy',
   }, { token: f.operator });
   assert.equal(allowed.status, 200);
   assert.equal(allowed.data.request.status, 'pending');
-  assert.equal(allowed.data.request.unit, 'forge-mcp-dev.service');
+  assert.equal(allowed.data.request.unit, 'forge-mcp.service');
   assert.equal(restartRequests(f.fake.state).length, 0);
 });
 
@@ -582,30 +582,24 @@ test('owner human routes expose inventory, status, and logs', async (t) => {
   assert.ok(f.hostopsPersistence.auditList.some(record => record.action === 'hostops.inventory' && record.actorType === 'user'));
 });
 
-test('autonomy mode auto-approves an allowlisted restart and records policy audit fields', async (t) => {
+test('autonomy mode keeps restarts on the owner path and records policy audit fields', async (t) => {
   const f = await fixture(t, {
     env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
   });
   const requested = await f.request('/api/agent/hostops/restart', 'POST', {
-    host, unit, reason: 'auto restart',
+    host, unit, reason: 'owner restart',
   }, { token: f.operator });
   assert.equal(requested.status, 200);
   const request = requested.data.request;
-  assert.equal(request.status, 'succeeded');
-  assert.ok(request.consumedAt);
-  assert.equal(request.decidedByLabel, 'autonomy-policy');
-  assert.equal(restartRequests(f.fake.state).length, 1);
+  assert.equal(request.status, 'pending');
+  assert.equal(restartRequests(f.fake.state).length, 0);
 
   const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
   assert.ok(audit);
   assert.equal(audit.riskClass, 'R1');
-  assert.equal(audit.decision, 'auto');
-  assert.match(audit.policyReason ?? '', /auto-approved/);
+  assert.equal(audit.decision, 'owner');
+  assert.match(audit.policyReason ?? '', /never auto-restartable/);
   assert.equal(audit.fingerprint, 'fp-1');
-  const executed = f.hostopsPersistence.auditList.find(record =>
-    record.action === 'hostops.approve' && record.actorId === 'autonomy-policy');
-  assert.ok(executed);
-  assert.equal(executed.decision, 'auto');
 });
 
 test('a disabled host restart flag keeps the owner path', async (t) => {
@@ -621,27 +615,8 @@ test('a disabled host restart flag keeps the owner path', async (t) => {
   assert.equal(audit.decision, 'owner');
 });
 
-test('auto-approves both dev restart units', async (t) => {
-  for (const devUnit of autoRestartUnits) {
-    const f = await fixture(t, {
-      env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
-    });
-    f.fake.state.inventory = {
-      hosts: [{ host, units: [{ unit: devUnit, restartAllowed: true }] }],
-    };
-    f.fake.state.units.set(`${host}/${devUnit}`, { fingerprint: `fp-${devUnit}` });
-
-    const requested = await f.request('/api/agent/hostops/restart', 'POST', {
-      host, unit: devUnit, reason: 'dev only',
-    }, { token: f.operator });
-    assert.equal(requested.status, 200, devUnit);
-    assert.equal(requested.data.request.status, 'succeeded', devUnit);
-    assert.equal(restartRequests(f.fake.state).length, 1, devUnit);
-    const audit = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.restart.request');
-    assert.ok(audit);
-    assert.equal(audit.decision, 'auto', devUnit);
-    assert.equal(audit.fingerprint, `fp-${devUnit}`);
-  }
+test('no restart units are auto-eligible', () => {
+  assert.equal(autoRestartUnits.size, 0);
 });
 
 test('never auto-restarts prod and protected units even when the flag is on', async (t) => {
@@ -667,41 +642,12 @@ test('never auto-restarts prod and protected units even when the flag is on', as
   }
 });
 
-test('an auto restart falls back to pending when the unit fingerprint drifts', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
-  });
-  f.fake.state.onStatus = call => {
-    if (call === 2) f.fake.state.units.set(`${host}/${unit}`, { fingerprint: 'fp-changed' });
-  };
-  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
-  assert.equal(requested.status, 200);
-  assert.equal(requested.data.request.status, 'pending');
-  assert.equal(restartRequests(f.fake.state).length, 0);
-  const fallback = f.hostopsPersistence.auditList.find(record => record.action === 'hostops.autonomy-fallback');
-  assert.ok(fallback);
-  assert.equal(fallback.decision, 'auto');
-});
-
-test('an auto-approved restart executes once and cannot be approved again', async (t) => {
-  const f = await fixture(t, {
-    env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
-  });
-  const owner = await f.owner();
-  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
-  assert.equal(requested.status, 200);
-  assert.equal(requested.data.request.status, 'succeeded');
-  assert.equal(restartRequests(f.fake.state).length, 1);
-
-  const duplicate = await f.request(`/api/hostops/${requested.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
-  assert.equal(duplicate.status, 409);
-  assert.equal(restartRequests(f.fake.state).length, 1);
-});
 
 test('autonomy decision log never records restart result secrets', async (t) => {
   const f = await fixture(t, {
     env: { AUTONOMY_MODE: 'on', AUTONOMY_HOST_RESTART: 'on' },
   });
+  const owner = await f.owner();
   const token = 'super-secret-token';
   const password = 'hunter2-password';
   f.fake.state.restartResult = { ok: true, token, logs: `password=${password}` };
@@ -710,7 +656,9 @@ test('autonomy decision log never records restart result secrets', async (t) => 
     host, unit, reason: 'log hygiene',
   }, { token: f.operator });
   assert.equal(requested.status, 200);
-  assert.equal(requested.data.request.status, 'succeeded');
+  assert.equal(requested.data.request.status, 'pending');
+  const approved = await f.request(`/api/hostops/${requested.data.request.id}/approve`, 'POST', undefined, { cookie: owner.cookie });
+  assert.equal(approved.status, 200);
 
   const text = await readFile(f.autonomyAuditLogPath, 'utf8');
   assert.match(text, /"phase":"result"/);

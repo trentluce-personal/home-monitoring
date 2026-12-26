@@ -1,10 +1,15 @@
-"""Promote a dev-verified artifact to prod on app-host (in-place).
+"""Promote a release-gated artifact to prod on app-host (in-place).
 
-Preflight is read-only. Execution requires RELEASE_APPROVE_PROMOTE=<artifact-id>
-and takes a full pre-promotion backup, deploys the static UI from the artifact
-bytes via ui_release_target.Target (no local rebuild), installs the artifact's
-backend bundle into PROD_ROOT, runs npm ci --omit=dev, restarts forge.service,
-verifies, and restores the backup on failure.
+Preflight is read-only and requires the artifact manifest's `test:ui` gate
+(`gate.name == 'test:ui'` and `gate.passed is True`) recorded by release_build;
+the manifest is the single source of truth for the UI release gate. Execution
+requires RELEASE_APPROVE_PROMOTE=<artifact-id> and takes a full pre-promotion
+backup, deploys the static UI from the artifact bytes via
+ui_release_target.Target (no local rebuild), installs the artifact's backend
+bundle into PROD_ROOT, installs prod capabilities from the artifact stage
+(host-ops app/helpers/sudoers/service, browser service, prod env wiring),
+runs npm ci --omit=dev, restarts forge.service and prod MCP, verifies, and
+restores the backup on failure.
 
 This is the server-side port of Workbench scripts/release_promote.py. It
 replaces SSH/scp with local filesystem operations, runs file operations as the
@@ -30,7 +35,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import release_build as rb  # noqa: E402
-import release_deploy_dev as d  # noqa: E402
+import prod_capabilities as d  # noqa: E402
 from ui_release_target import Target, digest, manifest, read_tree, release_id, require, ID  # noqa: E402
 
 PROD_ROOT = Path(os.getenv('PROD_ROOT') or '/srv/forge')
@@ -163,12 +168,6 @@ def backup_prefix():
     return str(PROD_ROOT.parent / (PROD_ROOT.name + '-pre-promotion-'))
 
 
-def dev_evidence(aid):
-    path = d.DEV_ROOT / '.releases' / aid / 'evidence.json'
-    require(path.exists(), 'missing dev evidence; deploy and verify in dev first')
-    return json.loads(path.read_text())
-
-
 def get_prod(path):
     connection = http.client.HTTPConnection('127.0.0.1', PROD_PORT, timeout=8)
     try:
@@ -191,15 +190,15 @@ def install_env():
     return env
 
 
-def backend_install(stage):
+def backend_install(stage, aid):
     d.sudo_run(['systemctl', 'stop', 'forge.service'])
     try:
-        for app in ('api', 'agent-host', 'mcp'):
+        for app in ('api', 'agent-host', 'mcp', 'browser'):
             target = PROD_ROOT / 'apps' / app / 'dist'
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(stage / 'apps' / app / 'dist', target)
-        for app in ('api', 'agent-host', 'mcp', 'web'):
+        for app in ('api', 'agent-host', 'mcp', 'web', 'browser'):
             shutil.copy2(stage / 'apps' / app / 'package.json', PROD_ROOT / 'apps' / app / 'package.json')
         release_package = stage / 'apps' / 'release' / 'package.json'
         if release_package.exists():
@@ -217,12 +216,16 @@ def backend_install(stage):
                                 env=install_env(), check=False, capture_output=True, text=True)
         require(result.returncode == 0, 'npm ci failed: ' + (result.stderr or result.stdout)[-2000:])
         d.ensure_prod_hostops_wiring()
+        d.ensure_prod_browser_wiring()
     finally:
         d.sudo_run(['systemctl', 'start', 'forge.service'])
     d.verify_prod_hostops_wiring()
-    hostops_health = d.wait_hostops_health()
+    d.verify_prod_browser_wiring()
+    hostops_health = d.install_hostops_capability(stage, aid)
+    browser_health = d.install_browser_service(stage)
     mcp_health = d.restart_prod_mcp()
-    return {'hostopsHealth': hostops_health, 'mcpHealth': mcp_health}
+    return {'hostopsHealth': hostops_health, 'browserHealth': browser_health,
+            'mcpHealth': mcp_health}
 
 
 def verify_prod(doc, ui_id):
@@ -259,7 +262,7 @@ def execute(aid, base, doc, ui_id, current_ui):
             require(release_id(manifest(files)) == ui_id, 'artifact UI bytes differ from the manifest')
             Target(PROD_ROOT, PROD_PORT).run('deploy', current_ui, ui_id, files)
             print('static UI deployed', flush=True)
-            services = backend_install(stage)
+            services = backend_install(stage, aid)
             print('backend installed', flush=True)
         status = verify_prod(doc, ui_id)
         agent = promote_prod_image(doc)
@@ -292,6 +295,7 @@ def execute(aid, base, doc, ui_id, current_ui):
         'approvalId': os.getenv('RELEASE_APPROVAL_ID', ''),
         'status': status,
         'hostopsHealth': services['hostopsHealth'],
+        'browserHealth': services['browserHealth'],
         'mcpHealth': services['mcpHealth'],
         'agentImage': agent,
     }
@@ -299,7 +303,10 @@ def execute(aid, base, doc, ui_id, current_ui):
     print('prod verified ' + aid)
     print('status ' + json.dumps(status, sort_keys=True))
     print('ui ' + ui_id)
-    write_result({'artifactId': aid, 'uiId': ui_id, 'backup': backup, 'status': status, 'verified': True})
+    write_result({'artifactId': aid, 'uiId': ui_id, 'backup': backup, 'status': status,
+                  'hostopsHealth': services['hostopsHealth'],
+                  'browserHealth': services['browserHealth'],
+                  'mcpHealth': services['mcpHealth'], 'verified': True})
 
 
 def main(argv):
@@ -314,13 +321,12 @@ def main(argv):
     require(doc.get('id') == aid, 'manifest id mismatch')
     require(rb.artifact_id(doc['content']) == aid, 'manifest content does not match id')
     require(doc['bundle']['sha256'] == digest(bundle.read_bytes()), 'bundle checksum mismatch')
-
-    evidence = dev_evidence(aid)
-    require(evidence.get('id') == aid, 'dev evidence id mismatch')
-    require(evidence.get('revision') == doc['revision'], 'dev evidence revision mismatch')
-    status = evidence.get('status', {})
-    require(status.get('ok') is True and status.get('store') == 'neo4j'
-            and status.get('graph') == 'connected', 'dev evidence is not healthy')
+    revision = doc.get('revision')
+    require(isinstance(revision, str) and revision.strip() != '', 'manifest revision is missing')
+    gate = doc.get('gate')
+    require(isinstance(gate, dict) and gate.get('name') == 'test:ui'
+            and gate.get('passed') is True,
+            'manifest is missing a passing test:ui release gate; rebuild the artifact')
 
     ui_id = release_id(doc['content']['ui'])
     verify_out = ui_verify()
@@ -332,7 +338,7 @@ def main(argv):
     print('revision      ' + doc['revision'])
     print('ui release    ' + ui_id)
     print('agent image   ' + json.dumps(doc.get('agentImage')))
-    print('dev verified  ' + str(evidence.get('verifiedAt')))
+    print('release gate  ' + str(gate.get('name')) + ' passed at ' + str(gate.get('at')))
     print('prod ui       ' + current_ui)
 
     if os.getenv('RELEASE_APPROVE_PROMOTE') != aid:

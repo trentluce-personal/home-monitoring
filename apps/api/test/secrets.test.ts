@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertSecretsKeyAllowed, defaultTokenScopes, devSecretsKeyPath, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
+import { assertSecretsKeyAllowed, defaultTokenScopes, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { HttpError } from '../src/validation.ts';
 import { assert } from './expected-v3.ts';
@@ -351,6 +351,6 @@ test('non-prod refuses the prod secrets key', () => {
     () => assertSecretsKeyAllowed('dev', prodSecretsKeyPath),
     /Refusing to use the prod secrets key/,
   );
-  assert.doesNotThrow(() => assertSecretsKeyAllowed('dev', devSecretsKeyPath));
+  assert.doesNotThrow(() => assertSecretsKeyAllowed('dev', '/tmp/forge-local-secrets.key'));
   assert.doesNotThrow(() => assertSecretsKeyAllowed('prod', prodSecretsKeyPath));
 });

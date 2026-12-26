@@ -126,8 +126,8 @@ export function BrowserProdPanel({ active, canOperate }: { active: boolean; canO
 
   if (!canOperate) return null;
 
-  return <section className="release-dev-panel" aria-label="Prod browser">
-    <div className="release-dev-head">
+  return <section className="release-panel" aria-label="Prod browser">
+    <div className="release-panel-head">
       <h2>Prod browser</h2>
       <span className="releases-summary"><strong>{pending}</strong> pending</span>
       <button className="button secondary" type="button" onClick={() => void refresh()} disabled={loading || refreshing}>

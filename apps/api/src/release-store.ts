@@ -1,4 +1,4 @@
-export type ReleaseAction = 'build' | 'deploy-dev' | 'promote' | 'rollback' | 'dev-up' | 'dev-down' | 'dev-refresh';
+export type ReleaseAction = 'build' | 'promote' | 'rollback';
 export type ReleaseStatus = 'pending' | 'approved' | 'rejected' | 'running' | 'succeeded' | 'failed' | 'expired';
 export type ReleaseActorType = 'token' | 'user';
 

@@ -37,7 +37,7 @@ function fakeBrowserService(token: string): { server: Server; state: FakeBrowser
     calls: [],
     sessions: [{
       id: 'session-1',
-      target: 'forge-dev',
+      target: 'prod',
       path: '/',
       url: page.url,
       title: page.title,
@@ -52,7 +52,7 @@ function fakeBrowserService(token: string): { server: Server; state: FakeBrowser
       open: {
         session: {
           id: 'session-1',
-          target: 'forge-dev',
+          target: 'prod',
           path: '/',
           url: page.url,
           title: page.title,
@@ -171,8 +171,8 @@ test('browser scopes gate agent routes and default tokens include read/use but n
   assert.ok(f.defaultToken.scopes.includes('browser:use'));
   assert.ok(!f.defaultToken.scopes.includes('browser:prod'));
 
-  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.other)).status, 403);
-  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.reader)).status, 200);
+  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.other)).status, 403);
+  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.reader)).status, 200);
   assert.equal((await f.request('/api/agent/browser/screenshot', 'POST', { sessionId: 'session-1' }, f.reader)).status, 200);
   assert.equal((await f.request('/api/agent/browser/text', 'POST', { sessionId: 'session-1' }, f.reader)).status, 200);
   assert.equal((await f.request('/api/agent/browser/close', 'POST', { sessionId: 'session-1' }, f.reader)).status, 200);
@@ -180,26 +180,29 @@ test('browser scopes gate agent routes and default tokens include read/use but n
   assert.equal((await f.request('/api/agent/browser/click', 'POST', { sessionId: 'session-1', selector: '#go' }, f.reader)).status, 403);
   assert.equal((await f.request('/api/agent/browser/fill', 'POST', { sessionId: 'session-1', selector: '#name', value: 'demo' }, f.reader)).status, 403);
 
-  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.operator)).status, 200);
+  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.operator)).status, 200);
   assert.equal((await f.request('/api/agent/browser/click', 'POST', { sessionId: 'session-1', selector: '#go' }, f.operator)).status, 200);
   assert.equal((await f.request('/api/agent/browser/fill', 'POST', { sessionId: 'session-1', selector: '#name', value: 'demo' }, f.operator)).status, 200);
 
-  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.defaultToken.token)).status, 200);
+  assert.equal((await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.defaultToken.token)).status, 200);
   assert.equal((await f.request('/api/agent/browser/click', 'POST', { sessionId: 'session-1', selector: '#go' }, f.defaultToken.token)).status, 200);
 });
 
-test('browser_open stays dev-only and rejects the prod target', async (t) => {
+test('browser_open accepts only the prod target', async (t) => {
   const f = await fixture(t);
   const before = f.fake.state.calls.length;
   const result = await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.reader);
-  assert.equal(result.status, 400);
-  assert.match(result.data.error, /Invalid target/i);
-  assert.equal(f.fake.state.calls.length, before);
+  assert.equal(result.status, 200);
+  assert.equal(f.fake.state.calls.length, before + 1);
+  const invalid = await f.request('/api/agent/browser/open', 'POST', { target: 'unknown' }, f.reader);
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.data.error, /Invalid target/i);
+  assert.equal(f.fake.state.calls.length, before + 1);
 });
 
 test('returns a clear 503 when the browser service is unconfigured', async (t) => {
   const f = await fixture(t, { configured: false });
-  const result = await f.request('/api/agent/browser/open', 'POST', { target: 'forge-dev' }, f.reader);
+  const result = await f.request('/api/agent/browser/open', 'POST', { target: 'prod' }, f.reader);
   assert.equal(result.status, 503);
   assert.match(result.data.error, /browser service is not configured/i);
   assert.equal(f.fake.state.calls.length, 0);

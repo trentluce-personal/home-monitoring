@@ -1,6 +1,6 @@
 import type { BrowserConfig } from './config.ts';
 
-export const TARGETS = ['forge-dev', 'luce-dev', 'prod'] as const;
+export const TARGETS = ['prod'] as const;
 export type Target = (typeof TARGETS)[number];
 
 export const READ_ONLY_TARGETS = ['prod'] as const;
@@ -45,7 +45,7 @@ function reject(code: string, message: string): never {
 
 export function validateTarget(value: unknown): Target {
   if (typeof value !== 'string' || !TARGET_SET.has(value)) {
-    return reject('invalid-target', 'target must be forge-dev, luce-dev, or prod.');
+    return reject('invalid-target', 'target must be prod.');
   }
   return value as Target;
 }
@@ -83,18 +83,16 @@ export function validatePath(value: unknown): string {
 }
 
 export function targetBaseUrl(
-  target: Target,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+  _target: Target,
+  config: Pick<BrowserConfig, 'prodUrl'>,
 ): string {
-  if (target === 'forge-dev') return config.forgeDevUrl;
-  if (target === 'luce-dev') return config.luceDevUrl;
   return config.prodUrl;
 }
 
 export function buildTargetUrl(
   target: Target,
   path: string,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+  config: Pick<BrowserConfig, 'prodUrl'>,
 ): string {
   const base = targetBaseUrl(target, config);
   const url = new URL(path, base.endsWith('/') ? base : `${base}/`);
@@ -107,7 +105,7 @@ export function buildTargetUrl(
 
 export function allowedOrigins(
   target: Target,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+  config: Pick<BrowserConfig, 'prodUrl'>,
 ): Set<string> {
   return new Set([new URL(targetBaseUrl(target, config)).origin]);
 }
@@ -115,7 +113,7 @@ export function allowedOrigins(
 export function isAllowedRequestUrl(
   raw: string,
   target: Target,
-  config: Pick<BrowserConfig, 'forgeDevUrl' | 'luceDevUrl' | 'prodUrl'>,
+  config: Pick<BrowserConfig, 'prodUrl'>,
 ): boolean {
   let url: URL;
   try {

@@ -12,9 +12,9 @@ import type { SessionMeta } from '../src/browser.ts';
 function meta(id: string): Omit<SessionMeta, 'createdAt' | 'lastUsedAt' | 'actions'> {
   return {
     id,
-    target: 'forge-dev',
+    target: 'prod',
     path: '/',
-    url: 'http://127.0.0.1:3101/',
+    url: 'http://127.0.0.1:3001/',
     title: 'Forge',
     viewport: 'desktop',
     colorScheme: 'light',
@@ -101,8 +101,6 @@ test('keeps the session target and rejects writes for read-only targets', () => 
   store.create({ ...meta('prod'), target: 'prod' }, {});
   assert.equal(store.list()[0]?.target, 'prod');
 
-  assert.doesNotThrow(() => assertWritable('forge-dev'));
-  assert.doesNotThrow(() => assertWritable('luce-dev'));
   assert.throws(() => assertWritable('prod'), (error: unknown) => {
     return (
       error instanceof BrowserError &&
@@ -113,35 +111,21 @@ test('keeps the session target and rejects writes for read-only targets', () => 
 });
 
 const origins = {
-  forgeDevUrl: 'http://127.0.0.1:3101',
-  luceDevUrl: 'http://dev.thelucelab.com:3101',
   prodUrl: 'http://127.0.0.1:3001',
 };
 
-test('blocks requests that leave the session target origin', () => {
-  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3101/', origins), false);
-  assert.equal(
-    shouldBlockRequest('luce-dev', 'GET', 'http://dev.thelucelab.com:3101/login', origins),
-    false,
-  );
+test('blocks requests that leave the prod target origin', () => {
   assert.equal(
     shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/api/status', origins),
     false,
   );
 
-  assert.equal(shouldBlockRequest('forge-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
-  assert.equal(shouldBlockRequest('luce-dev', 'GET', 'http://127.0.0.1:3001/', origins), true);
   assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3101/', origins), true);
-  assert.equal(
-    shouldBlockRequest('prod', 'GET', 'http://dev.thelucelab.com:3101/', origins),
-    true,
-  );
 });
 
 test('keeps read-only method enforcement for prod requests', () => {
   assert.equal(shouldBlockRequest('prod', 'POST', 'http://127.0.0.1:3001/api/x', origins), true);
   assert.equal(shouldBlockRequest('prod', 'GET', 'http://127.0.0.1:3001/api/x', origins), false);
-  assert.equal(shouldBlockRequest('forge-dev', 'POST', 'http://127.0.0.1:3101/api/x', origins), false);
 });
 
 test('parses PNG dimensions from a screenshot buffer', () => {

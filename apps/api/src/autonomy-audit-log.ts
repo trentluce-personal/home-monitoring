@@ -2,9 +2,9 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 // Retention/off-host follow-up: this local JSONL is append-only and survives
-// the dev Neo4j dump wipe, but it is not rotated or shipped off-host yet. A
+// a local Neo4j dump wipe, but it is not rotated or shipped off-host yet. A
 // host loss can still erase the trail, so add rotation and off-host shipping.
-export const defaultAutonomyAuditLogPath = '/var/lib/forge-dev/autonomy-decisions.jsonl';
+export const defaultAutonomyAuditLogPath = '/var/lib/forge/autonomy-decisions.jsonl';
 
 export interface AutonomyAuditEntry {
   timestamp: string;

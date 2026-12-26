@@ -19,16 +19,11 @@ HOSTS: dict[str, dict[str, frozenset[str]]] = {
     'app-host': {
         'status': frozenset({
             'forge.service',
-            'forge-dev.service',
             'forge-mcp.service',
-            'forge-mcp-dev.service',
             'forge-release.service',
-            'forge-agent-host-dev.service',
             'forge-browser.service',
         }),
         'restart': frozenset({
-            'forge-mcp-dev.service',
-            'forge-agent-host-dev.service',
             'forge-mcp.service',
         }),
     },

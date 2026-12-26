@@ -15,28 +15,21 @@ import {
   validateSessionId,
   validateTarget,
   validateViewport,
-  type Target,
 } from '../src/allowlist.ts';
 
 const targets = {
-  forgeDevUrl: 'http://127.0.0.1:3101',
-  luceDevUrl: 'http://dev.thelucelab.com:3101',
   prodUrl: 'http://127.0.0.1:3001',
 };
 
-test('accepts the dev targets and prod', () => {
-  assert.equal(validateTarget('forge-dev'), 'forge-dev');
-  assert.equal(validateTarget('luce-dev'), 'luce-dev');
+test('accepts prod and rejects other targets', () => {
   assert.equal(validateTarget('prod'), 'prod');
-  for (const value of ['forge', 'forge-dev ', '', null, undefined, 1]) {
-    assert.throws(() => validateTarget(value), /forge-dev, luce-dev, or prod/);
+  for (const value of ['forge', 'dev', 'prod ', '', null, undefined, 1]) {
+    assert.throws(() => validateTarget(value), /target must be prod/);
   }
 });
 
-test('marks only prod as read-only', () => {
+test('marks prod as read-only', () => {
   assert.equal(isReadOnlyTarget('prod'), true);
-  assert.equal(isReadOnlyTarget('forge-dev'), false);
-  assert.equal(isReadOnlyTarget('luce-dev'), false);
 });
 
 test('allows only idempotent methods for read-only targets', () => {
@@ -77,18 +70,14 @@ test('rejects unsafe paths, schemes, hosts, fragments, and control characters', 
   }
 });
 
-test('resolves target URLs without leaving the target origin', () => {
+test('resolves prod URLs without leaving the target origin', () => {
   assert.equal(
-    buildTargetUrl('forge-dev', '/', targets),
-    'http://127.0.0.1:3101/',
+    buildTargetUrl('prod', '/', targets),
+    'http://127.0.0.1:3001/',
   );
   assert.equal(
-    buildTargetUrl('forge-dev', '/tasks?x=1', targets),
-    'http://127.0.0.1:3101/tasks?x=1',
-  );
-  assert.equal(
-    buildTargetUrl('luce-dev', '/', targets),
-    'http://dev.thelucelab.com:3101/',
+    buildTargetUrl('prod', '/tasks?x=1', targets),
+    'http://127.0.0.1:3001/tasks?x=1',
   );
   assert.equal(
     buildTargetUrl('prod', '/api/status', targets),
@@ -96,35 +85,20 @@ test('resolves target URLs without leaving the target origin', () => {
   );
 });
 
-test('allows only requests on the session target origin', () => {
-  const allowed: Array<[Target, string]> = [
-    ['forge-dev', 'http://127.0.0.1:3101/'],
-    ['forge-dev', 'http://127.0.0.1:3101/assets/app.js'],
-    ['luce-dev', 'http://dev.thelucelab.com:3101/login'],
-    ['prod', 'http://127.0.0.1:3001/'],
-    ['prod', 'http://127.0.0.1:3001/api/status'],
-  ];
-  for (const [target, url] of allowed) {
-    assert.equal(isAllowedRequestUrl(url, target, targets), true, `${target} ${url}`);
-  }
-
-  const crossTarget: Array<[Target, string]> = [
-    ['forge-dev', 'http://127.0.0.1:3001/'],
-    ['forge-dev', 'http://dev.thelucelab.com:3101/'],
-    ['luce-dev', 'http://127.0.0.1:3001/'],
-    ['luce-dev', 'http://127.0.0.1:3101/'],
-    ['prod', 'http://127.0.0.1:3101/'],
-    ['prod', 'http://dev.thelucelab.com:3101/'],
-  ];
-  for (const [target, url] of crossTarget) {
-    assert.equal(isAllowedRequestUrl(url, target, targets), false, `${target} ${url}`);
+test('allows only requests on the prod target origin', () => {
+  for (const url of [
+    'http://127.0.0.1:3001/',
+    'http://127.0.0.1:3001/assets/app.js',
+    'http://127.0.0.1:3001/api/status',
+  ]) {
+    assert.equal(isAllowedRequestUrl(url, 'prod', targets), true, url);
   }
 
   for (const url of [
+    'http://127.0.0.1:3101/',
     'http://127.0.0.1:3102/',
     'http://127.0.0.1:3002/',
     'http://127.0.0.1:3101.evil.example/',
-    'https://dev.thelucelab.com:3101/',
     'https://127.0.0.1:3001/',
     'http://127.0.0.1:3001.evil.example/',
     'http://evil.example/',
@@ -132,10 +106,10 @@ test('allows only requests on the session target origin', () => {
     'data:text/html,hello',
     'javascript:alert(1)',
     'about:blank',
-    'blob:http://127.0.0.1:3101/id',
+    'blob:http://127.0.0.1:3001/id',
     'not a url',
   ]) {
-    assert.equal(isAllowedRequestUrl(url, 'forge-dev', targets), false, url);
+    assert.equal(isAllowedRequestUrl(url, 'prod', targets), false, url);
   }
 });
 

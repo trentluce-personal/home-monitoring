@@ -118,7 +118,7 @@ class AllowlistTests(unittest.TestCase):
                 helper.validate_unit('agent-host', value, 'status')
 
     def test_rejects_restart_of_read_only_units(self):
-        for unit in ('forge.service', 'forge-dev.service', 'forge-release.service', 'forge-hostops.service', 'forge-browser.service'):
+        for unit in ('forge.service', 'forge-release.service', 'forge-hostops.service', 'forge-browser.service'):
             with self.assertRaises(helper.HelperError) as context:
                 helper.validate_unit('app-host', unit, 'restart')
             self.assertEqual(context.exception.code, 'unit-not-allowed')
@@ -329,13 +329,13 @@ class CommandTests(unittest.TestCase):
         output = '2026-12-11 token=abc123 hello\n'
         with mock.patch.object(helper, 'run_command') as run:
             run.return_value = mock.Mock(returncode=0, stdout=output, stderr='')
-            text, size, truncated = helper.journal_logs('forge-dev.service', 100, '1h')
+            text, size, truncated = helper.journal_logs('forge.service', 100, '1h')
         self.assertIn('[REDACTED]', text)
         self.assertNotIn('abc123', text)
         self.assertFalse(truncated)
         self.assertEqual(size, len(text.encode('utf-8')))
         args = run.call_args.args[0]
-        self.assertEqual(args[:6], ['journalctl', '-u', 'forge-dev.service', '-n', '100', '--since'])
+        self.assertEqual(args[:6], ['journalctl', '-u', 'forge.service', '-n', '100', '--since'])
         self.assertEqual(args[6], '-1h')
 
     def test_logs_maps_since_enum_to_journalctl_argument(self):
@@ -349,25 +349,25 @@ class CommandTests(unittest.TestCase):
         for since, argument in expected.items():
             with mock.patch.object(helper, 'run_command') as run:
                 run.return_value = mock.Mock(returncode=0, stdout='', stderr='')
-                helper.journal_logs('forge-dev.service', 10, since)
+                helper.journal_logs('forge.service', 10, since)
             self.assertEqual(run.call_args.args[0][6], argument)
 
     def test_logs_rejects_invalid_since(self):
         with mock.patch.object(helper, 'run_command') as run:
             with self.assertRaises(helper.HelperError) as context:
-                helper.dispatch(['logs', 'app-host', 'forge-dev.service', '10', '2h'])
+                helper.dispatch(['logs', 'app-host', 'forge.service', '10', '2h'])
         self.assertEqual(context.exception.code, 'invalid-since')
         run.assert_not_called()
 
     def test_restart_revalidates_and_returns_status(self):
-        output = 'Id=forge-mcp-dev.service\nActiveState=active\nSubState=running\n'
+        output = 'Id=forge-mcp.service\nActiveState=active\nSubState=running\n'
         with mock.patch.object(helper, 'run_command') as run:
             run.return_value = mock.Mock(returncode=0, stdout=output, stderr='')
-            result = helper.dispatch(['restart', 'app-host', 'forge-mcp-dev.service'])
+            result = helper.dispatch(['restart', 'app-host', 'forge-mcp.service'])
         self.assertTrue(result['restarted'])
         self.assertEqual(result['status']['ActiveState'], 'active')
         calls = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(calls[0], ['systemctl', 'restart', 'forge-mcp-dev.service'])
+        self.assertEqual(calls[0], ['systemctl', 'restart', 'forge-mcp.service'])
 
     def test_dispatch_rejects_denied_restart_before_running(self):
         with mock.patch.object(helper, 'run_command') as run:

@@ -6,11 +6,8 @@ export type UnitMode = 'status' | 'restart';
 export const STATUS_UNITS: Record<HostName, readonly string[]> = {
   'app-host': [
     'forge.service',
-    'forge-dev.service',
     'forge-mcp.service',
-    'forge-mcp-dev.service',
     'forge-release.service',
-    'forge-agent-host-dev.service',
     'forge-browser.service',
   ],
   'agent-host': [
@@ -21,8 +18,6 @@ export const STATUS_UNITS: Record<HostName, readonly string[]> = {
 
 export const RESTART_UNITS: Record<HostName, readonly string[]> = {
   'app-host': [
-    'forge-mcp-dev.service',
-    'forge-agent-host-dev.service',
     'forge-mcp.service',
   ],
   'agent-host': [

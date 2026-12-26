@@ -8,7 +8,7 @@ const maxSelector = 1024;
 const maxValue = 32 * 1024;
 const sessionPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 
-export const browserTargets = ['forge-dev', 'luce-dev'] as const;
+export const browserTargets = ['prod'] as const;
 export const browserProdTargets = ['prod'] as const;
 export const browserViewports = ['desktop', 'mobile'] as const;
 export const browserColorSchemes = ['light', 'dark'] as const;

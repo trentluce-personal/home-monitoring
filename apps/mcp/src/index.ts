@@ -11,7 +11,7 @@ const port = Number(process.env.PORT ?? '3002');
 function parseBasePath(value: string | undefined): string {
   if (!value) return '';
   if (!value.startsWith('/') || value.endsWith('/') || value.includes('?') || value.includes('#')) {
-    throw new Error(`Invalid MCP_BASE_PATH: ${JSON.stringify(value)}. Use an empty value or a path like "/mcp-dev".`);
+    throw new Error(`Invalid MCP_BASE_PATH: ${JSON.stringify(value)}. Use an empty value or a path like "/mcp".`);
   }
   return value;
 }
@@ -485,17 +485,6 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
-  server.registerTool('release_deploy_dev', {
-    description: 'Deploy a release artifact to the dev environment.',
-    inputSchema: { artifactId: z.string().describe('Artifact id') },
-  }, async ({ artifactId }) => {
-    try {
-      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/deploy-dev', { artifactId }), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
   server.registerTool('release_promote_request', {
     description: 'Request promotion of a release artifact to prod for human approval.',
     inputSchema: {
@@ -519,59 +508,6 @@ function createMcpServer(token: string): McpServer {
   }, async ({ backup, reason }) => {
     try {
       return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/releases/rollback', { backup, reason }), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
-  server.registerTool('dev_status', {
-    description: 'Read dev lifecycle status (dev only, never prod).',
-  }, async () => {
-    try {
-      return text(JSON.stringify(await readJson(token, '/api/agent/dev/status'), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
-  server.registerTool('dev_verify_credential', {
-    description: 'Read the dev-only UI verification account credential (username and password) for signing in to dev targets. Requires browser:use. Never print or log the password; pass it directly to browser_fill.',
-  }, async () => {
-    try {
-      return text(JSON.stringify(await readJson(token, '/api/agent/dev/verify-credential'), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
-  server.registerTool('dev_up', {
-    description: 'Request starting the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
-    inputSchema: { reason: z.string().optional().describe('Reason for starting dev') },
-  }, async ({ reason }) => {
-    try {
-      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/up', { reason }), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
-  server.registerTool('dev_down', {
-    description: 'Request stopping the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
-    inputSchema: { reason: z.string().optional().describe('Reason for stopping dev') },
-  }, async ({ reason }) => {
-    try {
-      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/down', { reason }), null, 2));
-    } catch (error) {
-      return failure(error);
-    }
-  });
-
-  server.registerTool('dev_refresh', {
-    description: 'Request refreshing the dev environment (dev only, never prod). Submits a request for owner approval; nothing runs until approved.',
-    inputSchema: { reason: z.string().optional().describe('Reason for refreshing dev') },
-  }, async ({ reason }) => {
-    try {
-      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/dev/refresh', { reason }), null, 2));
     } catch (error) {
       return failure(error);
     }
@@ -658,9 +594,9 @@ function createMcpServer(token: string): McpServer {
   });
 
   server.registerTool('browser_open', {
-    description: 'Open a browser session against a dev target.',
+    description: 'Open a browser session against the prod target.',
     inputSchema: {
-      target: z.enum(['forge-dev', 'luce-dev']).describe('Dev target to open'),
+      target: z.enum(['prod']).describe('Target to open'),
       path: z.string().optional().describe('Path to open'),
       viewport: z.enum(['desktop', 'mobile']).optional().describe('Viewport preset'),
       colorScheme: z.enum(['light', 'dark']).optional().describe('Preferred color scheme'),

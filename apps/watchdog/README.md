@@ -75,11 +75,13 @@ The tests cover thresholds, state transitions, degraded-JSON parsing, startup
 grace, kill switch, and attribution. They inject probes and never use the
 network.
 
-## Install and run on graph-db (phase 1, dev only)
+## Install and run on graph-db (phase 1, observe-only)
 
 The watchdog runs on `graph-db` (192.168.1.10) so its local Neo4j check is
-direct and its alerts survive an app-host outage. Phase 1 monitors dev only.
-The watchdog is not part of the app release artifact; install it separately.
+direct and its alerts survive an app-host outage. Hosted dev was retired
+(2026-12-23), so these phase-1 instructions target prod only; do not point the
+watchdog at a hosted-dev instance. The watchdog is not part of the app release
+artifact; install it separately.
 
 1. Install Node 24 on `graph-db` (the repo requires Node >= 24.13) and place it
    at `/usr/local/bin/node`.
@@ -111,11 +113,11 @@ The watchdog is not part of the app release artifact; install it separately.
    ```dotenv
    WATCHDOG_ENABLED=on
    WATCHDOG_MODE=observe
-   WATCHDOG_STATUS_URL=https://dev.thelucelab.com/api/status
-   WATCHDOG_STATUS_HOST=dev.thelucelab.com
+   WATCHDOG_STATUS_URL=https://forge.thelucelab.com/api/status
+   WATCHDOG_STATUS_HOST=forge.thelucelab.com
    WATCHDOG_CF_ACCESS_CLIENT_ID=<from Forge secrets>
    WATCHDOG_CF_ACCESS_CLIENT_SECRET=<from Forge secrets>
-   WATCHDOG_NEO4J_URL=http://127.0.0.1:7475/
+   WATCHDOG_NEO4J_URL=http://127.0.0.1:7474/
    WATCHDOG_INTERVAL_MS=60000
    WATCHDOG_TIMEOUT_MS=5000
    WATCHDOG_FAILURE_THRESHOLD=3
@@ -125,8 +127,8 @@ The watchdog is not part of the app release artifact; install it separately.
    WATCHDOG_LOG_FILE=/var/lib/forge-watchdog/watchdog.jsonl
    ```
 
-   Dev Neo4j listens on `7475`; prod Neo4j listens on `7474`. Use `7475` for the
-   dev app and do not point phase 1 at prod.
+   Prod Neo4j listens on `7474`. Phase 1 is observe-only; enable it on prod only
+   with owner approval.
 
 5. Install and start the unit:
 
@@ -154,7 +156,7 @@ The watchdog is not part of the app release artifact; install it separately.
 ### Docker alternative
 
 If Node is not installed on `graph-db`, run the built app in a Node 24 container
-with `--network host` (Linux) so `127.0.0.1:7474/7475` resolves to the host
+with `--network host` (Linux) so `127.0.0.1:7474` resolves to the host
 Neo4j. The same env file and kill-switch file apply.
 
 ## Phase 2 (not implemented)

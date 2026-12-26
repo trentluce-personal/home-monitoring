@@ -25,7 +25,7 @@ test('requires a status URL when enabled', () => {
 test('parses enabled config and thresholds', () => {
   const config = loadWatchdogConfig({
     WATCHDOG_ENABLED: 'true',
-    WATCHDOG_STATUS_URL: 'https://dev.thelucelab.com/api/status',
+    WATCHDOG_STATUS_URL: 'https://forge.example.com/api/status',
     WATCHDOG_INTERVAL_MS: '30000',
     WATCHDOG_TIMEOUT_MS: '4000',
     WATCHDOG_FAILURE_THRESHOLD: '4',
@@ -35,7 +35,7 @@ test('parses enabled config and thresholds', () => {
     WATCHDOG_LOG_FILE: '/var/lib/forge-watchdog/watchdog.jsonl',
   });
   assert.equal(config.enabled, true);
-  assert.equal(config.statusUrl, 'https://dev.thelucelab.com/api/status');
+  assert.equal(config.statusUrl, 'https://forge.example.com/api/status');
   assert.equal(config.intervalMs, 30_000);
   assert.equal(config.timeoutMs, 4_000);
   assert.equal(config.failureThreshold, 4);
