@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
-import { Activity, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, Plus, Search, Tag } from 'lucide-react';
+import { Activity, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, Palette, Plus, Search, Tag } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { statuses, type Project, type Task, type Workspace } from '../types';
+import { useAuth } from './AuthGate';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import './CommandPalette.css';
@@ -25,8 +26,10 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
   onNewProject: () => void;
   onManageTags: () => void;
 }) {
+  const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const canViewGallery = user?.role === 'owner' || user?.role === 'admin';
 
   const commands = useMemo<Command[]>(() => {
     const navigation: [Workspace, string, LucideIcon][] = [
@@ -35,6 +38,7 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
       ['monitor', 'Monitoring', Activity],
       ['vault', 'Secrets', KeyRound],
     ];
+    if (canViewGallery) navigation.push(['gallery', 'UI/UX Gallery', Palette]);
     const items: Command[] = navigation.map(([workspace, label, icon]) => ({
       id: `go-${workspace}`,
       label: `Go to ${label}`,
@@ -70,7 +74,7 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
     return value
       ? items.filter(item => `${item.label}\n${item.keywords}`.toLocaleLowerCase().includes(value))
       : items;
-  }, [onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
+  }, [canViewGallery, onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
 
   useEffect(() => {
     setActiveIndex(0);
