@@ -36,6 +36,7 @@ try {
   const dev = spawn(process.execPath, ['scripts/dev.mjs'], {
     cwd: root,
     stdio: 'inherit',
+    windowsHide: true,
     env: {
       ...env,
       BACKLOG_STORE: 'neo4j',
@@ -54,6 +55,7 @@ try {
   const luce = spawn(process.execPath, ['scripts/luce-dev.mjs'], {
     cwd: root,
     stdio: 'inherit',
+    windowsHide: true,
     env: {
       ...env,
       OFFLINE_LUCE_PORT: String(lucePort),

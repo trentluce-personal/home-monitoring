@@ -30,7 +30,7 @@ async function terminate(child) {
     }, 5000);
     child.once('exit', finish);
     if (process.platform === 'win32') {
-      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
       killer.on('error', () => child.kill());
     } else child.kill('SIGTERM');
   });
@@ -49,7 +49,7 @@ async function stop(code = 0) {
 }
 
 function launch(args, options = {}) {
-  const child = spawn(process.execPath, args, { cwd: root, stdio: 'inherit', ...options });
+  const child = spawn(process.execPath, args, { cwd: root, stdio: 'inherit', windowsHide: true, ...options });
   children.add(child);
   child.on('error', (error) => { console.error(error.message); void stop(1); });
   child.on('exit', (code, signal) => {
