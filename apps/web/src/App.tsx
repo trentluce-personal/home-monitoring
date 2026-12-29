@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
+import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, Palette, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -28,6 +28,7 @@ const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then
 const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').then(module => ({ default: module.ReleasesWorkspace })));
 const HostOpsWorkspace = lazy(() => import('./components/HostOpsWorkspace').then(module => ({ default: module.HostOpsWorkspace })));
 const AdminWorkspace = lazy(() => import('./components/AdminWorkspace').then(module => ({ default: module.AdminWorkspace })));
+const UiUxGallery = lazy(() => import('./components/UiUxGallery').then(module => ({ default: module.UiUxGallery })));
 
 type Editor = { kind: 'project'; project?: Project } | { kind: 'task'; task: Task; initialStatus?: never } | { kind: 'task'; task?: never; initialStatus: Status } | null;
 type Deletion = { kind: 'project'; project: Project } | { kind: 'task'; task: Task } | { kind: 'tag'; tag: Tag; usage: number } | null;
@@ -67,6 +68,7 @@ export function App() {
   const [hostopsVisited, setHostopsVisited] = useState(false);
   const [monitorVisited, setMonitorVisited] = useState(false);
   const [adminVisited, setAdminVisited] = useState(false);
+  const [galleryVisited, setGalleryVisited] = useState(false);
   const modelPersistence = useModelPersistence();
   const backlogLive = useLive('backlog');
   const modelsLive = useLive('models');
@@ -168,6 +170,7 @@ export function App() {
     releases: 'Releases',
     hostops: 'Host Ops',
     admin: 'Admin',
+    gallery: 'UI/UX Gallery',
   };
   const selectedProject = projects.find(project => project.id === projectId);
   const filtered = Boolean(search.trim()) || status !== 'all' || priority !== 'all' || tagFilter !== 'all';
@@ -209,6 +212,7 @@ export function App() {
   function navigateWorkspace(next: Workspace) {
     if (!editor && !deletion && !modelDialog && !tagManagerOpen && (modelNavigation.current?.canNavigate() ?? true)) {
       if (next === 'data-modeling') setModelingVisited(true);
+      if (next === 'gallery') setGalleryVisited(true);
       setWorkspace(next);
     }
   }
@@ -366,6 +370,7 @@ export function App() {
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'releases' ? 'active' : ''}`} aria-label="Releases" title="Releases" aria-current={workspace === 'releases' ? 'true' : undefined} disabled={navBusy} onClick={() => { setReleasesVisited(true); navigateWorkspace('releases'); }}><Icon icon={Rocket} /><span>Releases</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'hostops' ? 'active' : ''}`} aria-label="Host Ops" title="Host Ops" aria-current={workspace === 'hostops' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHostopsVisited(true); navigateWorkspace('hostops'); }}><Icon icon={Server} /><span>Host Ops</span></button></li>}
+              {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'gallery' ? 'active' : ''}`} aria-label="UI/UX Gallery" title="UI/UX Gallery" aria-current={workspace === 'gallery' ? 'true' : undefined} disabled={navBusy} onClick={() => { setGalleryVisited(true); navigateWorkspace('gallery'); }}><Icon icon={Palette} /><span>UI/UX Gallery</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'admin' ? 'active' : ''}`} aria-label="Admin" title="Admin" aria-current={workspace === 'admin' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAdminVisited(true); navigateWorkspace('admin'); }}><Icon icon={ShieldCheck} /><span>Admin</span></button></li>}
             </ul>
           </nav>
@@ -442,6 +447,11 @@ export function App() {
         {hostopsVisited && <div className="hostops-workspace-shell" hidden={workspace !== 'hostops'}>
           <WorkspaceErrorBoundary name="Host Ops">
             <Suspense fallback={<WorkspaceLoading label="Opening host ops" />}><HostOpsWorkspace active={workspace === 'hostops'} /></Suspense>
+          </WorkspaceErrorBoundary>
+        </div>}
+        {galleryVisited && <div className="ui-ux-gallery-shell" hidden={workspace !== 'gallery'}>
+          <WorkspaceErrorBoundary name="UI/UX Gallery">
+            <Suspense fallback={<WorkspaceLoading label="Opening UI/UX Gallery" />}><UiUxGallery /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {adminVisited && <div className="admin-workspace-shell" hidden={workspace !== 'admin'}>

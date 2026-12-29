@@ -1,0 +1,1073 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-accent="clay">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UI/UX Gallery</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+  body { padding: 24px; max-width: 1280px; margin: 0 auto; }
+  .kit-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; padding-bottom: 16px; border-bottom: 1px solid var(--line2); }
+  .kit-head h1 { flex: 1 1 420px; min-width: 0; font-size: var(--type-display); line-height: var(--lh-display); font-weight: 600; letter-spacing: -0.015em; }
+  .kit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .kit-controls label { display: flex; align-items: center; gap: 6px; font-size: var(--type-small); color: var(--mut); }
+  .kit-controls select { height: 28px; padding: 0 6px; font: inherit; font-size: var(--type-small); color: var(--ink); background: var(--bg); border: 1px solid var(--line2); border-radius: var(--r-sm); }
+  .kit { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
+  .card { border: 1px solid var(--line); border-radius: var(--r-md); padding: 16px; min-width: 0; }
+  .card.span { grid-column: 1 / -1; }
+  .card > .cl { margin-bottom: 8px; }
+  .demo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+  .demo-row:first-of-type { margin-top: 0; }
+  .demo-note { font-size: var(--type-small); color: var(--faint); margin-top: 8px; }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+  .swatch { border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; }
+  .swatch .chip { height: 28px; border-bottom: 1px solid var(--line); }
+  .swatch .meta { padding: 4px 6px; color: var(--mut); font-family: var(--font-mono); font-size: 10px; line-height: 14px; }
+  .app-frame { border: 1px solid var(--line2); border-radius: var(--r-md); overflow: hidden; display: grid; grid-template-columns: 64px minmax(0, 1fr); background: var(--bg); }
+  .app-frame .rail { grid-row: 1 / span 2; }
+  .app-frame .tb { min-width: 0; padding: 0 12px; gap: 6px; }
+  .app-frame .tb .srch { flex: 1 1 140px; min-width: 0; width: auto; max-width: 240px; margin-left: 8px; }
+  .app-frame .tb .tsum { display: none; }
+  @media (min-width: 620px) { .app-frame .tb .tsum { display: inline; } }
+  .app-body { padding: 12px; min-height: 120px; display: flex; flex-direction: column; gap: 8px; }
+  .app-body .cl { margin: 0; }
+  .kind-list { display: grid; gap: 4px; font-size: var(--type-small); color: var(--mut); }
+  .kind-list li { display: flex; gap: 8px; align-items: center; }
+  .reg-demo { border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px 12px; }
+  .reg-demo .need { margin-left: 0; padding-left: 10px; }
+  .reg-demo .grpH a, .reg-demo .rst { background: none; }
+  .led-demo { border: 1px solid var(--line2); border-radius: var(--r-md); padding: 0 12px; overflow-x: auto; }
+  .led-demo .ltabs { min-height: 48px; }
+  .led-demo .pdev { min-height: 56px; }
+  .led-demo .pctl { padding: 12px 0; }
+  .ctl-demo .ctl { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .flag-demo { border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .flag-demo svg { display: block; }
+  .scene text { font-family: var(--font-sans); text-anchor: middle; dominant-baseline: central; }
+  .scene .start { text-anchor: start; }
+  .arm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 12px; align-items: start; }
+  @media (max-width: 760px) { .arm-wrap { grid-template-columns: 1fr; } }
+  .arm-scene { border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--bg); }
+  .arm-scene svg { display: block; width: 100%; height: auto; }
+  .arm-side { display: flex; flex-direction: column; gap: 8px; }
+  .arm-side .ann { min-height: 170px; border: 1px solid var(--line); border-radius: var(--r-md); padding: 10px; }
+  .arm-side .facts { grid-template-columns: repeat(3, 1fr); margin-top: 8px; padding: 6px 0; }
+  .arm-side .facts dt { font-size: 10px; }
+  .arm-side .facts dd { font-size: 12px; }
+  .arm-side h3 { margin: 10px 0 2px; }
+  .m-frame { position: relative; width: 390px; max-width: 100%; height: 720px; border: 1px solid var(--line2); border-radius: 12px; overflow: hidden; background: var(--bg); }
+  .m-frame .m-orbit { height: 230px; display: grid; place-items: center; border-bottom: 1px solid var(--line); color: var(--faint); font-size: 12px; }
+  .m-frame .msum { position: absolute; left: 0; right: 0; bottom: 64px; }
+  .m-frame .mbar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 7; }
+  .m-frame .ms { top: 238px; bottom: 64px; max-height: none; }
+  .m-frame .msum .ih { padding: 0 0 2px; }
+  .m-frame .msum .ih h2 { font-size: 18px; line-height: 24px; }
+  .m-frame .ms .reg { overflow: visible; }
+  .m-frame .ms .need { margin-left: 0; padding-left: 10px; }
+  .m-frame .ms .chips { margin-left: 0; }
+  .m-frame .ms .ap, .m-frame .ms .rj { border-radius: var(--r-sm); }
+  .m-frame .ms .ap { border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent); }
+  .m-frame .ms .rj { border: 1px solid transparent; }
+  .m-frame .ms .devr .btn { flex: 1; justify-content: center; }
+  .m-frame .ms .mh .ibtn { border: 0; }
+  .m-frame .msum .mc button { border: 0; background: none; }
+  .m-frame .msum .wide { border-left: 0; border-right: 0; background: none; }
+  .m-frame .ms .grpH { margin-top: 4px; }
+  .m-frame .ms .pd { height: 56px; }
+  .m-frame .ms .chips button { box-shadow: none; }
+  .m-frame .ms .chips .on { box-shadow: inset 0 0 0 1px var(--line2); }
+  .m-frame .m-orbit svg { display: block; }
+  .kbd-hint { font-size: 11px; color: var(--faint); }
+  @media (max-width: 720px) {
+    .app-frame .tb .srch,
+    .app-frame .tb .grp { display: none; }
+    .led-demo { overflow-x: visible; flex-direction: column; align-items: stretch; gap: 0; }
+    .led-demo .ltabs { min-height: 44px; }
+    .led-demo .pdev { flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 0; }
+    .led-demo .kv { border-left: 0; padding: 0; }
+    .led-demo .dbt { border-left: 0; padding-left: 0; }
+    .led-demo .dbt .btn { min-width: 0; }
+    .led-demo .note { white-space: normal; }
+  }
+  @media (max-width: 600px) {
+    .kit-controls .btn,
+    .kit-controls select,
+    #replay-reveal { min-height: 44px; }
+  }
+  @media (max-width: 480px) {
+    body { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<header class="kit-head">
+  <h1>Warm Steel</h1>
+  <div class="kit-controls">
+    <button class="btn" id="theme-toggle" type="button">Toggle theme</button>
+    <label>Accent
+      <select id="accent-select" aria-label="Accent preset">
+        <option value="clay">clay (Warm Steel)</option>
+        <option value="sea-green">sea-green</option>
+        <option value="brass">brass</option>
+        <option value="ivory">ivory</option>
+        <option value="clay-rose">clay-rose</option>
+        <option value="rust">rust</option>
+      </select>
+    </label>
+    <span class="kbd-hint" id="theme-readout" aria-live="polite">dark · clay</span>
+  </div>
+</header>
+
+<main class="kit">
+  <!-- ── Palette ─────────────────────────────────────────────────────── -->
+  <section class="card" id="palette">
+    <p class="cl">Palette <b>Warm Steel tokens</b></p>
+    <div class="swatches">
+      <div class="swatch"><div class="chip" style="background: var(--bg)"></div><div class="meta">--bg</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--rail)"></div><div class="meta">--rail</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--ink)"></div><div class="meta">--ink</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--mut)"></div><div class="meta">--mut</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--faint)"></div><div class="meta">--faint</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--acc)"></div><div class="meta">--acc</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--ok)"></div><div class="meta">--ok</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--warn)"></div><div class="meta">--warn</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--fail)"></div><div class="meta">--fail</div></div>
+      <div class="swatch"><div class="chip" style="background: var(--acc-soft)"></div><div class="meta">--acc-soft</div></div>
+    </div>
+    <p class="demo-note">Type: caps 10 / meta 11 / small 12 / body 13 / title 15 / display 20 · line heights multiples of 4 · tabular nums. One easing curve: cubic-bezier(.22,.61,.36,1).</p>
+  </section>
+
+  <!-- ── Chrome + rail ───────────────────────────────────────────────── -->
+  <section class="card span" id="chrome">
+    <p class="cl">Chrome <b>topbar + nav rail</b></p>
+    <div class="app-frame">
+      <nav class="rail" aria-label="Workspaces">
+        <span class="logo" aria-hidden="true"><i></i></span>
+        <a href="#chrome" title="Backlog" aria-label="Backlog"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg></a>
+        <a href="#chrome" title="Data Modeling" aria-label="Data Modeling"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="9" r="2.5"/><circle cx="9" cy="18" r="2.5"/><path d="M8.4 6.6l7.2 1.8M6.7 8.4l1.6 7.2"/></svg></a>
+        <a href="#chrome" title="Monitoring" aria-label="Monitoring"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></a>
+        <a href="#chrome" title="Agents" aria-label="Agents"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="10" rx="3"/><path d="M12 8V4.5M9.5 12.5v1.5M14.5 12.5v1.5"/></svg></a>
+        <a href="#chrome" class="on" title="Overview" aria-label="Overview" aria-current="page"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9.5" ry="4.5" transform="rotate(-25 12 12)"/></svg></a>
+        <a href="#chrome" title="Host Ops" aria-label="Host Ops"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="6" rx="1.5"/><rect x="4" y="13" width="16" height="6" rx="1.5"/><path d="M7.5 8h.01M7.5 16h.01"/></svg></a>
+        <span class="grow"></span>
+        <button type="button" data-act="theme" title="Toggle theme" aria-label="Toggle theme"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg></button>
+      </nav>
+      <header class="tb">
+        <h1>Overview</h1>
+        <span class="tsum">2 hosts · 6 apps · 6 links</span>
+        <div class="srch"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><span>Search hosts, apps</span><kbd>/</kbd></div>
+        <span class="grow"></span>
+        <button class="grp" type="button"><i></i><span>app-host</span><b>4</b></button>
+        <button class="grp" type="button"><i></i><span>agent-host</span><b>2</b></button>
+        <button class="ibtn" type="button" data-act="pause" title="Pause or resume orbits" aria-label="Pause or resume orbits"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button>
+        <button class="ibtn" type="button" data-act="reveal" title="Replay reveal" aria-label="Replay reveal"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 10A8 8 0 0 0 5 7.5L4 9M4 4.5V9h4.5M4.5 14A8 8 0 0 0 19 16.5l1-1.5M20 19.5V15h-4.5"/></svg></button>
+        <button class="ibtn" type="button" title="Fit view" aria-label="Fit view"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </header>
+      <div class="app-body">
+        <p class="cl">App body <b>content area</b></p>
+        <ul class="kind-list">
+          <li><span class="kg">D</span> kind glyph <code>.kg</code></li>
+          <li><span class="dot">Healthy</span> status dot</li>
+          <li><span class="kv"><i>Build</i><b class="mono">a1b2c3d4</b></span></li>
+        </ul>
+      </div>
+    </div>
+    <p class="demo-note">Rail 64 px · items 40 × 36 px · topbar 48 px · title 15 px · search 28 px · group chips and icon buttons 28 px. In the mobile frame the rail is omitted and icon targets become 44 px.</p>
+  </section>
+
+  <!-- ── Buttons ─────────────────────────────────────────────────────── -->
+  <section class="card" id="buttons">
+    <p class="cl">Buttons <b>.btn .ibtn .ap .rj .rst .lnk</b></p>
+    <div class="demo-row">
+      <button class="btn" type="button" data-dev="Start"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5l10 6.5-10 6.5z"/></svg><span>Start</span></button>
+      <button class="btn" type="button" data-dev="Stop"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg><span>Stop</span></button>
+      <button class="btn" type="button" data-dev="Refresh"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 10A8 8 0 0 0 5 7.5L4 9M4 4.5V9h4.5M4.5 14A8 8 0 0 0 19 16.5l1-1.5M20 19.5V15h-4.5"/></svg><span>Refresh</span></button>
+      <button class="ibtn" type="button" aria-label="Fit view"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button class="ibtn off" type="button" aria-label="Paused" aria-pressed="true"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button>
+    </div>
+    <div class="demo-row">
+      <button class="ap" type="button">Approve</button>
+      <button class="rj" type="button">Reject</button>
+      <a class="rst" href="#requests" tabindex="0">Reset</a>
+      <button class="lnk" type="button">gateway.service</button>
+      <button class="ib" type="button" aria-label="Close inspector"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+    </div>
+    <p class="demo-note">Dev buttons show a 900 ms busy state (label swap, <code>aria-busy</code>, 0.9 s opacity pulse). Reduced motion resolves immediately.</p>
+  </section>
+
+  <!-- ── Chips, tabs, segmented ──────────────────────────────────────── -->
+  <section class="card" id="chips-tabs">
+    <p class="cl">Chips · tabs · segmented <b>.chips .ltabs .seg</b></p>
+    <div class="chips" role="group" aria-label="Filter demo">
+      <button class="on" type="button">All<b>6</b></button>
+      <button type="button">Hosts<b>2</b></button>
+      <button type="button">Releases<b>3</b></button>
+      <button type="button">Browser<b>1</b></button>
+    </div>
+    <div class="demo-row">
+      <div class="seg" role="group" aria-label="View mode">
+        <button class="on" type="button" aria-pressed="true">Orbit</button>
+        <button type="button" aria-pressed="false">Table</button>
+        <button type="button" aria-pressed="false">Logs</button>
+      </div>
+      <span class="demo-note" id="seg-readout">Selected: Orbit</span>
+    </div>
+    <p class="demo-note">Chips: 24 px tall, 12 px radius, inset 1 px ring on <code>.on</code>; on mobile 44 px tall, radius 6 px. Segmented control uses the same inset-ring language.</p>
+  </section>
+
+  <!-- ── Status ──────────────────────────────────────────────────────── -->
+  <section class="card" id="status">
+    <p class="cl">Status <b>.dot .pill .ist .stt</b></p>
+    <div class="demo-row">
+      <span class="dot">Healthy</span>
+      <span class="dot warn">Degraded</span>
+      <span class="dot fail">Down</span>
+      <span class="pill">active</span>
+      <span class="pill pend">pending</span>
+      <span class="pill warn">rejected</span>
+      <span class="pill fail">failed</span>
+      <span class="ist">healthy</span>
+    </div>
+    <div class="demo-row">
+      <span class="stt approved">approved</span>
+      <span class="stt rejected">rejected</span>
+      <span class="stt failed">failed</span>
+      <span class="stt">succeeded</span>
+    </div>
+    <p class="demo-note">Status colors are earth pigments: ok <code>--ok</code>, warn <code>--warn</code>, fail <code>--fail</code>. Dots are 6 px (pills 5 px).</p>
+  </section>
+
+  <!-- ── Requests register ───────────────────────────────────────────── -->
+  <section class="card" id="requests">
+    <p class="cl">Requests register <b>.reg .pd .dn .kg .grpH</b></p>
+    <div class="reg reg-demo" id="reg" aria-label="Requests"></div>
+    <p class="demo-note">Approve/Reject settles the row (fade + 10 px slide, 200 ms), moves it to History as a new row (240 ms), updates counts and shows Reset. Reduced motion moves it in the same frame.</p>
+  </section>
+
+  <!-- ── Inspector ───────────────────────────────────────────────────── -->
+  <section class="card" id="inspector">
+    <p class="cl">Inspector <b>.ih .facts .conns .apps .logs</b></p>
+    <div class="ann" aria-live="polite">
+      <header class="ih">
+        <svg class="gl" width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M4 18V3l8 3.5L4 10" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="4" cy="18" r="1.6" fill="currentColor"/></svg>
+        <h2>Gateway</h2>
+        <span class="ist">active</span>
+        <button class="ib" type="button" aria-label="Clear selection"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+      </header>
+      <p class="sub">gateway.service · app-host</p>
+      <dl class="facts">
+        <div><dt>Active</dt><dd>active</dd></div>
+        <div><dt>Sub</dt><dd>running</dd></div>
+        <div><dt>Restart</dt><dd>Not allowed</dd></div>
+      </dl>
+      <h3>Connections<b>3</b></h3>
+      <ul class="conns">
+        <li><span class="dir">→</span><button class="lnk" type="button">Release</button><span class="kd">release</span></li>
+        <li><span class="dir">→</span><button class="lnk" type="button">Console</button><span class="kd">browser</span></li>
+        <li><span class="dir">←</span><button class="lnk" type="button">API</button><span class="kd">api</span></li>
+      </ul>
+      <h3>Apps<b>4</b></h3>
+      <ul class="apps">
+        <li><i></i><button class="lnk" type="button">Gateway</button><span class="u">gateway.service</span><span class="t">tier 2</span></li>
+        <li><i></i><button class="lnk" type="button">Release</button><span class="u">release.service</span><span class="t">tier 3</span></li>
+      </ul>
+      <h3>Logs<span class="h3r">last hour · 100 lines</span></h3>
+      <ul class="logs">
+        <li><time>06:18:38</time><i class="lv info">INFO</i><span>listening on :8080</span></li>
+        <li><time>06:17:08</time><i class="lv info">INFO</i><span>health probe ok 14ms</span></li>
+        <li><time>06:13:08</time><i class="lv warn">WARN</i><span>backup job took 1071ms</span></li>
+        <li><time>06:11:38</time><i class="lv info">INFO</i><span>log rotation completed</span></li>
+      </ul>
+    </div>
+    <p class="demo-note"><code>.ann</code> crossfades 120 ms out / 160 ms in on content swap; <code>aria-live="polite"</code> announces the selected body.</p>
+  </section>
+
+  <!-- ── Ledger ──────────────────────────────────────────────────────── -->
+  <section class="card span" id="ledger">
+    <p class="cl">Register / ledger <b>.led .ltabs .kv .pdev .pctl</b></p>
+    <section class="led led-demo" id="ledger-demo">
+      <nav class="ltabs" role="tablist" aria-label="Ledger panels">
+        <button type="button" role="tab" aria-selected="true" data-tab="dev">Dev environment</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="controls">Display</button>
+      </nav>
+      <div class="pdev">
+        <span class="dot">Healthy</span>
+        <span class="kv"><i>Build</i><b class="mono">a1b2c3d4</b></span>
+        <span class="kv"><i>Graph</i><b>connected</b></span>
+        <span class="kv"><i>Units</i><b>4 of 4 active</b></span>
+        <span class="dbt">
+          <button class="btn" type="button" data-dev="Start"><span>Start</span></button>
+          <button class="btn" type="button" data-dev="Stop"><span>Stop</span></button>
+          <button class="btn" type="button" data-dev="Refresh"><span>Refresh</span></button>
+        </span>
+        <span class="grow"></span>
+        <span class="note">polled 06:18:38 · every 15 s</span>
+      </div>
+      <div class="pctl">
+        <div class="ctl">
+          <label class="on" data-set="arrows" role="switch" aria-checked="true" tabindex="0"><span>Arrows</span><i class="sw"></i></label>
+          <label class="on" data-set="run" role="switch" aria-checked="true" tabindex="0"><span>Animate</span><i class="sw"></i></label>
+          <label><span>Node size</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" data-slider="node"><i style="width:50%"></i></i></label>
+          <label><span>Orbit speed</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" data-slider="speed"><i style="width:50%"></i></i></label>
+        </div>
+      </div>
+    </section>
+    <p class="demo-note">Tab swap uses <code>.show-controls</code> on the ledger: panel fade-in 240 ms, tab underline/colour 160 ms. <code>.kv</code> keys are separated by a left divider.</p>
+  </section>
+
+  <!-- ── Switches / sliders ──────────────────────────────────────────── -->
+  <section class="card" id="controls">
+    <p class="cl">Switches &amp; sliders <b>.sw .tr</b></p>
+    <div class="ctl ctl-demo">
+      <label class="on" data-set="arrows" role="switch" aria-checked="true" tabindex="0"><span>Arrows</span><i class="sw"></i></label>
+      <label class="on" data-set="run" role="switch" aria-checked="true" tabindex="0"><span>Animate</span><i class="sw"></i></label>
+      <label><span>Text fade</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" data-slider="fade"><i style="width:30%"></i></i></label>
+      <label><span>Node size</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" data-slider="node"><i style="width:50%"></i></i></label>
+      <label><span>Link thickness</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="28" data-slider="link"><i style="width:28%"></i></i></label>
+      <label><span>Orbit speed</span><i class="tr" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" data-slider="speed"><i style="width:50%"></i></i></label>
+    </div>
+    <p class="demo-note">Switch knob translates 12 px over 160 ms; slider thumb uses a <code>--bg</code> fill with a 1.25 px ink ring. Arrows/Animate and the sliders drive the armillary demo below.</p>
+  </section>
+
+  <!-- ── Tooltip / flag / leader ─────────────────────────────────────── -->
+  <section class="card" id="flag">
+    <p class="cl">Tooltip · annotation · flag / leader <b>.tip .lead .ann</b></p>
+    <div class="flag-demo">
+      <svg class="scene" width="260" height="92" viewBox="0 0 260 92" role="img" aria-label="Flag and leader sample">
+        <circle class="mcut" cx="60" cy="60" r="9" fill="var(--bg)"/>
+        <circle class="moon sel" cx="60" cy="60" r="6"/>
+        <circle class="mi" cx="60" cy="60" r="2.5" fill="var(--acc)"/>
+        <path class="lead" d="M64 56L78 44M78 44L70 44L74 51Z"/>
+        <path class="hsel" d="M84 60A24 24 0 1 1 108 60" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0" transform="rotate(-90 84 60)"/>
+        <g class="tip on" transform="translate(120 26)">
+          <rect x="0" y="0" width="126" height="22" rx="3"/>
+          <text class="start" x="8" y="11">gateway · active</text>
+        </g>
+      </svg>
+      <div class="ann">
+        <p class="cl">Annotation</p>
+        <p class="sub" style="margin-left:0">crossfade 120 ms out / 160 ms in</p>
+      </div>
+    </div>
+    <p class="demo-note">The flag is a <code>.lead</code> path: radial pole from the moon rim plus a pennant drawn from the tip back. It never flips sides and travels rigidly with the moon. <code>.tip</code> is a 22 px rect with 11 px mono text.</p>
+  </section>
+
+  <!-- ── Motion + armillary ──────────────────────────────────────────── -->
+  <section class="card span" id="motion">
+    <p class="cl">Motion + armillary <b>orbit · selection · reveal</b></p>
+    <div class="demo-row">
+      <button class="btn" type="button" id="replay-reveal">Replay reveal</button>
+      <button class="btn" type="button" id="crossfade-theme">Theme crossfade</button>
+      <button class="btn" type="button" id="approve-first">Approve first request</button>
+      <button class="btn" type="button" id="clear-selection">Clear selection</button>
+      <span class="demo-note" id="motion-readout">easing cubic-bezier(.22,.61,.36,1) · UI 160 ms · panel 240 ms · rise 420 ms · reverse 220 ms · reveal 1200 ms</span>
+    </div>
+    <div class="arm-wrap">
+      <div class="arm-scene" id="arm-scene">
+        <svg class="scene" id="arm-svg" viewBox="0 0 560 360" role="group" aria-label="Armillary demo: 2 hosts, 6 apps, 6 links"></svg>
+      </div>
+      <aside class="arm-side">
+        <div class="ann" id="arm-ann" aria-live="polite"></div>
+        <p class="demo-note">Click a moon (or Tab + Enter/Space) to select it; Esc clears. Orbit is rigid at 240 s; selected links draw on inside a clip circle and travel at 2.6 px/s. Reduced motion freezes the orbit and applies selection instantly.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ── Mobile ──────────────────────────────────────────────────────── -->
+  <section class="card span" id="mobile">
+    <p class="cl">Mobile <b>sheet · bottom summary · 44 px targets</b></p>
+    <div class="m-frame mobile" id="m-frame">
+      <header class="tb">
+        <button class="ibtn" type="button" aria-label="Menu"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <h1>Overview</h1>
+        <span class="grow"></span>
+        <button class="ibtn" type="button" aria-label="Search"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+        <button class="ibtn" type="button" aria-label="Pause orbits"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button>
+        <button class="ibtn" type="button" data-act="theme" aria-label="Theme"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg></button>
+      </header>
+      <div class="m-orbit" aria-hidden="true">
+        <svg width="200" height="150" viewBox="0 0 200 150">
+          <ellipse cx="100" cy="75" rx="82" ry="30" fill="none" stroke="var(--ink)" stroke-width="0.75" opacity="0.3" transform="rotate(-18 100 75)"/>
+          <ellipse cx="100" cy="75" rx="54" ry="20" fill="none" stroke="var(--ink)" stroke-width="0.75" opacity="0.3" transform="rotate(-18 100 75)"/>
+          <circle cx="100" cy="75" r="12" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/>
+          <circle cx="167" cy="52" r="5" fill="var(--bg)" stroke="var(--acc)" stroke-width="1.25"/>
+          <circle cx="55" cy="96" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.25"/>
+          <circle cx="132" cy="101" r="4" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.25"/>
+          <text x="100" y="136" fill="var(--faint)" font-size="10" text-anchor="middle">orbit scene</text>
+        </svg>
+      </div>
+      <section class="msum" id="msum" aria-label="Selection summary">
+        <header class="ih">
+          <svg class="gl" width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M4 18V3l8 3.5L4 10" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="4" cy="18" r="1.6" fill="currentColor"/></svg>
+          <h2>Gateway</h2>
+          <span class="ist">active</span>
+        </header>
+        <p class="sub">gateway.service · app-host</p>
+        <div class="mc">
+          <button type="button"><i>→</i>Release</button>
+          <button type="button"><i>→</i>Console</button>
+          <button type="button"><i>←</i>API</button>
+          <button type="button"><i>·</i>Agent</button>
+        </div>
+        <button class="wide" type="button"><span>Status, connections and logs</span><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+      </section>
+      <nav class="mbar" aria-label="Mobile actions">
+        <button type="button" data-mact="req">Requests<b id="m-req-count">2</b></button>
+        <button type="button" data-mact="dev"><span class="dot">Dev healthy</span></button>
+        <button type="button" data-mact="controls">Display</button>
+      </nav>
+      <section class="ms m-req" id="m-req" aria-label="Requests and dev environment">
+        <div class="mh">
+          <h2>Requests</h2>
+          <button class="ibtn" type="button" data-mact="close" aria-label="Close"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+        </div>
+        <p class="devm"><span class="mono">a1b2c3d4</span><span>graph connected</span><span>4 of 4 units</span></p>
+        <div class="devr">
+          <button class="btn" type="button"><span>Start</span></button>
+          <button class="btn" type="button"><span>Stop</span></button>
+          <button class="btn" type="button"><span>Refresh</span></button>
+        </div>
+        <div class="reg" id="m-reg">
+          <div class="chips" role="group" aria-label="Mobile request filters">
+            <button class="on" type="button">All</button>
+            <button type="button">Hosts</button>
+            <button type="button">Releases</button>
+          </div>
+          <div class="need">
+            <p class="grpH nd"><b>Needs you</b><span class="ct" id="m-need-count">2</span></p>
+            <ul id="m-req-list">
+              <li class="rw pd" data-mid="1"><i class="kg">D</i><span class="tx"><b>Promote build</b><span class="tg">api · v1.4.2</span></span><button class="ap" type="button" data-mrq="ok">Approve</button><button class="rj" type="button" data-mrq="no">Reject</button></li>
+              <li class="rw pd" data-mid="2"><i class="kg">B</i><span class="tx"><b>Open console</b><span class="tg">/console · desktop</span></span><button class="ap" type="button" data-mrq="ok">Approve</button><button class="rj" type="button" data-mrq="no">Reject</button></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </div>
+    <p class="demo-note">Tap Requests in the bottom bar to open the 240 ms sheet (<code>translateY(20px) → 0</code>, opacity 0 → 1); the summary crossfades out while a sheet is open. All targets are ≥ 44 px; Esc or Close hides the sheet. Press feedback uses <code>--acc-soft</code>.</p>
+  </section>
+</main>
+
+<script>
+/* ── Inline mirror of motion.js (file:// blocks ES module imports). ───── */
+const WSM = (() => {
+  const MOTION = { ui: 160, panel: 240, tIn: 420, tOut: 220, tRoute: 460, annOut: 120, reveal: 1200, flow: 2.6, orbit: 240000 };
+  function ease(t) {
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    let lo = 0, hi = 1, s = t;
+    for (let i = 0; i < 10; i++) {
+      s = (lo + hi) / 2;
+      const x = 3 * (1 - s) * (1 - s) * s * 0.22 + 3 * (1 - s) * s * s * 0.36 + s * s * s;
+      if (x < t) lo = s; else hi = s;
+    }
+    return 3 * (1 - s) * (1 - s) * s * 0.61 + 3 * (1 - s) * s * s + s * s * s;
+  }
+  function prefersReducedMotion() {
+    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  function watchReducedMotion(cb) {
+    if (typeof matchMedia !== 'function') return () => {};
+    const mq = matchMedia('(prefers-reduced-motion: reduce)');
+    const h = () => cb(mq.matches);
+    if (mq.addEventListener) mq.addEventListener('change', h); else if (mq.addListener) mq.addListener(h);
+    return () => { if (mq.removeEventListener) mq.removeEventListener('change', h); else if (mq.removeListener) mq.removeListener(h); };
+  }
+  function playReveal(root = document.documentElement, { duration = MOTION.reveal, onDone } = {}) {
+    if (prefersReducedMotion()) { if (onDone) onDone(); return false; }
+    root.classList.remove('intro');
+    void root.offsetWidth;
+    root.classList.add('intro');
+    setTimeout(() => { root.classList.remove('intro'); if (onDone) onDone(); }, duration);
+    return true;
+  }
+  function settleRow(row, state, { delay = 230, onSettled, remove = true } = {}) {
+    if (!row) { if (onSettled) onSettled(state); return Promise.resolve(); }
+    row.dataset.state = state;
+    if (prefersReducedMotion()) { if (remove) row.remove(); if (onSettled) onSettled(state); return Promise.resolve(); }
+    row.classList.add('go');
+    return new Promise((resolve) => {
+      setTimeout(() => { if (remove) row.remove(); if (onSettled) onSettled(state); resolve(); }, delay);
+    });
+  }
+  function crossfadeTheme(apply, { root = document.documentElement, duration = MOTION.panel } = {}) {
+    if (prefersReducedMotion()) { if (apply) apply(); return; }
+    root.classList.add('theming');
+    if (apply) apply();
+    setTimeout(() => root.classList.remove('theming'), duration);
+  }
+  function drawOn(path, ms = MOTION.tIn, { easing = ease } = {}) {
+    if (!path) return Promise.resolve();
+    if (!path.getAttribute('pathLength')) path.setAttribute('pathLength', '1');
+    path.setAttribute('stroke-dasharray', '1');
+    if (prefersReducedMotion() || ms <= 0) { path.setAttribute('stroke-dashoffset', '0'); return Promise.resolve(); }
+    const start = performance.now();
+    path.setAttribute('stroke-dashoffset', '1');
+    return new Promise((resolve) => {
+      const tick = (now) => {
+        const t = Math.min(1, (now - start) / ms);
+        path.setAttribute('stroke-dashoffset', (1 - easing(t)).toFixed(3));
+        if (t < 1) requestAnimationFrame(tick); else resolve();
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+  return { MOTION, ease, prefersReducedMotion, watchReducedMotion, playReveal, settleRow, crossfadeTheme, drawOn };
+})();
+
+/* ── Theme + accent ──────────────────────────────────────────────────── */
+const root = document.documentElement;
+const readout = document.getElementById('theme-readout');
+function updateReadout() {
+  readout.textContent = (root.dataset.theme || 'dark') + ' · ' + (root.dataset.accent || 'clay');
+}
+function toggleTheme() {
+  WSM.crossfadeTheme(() => {
+    root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+    updateReadout();
+  });
+}
+document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
+document.querySelectorAll('[data-act="theme"]').forEach((b) => b.addEventListener('click', toggleTheme));
+const accentSel = document.getElementById('accent-select');
+accentSel.addEventListener('change', () => {
+  WSM.crossfadeTheme(() => { root.dataset.accent = accentSel.value; updateReadout(); });
+});
+updateReadout();
+
+/* ── Generic controls: switches, sliders, tabs, chips, segmented, dev ── */
+function syncSwitch(key, on) {
+  document.querySelectorAll('[data-set="' + key + '"]').forEach((el) => {
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  if (key === 'run') {
+    document.querySelectorAll('[data-act="pause"]').forEach((b) => b.classList.toggle('off', !on));
+  }
+  if (key === 'arrows') {
+    document.getElementById('arm-scene').classList.toggle('no-arr', !on);
+  }
+}
+function toggleSwitch(el) {
+  const key = el.dataset.set;
+  const on = !el.classList.contains('on');
+  syncSwitch(key, on);
+  if (key === 'run') arm.run = on;
+}
+document.querySelectorAll('[data-set]').forEach((el) => {
+  el.addEventListener('click', () => toggleSwitch(el));
+  el.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleSwitch(el); }
+  });
+});
+
+const sliderState = { fade: 30, node: 50, link: 28, speed: 50 };
+function applySlider(kind, pct) {
+  sliderState[kind] = pct;
+  document.querySelectorAll('[data-slider="' + kind + '"]').forEach((el) => {
+    el.setAttribute('aria-valuenow', String(pct));
+    const fill = el.querySelector('i');
+    if (fill) fill.style.width = pct + '%';
+  });
+  if (kind === 'speed') arm.speed = pct / 50;
+  if (kind === 'node') arm.nodeScale = 0.5 + pct / 100;
+  if (kind === 'link') {
+    const w = 0.6 + (pct / 100) * 1.2;
+    const svg = document.getElementById('arm-svg');
+    svg.style.setProperty('--lw-link', w.toFixed(2) + 'px');
+    svg.style.setProperty('--lw-hot', (w + 0.3).toFixed(2) + 'px');
+  }
+  if (kind === 'fade') arm.labelFade = 0.3 + (pct / 100) * 0.7;
+}
+document.querySelectorAll('.tr[role="slider"]').forEach((el) => {
+  const kind = el.dataset.slider;
+  const setFromEvent = (e) => {
+    const r = el.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, Math.round(((e.clientX - r.left) / r.width) * 100)));
+    applySlider(kind, pct);
+  };
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    setFromEvent(e);
+    const move = (ev) => setFromEvent(ev);
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  });
+  el.addEventListener('keydown', (e) => {
+    const cur = Number(el.getAttribute('aria-valuenow') || 0);
+    let next = cur;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = Math.min(100, cur + 5);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = Math.max(0, cur - 5);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = 100;
+    else return;
+    e.preventDefault();
+    applySlider(kind, next);
+  });
+});
+document.querySelectorAll('#chips-tabs .chips button').forEach((b) => {
+  b.addEventListener('click', () => {
+    b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+});
+document.querySelectorAll('.seg button').forEach((b) => {
+  b.addEventListener('click', () => {
+    b.parentElement.querySelectorAll('button').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('on', on);
+      x.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.getElementById('seg-readout').textContent = 'Selected: ' + b.textContent.trim();
+  });
+});
+document.querySelectorAll('#ledger-demo .ltabs button').forEach((b) => {
+  b.addEventListener('click', () => {
+    const led = document.getElementById('ledger-demo');
+    const controls = b.dataset.tab === 'controls';
+    led.classList.toggle('show-controls', controls);
+    led.querySelectorAll('.ltabs button').forEach((x) => x.setAttribute('aria-selected', x === b ? 'true' : 'false'));
+  });
+});
+document.querySelectorAll('[data-dev]').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (b.classList.contains('busy')) return;
+    const sp = b.querySelector('span');
+    if (!sp) return;
+    const was = sp.textContent;
+    b.classList.add('busy');
+    b.setAttribute('aria-busy', 'true');
+    sp.textContent = ({ Start: 'Starting', Stop: 'Stopping', Refresh: 'Refreshing' }[b.dataset.dev] || b.dataset.dev) + '…';
+    setTimeout(() => {
+      b.classList.remove('busy');
+      b.removeAttribute('aria-busy');
+      sp.textContent = was;
+      document.querySelectorAll('#ledger-demo .note').forEach((n) => { n.textContent = 'polled just now · every 15 s'; });
+    }, WSM.prefersReducedMotion() ? 0 : 900);
+  });
+});
+
+/* ── Requests register (working Approve/Reject + History + Reset) ────── */
+const INITIAL_REQS = [
+  { id: 1, kind: 'Deploy', act: 'Promote build', state: 'pending', target: 'api · v1.4.2' },
+  { id: 2, kind: 'Browser', act: 'Open console', state: 'pending', target: '/console · desktop' },
+  { id: 3, kind: 'Host', act: 'Restart service', state: 'pending', target: 'app-host · gateway' },
+  { id: 4, kind: 'Deploy', act: 'Refresh staging', state: 'pending', target: 'staging environment' },
+  { id: 5, kind: 'Browser', act: 'Open console', state: 'succeeded', target: '/console · mobile', when: 'Dec 20 09:00' },
+  { id: 6, kind: 'Host', act: 'Restart service', state: 'succeeded', target: 'agent-host · runtime', when: 'Dec 20 08:00' },
+  { id: 7, kind: 'Deploy', act: 'Deploy staging', state: 'succeeded', target: 'v1.4.2', when: 'Dec 20 03:06' },
+  { id: 8, kind: 'Deploy', act: 'Promote build', state: 'failed', target: 'v1.4.2', when: 'Dec 19 12:00' },
+  { id: 9, kind: 'Host', act: 'Restart service', state: 'rejected', target: 'app-host · api', when: 'Dec 19 10:20' },
+];
+const KIND = { Deploy: 'D', Browser: 'B', Host: 'H' };
+let reqs = INITIAL_REQS.map((r) => ({ ...r }));
+let filt = 'All';
+let dirty = false;
+const regEl = document.getElementById('reg');
+function rowP(r) {
+  return '<li class="rw pd" data-id="' + r.id + '"><i class="kg" title="' + r.kind + '">' + (KIND[r.kind] || '?') + '</i><span class="tx"><b>' + r.act + '</b><span class="tg">' + r.target + '</span></span><button class="ap" type="button" data-rq="ok:' + r.id + '">Approve</button><button class="rj" type="button" data-rq="no:' + r.id + '">Reject</button></li>';
+}
+function rowD(r) {
+  const st = r.state === 'succeeded' ? '' : '<span class="stt ' + r.state + '">' + r.state + '</span>';
+  return '<li class="rw dn' + (r.fresh ? ' new' : '') + '"><time>' + (r.when || '') + '</time><span class="tx"><b>' + r.act + '</b><span class="tg">' + r.target + '</span></span>' + st + '</li>';
+}
+function renderReg() {
+  const f = (r) => filt === 'All' || r.kind === filt;
+  const P = reqs.filter((r) => r.state === 'pending' && f(r));
+  const Dn = reqs.filter((r) => r.state !== 'pending' && f(r));
+  const chips = [['All', 'All'], ['Host', 'Hosts'], ['Deploy', 'Releases'], ['Browser', 'Browser']]
+    .map((c) => '<button type="button" class="' + (filt === c[0] ? 'on' : '') + '" data-rq="f:' + c[0] + '">' + c[1] + '<b>' + reqs.filter((r) => c[0] === 'All' || r.kind === c[0]).length + '</b></button>').join('');
+  regEl.innerHTML =
+    '<p class="cl">Requests' + (dirty ? '<a class="rst" data-rq="reset" tabindex="0">Reset</a>' : '') + '</p>' +
+    '<div class="chips" role="group" aria-label="Request filters">' + chips + '</div>' +
+    '<div class="need"><p class="grpH nd"><b>Needs you</b><span class="ct">' + P.length + '</span></p>' +
+    (P.length ? '<ul>' + P.map(rowP).join('') + '</ul>' : '<p class="nil">Nothing is waiting for you. New requests appear here.</p>') + '</div>' +
+    '<div class="hist"><p class="grpH"><b>History</b><span class="ct">' + Dn.length + '</span></p><ul>' + Dn.slice(0, 5).map(rowD).join('') + '</ul></div>';
+}
+function handleRequest(action, target) {
+  if (action === 'f') { filt = target; renderReg(); return; }
+  if (action === 'reset') { reqs = INITIAL_REQS.map((r) => ({ ...r })); filt = 'All'; dirty = false; renderReg(); return; }
+  if (action === 'ok' || action === 'no') {
+    const id = Number(target);
+    const r = reqs.find((x) => x.id === id);
+    const li = regEl.querySelector('li[data-id="' + id + '"]');
+    if (!r) return;
+    WSM.settleRow(li, action === 'ok' ? 'approved' : 'rejected', {
+      onSettled: (state) => {
+        r.state = state;
+        r.when = 'Dec 24 09:00';
+        r.fresh = true;
+        reqs = [r, ...reqs.filter((x) => x !== r)];
+        dirty = true;
+        renderReg();
+        setTimeout(() => { r.fresh = false; }, 700);
+      },
+    });
+  }
+}
+regEl.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-rq]');
+  if (!t) return;
+  const [k, a] = t.dataset.rq.split(':');
+  handleRequest(k, a);
+});
+regEl.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.rst')) {
+    e.preventDefault();
+    handleRequest('reset', '');
+  }
+});
+renderReg();
+
+/* ── Mobile frame: sheet + summary + 44 px targets ───────────────────── */
+const mFrame = document.getElementById('m-frame');
+const mSheet = document.getElementById('m-req');
+function setSheet(open) {
+  mSheet.classList.toggle('open', open);
+  mFrame.classList.toggle('sheet-open', open);
+}
+document.querySelectorAll('[data-mact]').forEach((b) => {
+  b.addEventListener('click', () => {
+    const act = b.dataset.mact;
+    if (act === 'req' || act === 'dev' || act === 'controls') setSheet(!mSheet.classList.contains('open'));
+    if (act === 'close') setSheet(false);
+  });
+});
+document.getElementById('m-reg').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mrq]');
+  if (!btn) return;
+  const li = btn.closest('li');
+  const ok = btn.dataset.mrq === 'ok';
+  WSM.settleRow(li, ok ? 'approved' : 'rejected', {
+    onSettled: () => {
+      const count = document.querySelectorAll('#m-req-list li').length;
+      document.getElementById('m-req-count').textContent = String(count);
+      document.getElementById('m-need-count').textContent = String(count);
+      if (!count) document.getElementById('m-req-list').innerHTML = '<li class="nil">Nothing is waiting for you.</li>';
+    },
+  });
+});
+
+/* ── Compact armillary: orbit + selection + reveal ───────────────────── */
+const arm = (() => {
+  const W = 560, H = 360, RAD = Math.PI / 180, TAU = Math.PI * 2;
+  const hosts = [
+    { id: 'app-host', label: 'APP-HOST', sub: '4 apps · active', cx: 220, cy: 160, rings: [78, 136, 194], k: 0.6, rot: -18, pr: 14, ax: 28 },
+    { id: 'agent-host', label: 'AGENT-HOST', sub: '2 apps · active', cx: 430, cy: 255, rings: [52], k: 0.6, rot: -18, pr: 10, ax: 16 },
+  ];
+  const moons = [
+    { id: 'api', name: 'api', host: 0, ring: 0, a: 290, r: 5 },
+    { id: 'gateway', name: 'gateway', host: 0, ring: 1, a: 210, r: 5 },
+    { id: 'release', name: 'release', host: 0, ring: 2, a: 55, r: 5 },
+    { id: 'console', name: 'console', host: 0, ring: 2, a: 155, r: 5 },
+    { id: 'agent', name: 'agent', host: 1, ring: 0, a: 245, r: 4.5 },
+    { id: 'runtime', name: 'runtime', host: 1, ring: 0, a: 60, r: 4.5 },
+  ];
+  const links = [['api', 'gateway'], ['gateway', 'release'], ['gateway', 'console'], ['release', 'console'], ['api', 'agent'], ['agent', 'runtime']];
+  const svg = document.getElementById('arm-svg');
+  const annEl = document.getElementById('arm-ann');
+  const M = {};
+  hosts.forEach((h) => { h.co = Math.cos(h.rot * RAD); h.si = Math.sin(h.rot * RAD); });
+  const still = WSM.prefersReducedMotion();
+  const state = { cur: null, want: null, p: 0, t: 0, it: 2, run: true, speed: 1, nodeScale: 1, labelFade: 1, flow: 0, looping: false, still };
+
+  function buildSvg() {
+    const parts = hosts.map((h) => {
+      const R = h.rings, last = R[R.length - 1];
+      const back = R.map((r) => '<path class="back dr" pathLength="1" d="M' + (-r) + ' 0A' + r + ' ' + (r * h.k).toFixed(1) + ' 0 0 1 ' + r + ' 0"/>').join('');
+      const front = R.map((r) => '<path class="front dr" pathLength="1" d="M' + (-r) + ' 0A' + r + ' ' + (r * h.k).toFixed(1) + ' 0 0 0 ' + r + ' 0"/>').join('');
+      let ticks = '';
+      for (let a = 0; a < 360; a += 30) {
+        const rad = a * RAD, c = Math.cos(rad), s = Math.sin(rad);
+        ticks += 'M' + (last * c).toFixed(1) + ' ' + (last * h.k * s).toFixed(1) + 'L' + ((last + 6) * c).toFixed(1) + ' ' + ((last + 6) * h.k * s).toFixed(1);
+      }
+      return '<g transform="translate(' + h.cx + ' ' + h.cy + ') rotate(' + h.rot + ')">' +
+        '<g class="rings-back">' + back + '</g>' +
+        '<path class="tick far" d="' + ticks + '"/>' +
+        '<path class="axis" d="M0 ' + (-h.ax) + 'V' + h.ax + 'M-6 ' + h.ax + 'h12M-6 ' + (-h.ax) + 'h12"/>' +
+        '<g class="gs"><circle class="planet" r="' + h.pr + '" style="cursor:default"/><circle class="planet-o" r="' + h.pr + '"/><circle class="hat" cx="' + (-h.pr * 0.3).toFixed(1) + '" cy="' + (-h.pr * 0.4).toFixed(1) + '" r="' + (h.pr * 0.6).toFixed(1) + '"/></g>' +
+        '<g class="rings-front">' + front + '</g>' +
+        '<g class="pivs">' + R.map((r) => '<circle class="piv" cx="' + (-r) + '" r="2"/><circle class="piv" cx="' + r + '" r="2"/>').join('') + '</g>' +
+        '</g>';
+    }).join('');
+    svg.innerHTML =
+      '<defs><clipPath id="arm-clip"><circle id="arm-clipc" r="0"/></clipPath></defs>' +
+      parts +
+      '<g class="links"><g id="arm-cold">' + links.map((l, i) => '<path id="arm-k-' + i + '" class="lk"/>').join('') + '</g>' +
+      '<g id="arm-hot" clip-path="url(#arm-clip)">' + links.map((l, i) => '<path id="arm-h-' + i + '" class="lk hot" style="display:none"/><path id="arm-r-' + i + '" class="arr" d="M-6 -3.4L0 0L-6 3.4" style="display:none"/>').join('') + '</g></g>' +
+      '<path id="arm-lead" class="lead"/>' +
+      '<g class="moons">' + moons.map((m) => '<g id="arm-m-' + m.id + '" data-body="' + m.id + '" tabindex="0" role="button" aria-pressed="false" aria-label="' + m.name + '"><circle class="mcut" r="' + (m.r + 3) + '"/><circle class="moon" r="' + m.r + '"/><circle class="mi" r="' + (m.r * 0.42).toFixed(2) + '"/><circle class="ack" r="' + (m.r + 3) + '" opacity="0"/><circle class="hov" r="' + (m.r + 5) + '"/><circle class="foc" r="' + (m.r + 8) + '"/><circle class="hit" r="14"/></g>').join('') + '</g>' +
+      '<g class="lbs">' + moons.map((m) => '<text id="arm-l-' + m.id + '" class="lb on" data-for="' + m.id + '">' + m.name + '</text>').join('') + '</g>' +
+      '<g class="keyg capg" transform="translate(16 ' + (H - 28) + ')"><text class="hn" y="0">APP-HOST</text><text class="hm" y="16">' + hosts[0].sub + '</text></g>' +
+      '<g class="keyg capg" transform="translate(' + (W - 104) + ' ' + (H - 28) + ')"><text class="hn" y="0">AGENT-HOST</text><text class="hm" y="16">' + hosts[1].sub + '</text></g>';
+    links.forEach((l, i) => {
+      l.base = document.getElementById('arm-k-' + i);
+      l.hot = document.getElementById('arm-h-' + i);
+      l.arr = document.getElementById('arm-r-' + i);
+      l.on = false;
+    });
+    state.lead = document.getElementById('arm-lead');
+    state.clipC = document.getElementById('arm-clipc');
+  }
+  buildSvg();
+  moons.forEach((m, i) => { M[m.id] = m; m.i = i; m.g = document.getElementById('arm-m-' + m.id); m.l = document.getElementById('arm-l-' + m.id); m.ack = m.g.querySelector('.ack'); });
+
+  function pol(s, rho, a) {
+    const x = rho * Math.cos(a), y = rho * s.k * Math.sin(a);
+    return { x: s.cx + x * s.co - y * s.si, y: s.cy + x * s.si + y * s.co };
+  }
+  function conn(id) {
+    const set = new Set();
+    for (const l of links) { if (l[0] === id) set.add(l[1]); if (l[1] === id) set.add(l[0]); }
+    return set;
+  }
+  function apply() {
+    const cn = conn(state.cur);
+    for (const m of moons) {
+      const sel = m.id === state.cur;
+      m.g.classList.toggle('sel', sel);
+      m.g.setAttribute('aria-pressed', sel ? 'true' : 'false');
+      m.l.classList.toggle('sel', sel);
+      m.l.classList.toggle('hot', cn.has(m.id));
+      m.isAck = cn.has(m.id);
+      m.ack.setAttribute('opacity', '0');
+    }
+    for (const l of links) {
+      const on = !!state.cur && (l[0] === state.cur || l[1] === state.cur);
+      l.on = on;
+      l.hot.style.display = on ? '' : 'none';
+      l.arr.style.display = on ? '' : 'none';
+      if (!on) l.hot.setAttribute('d', '');
+    }
+  }
+  function annHTML(id) {
+    if (!id) {
+      return '<header class="ih"><h2>Overview</h2><span class="ist">healthy</span></header><p class="sub">2 hosts · 6 apps · 6 links</p><dl class="facts"><div><dt>Hosts</dt><dd>2</dd></div><div><dt>Apps</dt><dd>6</dd></div><div><dt>Failed</dt><dd>0</dd></div></dl><p class="hint">Select a moon to inspect it.</p>';
+    }
+    const m = M[id], h = hosts[m.host], cn = [...conn(id)];
+    return '<header class="ih"><svg class="gl" width="16" height="20" viewBox="0 0 16 20" aria-hidden="true"><path d="M4 18V3l8 3.5L4 10" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="4" cy="18" r="1.6" fill="currentColor"/></svg><h2>' + m.name + '</h2><span class="ist">active</span></header><p class="sub">' + h.id + ' · ring ' + (m.ring + 1) + '</p><dl class="facts"><div><dt>State</dt><dd>active</dd></div><div><dt>Links</dt><dd>' + cn.length + '</dd></div><div><dt>Host</dt><dd>' + (m.host === 0 ? 'app' : 'agent') + '</dd></div></dl><h3>Connections<b>' + cn.length + '</b></h3><ul class="conns">' + cn.map((c) => '<li><span class="dir">→</span><button class="lnk" type="button" data-arm-sel="' + c + '">' + c + '</button></li>').join('') + '</ul>';
+  }
+  let annTimer = 0;
+  function updateAnn() {
+    const put = () => { annEl.innerHTML = annHTML(state.want); annEl.classList.remove('out'); };
+    if (state.still) { put(); return; }
+    annEl.classList.add('out');
+    clearTimeout(annTimer);
+    annTimer = setTimeout(put, WSM.MOTION.annOut);
+  }
+  function select(id) {
+    id = id || null;
+    if (id === state.want) return;
+    state.want = id;
+    updateAnn();
+    if (state.still) {
+      state.cur = state.want;
+      state.p = state.want ? 1 : 0;
+      apply();
+      draw();
+    }
+  }
+  function draw() {
+    const ph = state.still ? 0 : (state.t / 240) * TAU;
+    const e = WSM.ease(state.p);
+    const P = {};
+    for (const m of moons) {
+      const s = hosts[m.host], a = m.a * RAD + ph, dep = Math.sin(a), sc0 = 1 + 0.2 * dep;
+      const p = P[m.id] = pol(s, s.rings[m.ring], a);
+      p.r = m.r * sc0; p.dep = dep;
+      let sc = sc0;
+      if (state.it < 2) sc *= WSM.ease((state.it - 0.28 - m.i * 0.03) / 0.32);
+      sc *= state.nodeScale;
+      m.g.setAttribute('transform', 'translate(' + p.x.toFixed(2) + ' ' + p.y.toFixed(2) + ') scale(' + sc.toFixed(3) + ')');
+      m.g.setAttribute('opacity', (1 - 0.42 * (1 - dep) / 2).toFixed(3));
+      const dx0 = p.x - s.cx, dy0 = p.y - s.cy, len = Math.hypot(dx0, dy0) || 1, ux = dx0 / len, uy = dy0 / len;
+      const fs = 11, w = m.name.length * fs * 0.56;
+      const ext = Math.abs(ux) * w / 2 + Math.abs(uy) * (fs + 2) / 2;
+      const o = p.r + 7;
+      let lx = p.x + ux * (o + ext), ly = p.y + uy * (o + ext);
+      lx = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, lx));
+      ly = Math.max(fs / 2 + 6, Math.min(H - fs / 2 - 4, ly));
+      m.l.setAttribute('x', lx.toFixed(2));
+      m.l.setAttribute('y', ly.toFixed(2));
+      m.l.style.opacity = state.still ? '' : Math.max(0, Math.min(1, state.labelFade + (1 - state.labelFade) * state.it / 1.2));
+      const rising = state.cur === m.id && state.p < 1 && state.want === state.cur;
+      if (m.isAck) {
+        const ackOp = rising ? Math.sin(Math.PI * state.p) * 0.9 : 0;
+        m.ack.setAttribute('opacity', ackOp.toFixed(2));
+        m.ack.setAttribute('r', (m.r + 3 + 6 * state.p).toFixed(2));
+      } else {
+        m.ack.setAttribute('opacity', '0');
+      }
+    }
+    let reach = 0;
+    const sq = state.cur ? P[state.cur] : null;
+    for (const l of links) {
+      const a = P[l[0]], b = P[l[1]];
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      const ux = dx / d, uy = dy / d;
+      const sx = a.x + ux * (a.r + 4), sy = a.y + uy * (a.r + 4);
+      const ex = b.x - ux * (b.r + 5), ey = b.y - uy * (b.r + 5);
+      const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+      const bend = (l[0] === 'api' && l[1] === 'agent') ? 0.12 : 0.18;
+      const cx = mx - uy * d * bend, cy = my + ux * d * bend;
+      const dAttr = 'M' + sx.toFixed(2) + ' ' + sy.toFixed(2) + 'Q' + cx.toFixed(2) + ' ' + cy.toFixed(2) + ' ' + ex.toFixed(2) + ' ' + ey.toFixed(2);
+      l.base.setAttribute('d', dAttr);
+      if (l.on) {
+        l.hot.setAttribute('d', dAttr);
+        l.hot.setAttribute('stroke-dashoffset', (-state.flow).toFixed(2));
+        const ang = (Math.atan2(ey - cy, ex - cx) / RAD).toFixed(1);
+        l.arr.setAttribute('transform', 'translate(' + ex.toFixed(2) + ' ' + ey.toFixed(2) + ') rotate(' + ang + ')');
+        if (sq) {
+          for (const o of [a, b, { x: cx, y: cy }, { x: mx, y: my }]) reach = Math.max(reach, Math.hypot(o.x - sq.x, o.y - sq.y));
+        }
+      }
+    }
+    if (sq) {
+      const r = state.p >= 1 ? 5000 : e * (reach * 1.12 + 14);
+      state.clipC.setAttribute('cx', sq.x.toFixed(2));
+      state.clipC.setAttribute('cy', sq.y.toFixed(2));
+      state.clipC.setAttribute('r', r.toFixed(2));
+    } else {
+      state.clipC.setAttribute('r', '0');
+    }
+    if (sq && state.p > 0) {
+      const s = hosts[M[state.cur].host];
+      const dx0 = sq.x - s.cx, dy0 = sq.y - s.cy, len = Math.hypot(dx0, dy0) || 1, ux = dx0 / len, uy = dy0 / len;
+      const g0 = sq.r + 3.5, sx = sq.x + ux * g0, sy = sq.y + uy * g0;
+      const pl = 22 * WSM.ease(Math.min(1, state.p * 1.3));
+      const tx = sx + ux * pl, ty = sy + uy * pl;
+      const k = WSM.ease((state.p - 0.45) / 0.55) * 8;
+      state.lead.setAttribute('d', 'M' + sx.toFixed(2) + ' ' + sy.toFixed(2) + 'L' + tx.toFixed(2) + ' ' + ty.toFixed(2) + (k > 0.05 ? 'M' + tx.toFixed(2) + ' ' + ty.toFixed(2) + 'L' + (tx - uy * k - ux * k * 0.5).toFixed(2) + ' ' + (ty + ux * k - uy * k * 0.5).toFixed(2) + 'L' + (tx - ux * k).toFixed(2) + ' ' + (ty - uy * k).toFixed(2) + 'Z' : ''));
+    } else {
+      state.lead.setAttribute('d', '');
+    }
+  }
+  function step(dt) {
+    if (state.it < 1.2) state.it += dt;
+    if (state.run) state.t += dt * state.speed;
+    if (state.cur !== state.want) {
+      state.p -= dt / (WSM.MOTION.tOut / 1000);
+      if (state.p <= 0 || state.cur === null) { state.p = 0; state.cur = state.want; apply(); }
+    } else if (state.cur && state.p < 1) {
+      state.p = Math.min(1, state.p + dt / (WSM.MOTION.tIn / 1000));
+    }
+    if (state.p >= 1 && state.cur && state.run) state.flow += dt * WSM.MOTION.flow;
+    draw();
+  }
+  function loop(now) {
+    if (!state.looping) return;
+    if (!state.last) state.last = now;
+    const dt = Math.min(0.05, Math.max(0, (now - state.last) / 1000));
+    state.last = now;
+    step(dt);
+    requestAnimationFrame(loop);
+  }
+  function start() {
+    if (state.still || state.looping) return;
+    state.looping = true;
+    state.last = 0;
+    requestAnimationFrame(loop);
+  }
+  function stop() { state.looping = false; }
+
+  // Interaction
+  svg.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-body]');
+    if (!b) return;
+    select(b.dataset.body === state.want ? null : b.dataset.body);
+  });
+  svg.addEventListener('keydown', (e) => {
+    const b = e.target.closest('[data-body]');
+    if (b && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      select(b.dataset.body === state.want ? null : b.dataset.body);
+    }
+  });
+  annEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-arm-sel]');
+    if (b) select(b.dataset.armSel);
+  });
+  svg.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') return;
+    const b = e.target.closest('[data-body]');
+    if (!b) return;
+    const id = b.dataset.body;
+    M[id].g.classList.add('hv');
+    M[id].l.classList.add('hv');
+    links.forEach((l) => { if (l[0] === id || l[1] === id) l.base.classList.add('pre'); });
+  });
+  svg.addEventListener('pointerout', (e) => {
+    const b = e.target.closest('[data-body]');
+    if (!b) return;
+    const id = b.dataset.body;
+    M[id].g.classList.remove('hv');
+    M[id].l.classList.remove('hv');
+    links.forEach((l) => { if (l[0] === id || l[1] === id) l.base.classList.remove('pre'); });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (mSheet.classList.contains('open')) { setSheet(false); return; }
+      select(null);
+    }
+  });
+
+  let autoSel = 0;
+  function replay() {
+    if (state.still) return;
+    clearTimeout(autoSel);
+    state.cur = null; state.want = null; state.p = 0; state.it = 0; state.flow = 0;
+    apply(); draw();
+    updateAnn();
+    WSM.playReveal(document.documentElement);
+    autoSel = setTimeout(() => select('gateway'), 720);
+  }
+  function init() {
+    apply();
+    updateAnn();
+    if (state.still) {
+      select('gateway');
+      draw();
+    } else {
+      state.it = 0;
+      WSM.playReveal(document.documentElement);
+      autoSel = setTimeout(() => select('gateway'), 720);
+      draw();
+      start();
+    }
+  }
+  return {
+    init, replay, select, state,
+    get run() { return state.run; },
+    set run(v) { state.run = v; },
+    get speed() { return state.speed; },
+    set speed(v) { state.speed = v; },
+    get nodeScale() { return state.nodeScale; },
+    set nodeScale(v) { state.nodeScale = v; },
+    get labelFade() { return state.labelFade; },
+    set labelFade(v) { state.labelFade = v; },
+    draw,
+  };
+})();
+arm.init();
+applySlider('node', 50);
+applySlider('link', 28);
+applySlider('speed', 50);
+applySlider('fade', 30);
+
+/* ── Motion demo buttons + chrome actions ────────────────────────────── */
+document.getElementById('replay-reveal').addEventListener('click', () => arm.replay());
+document.getElementById('crossfade-theme').addEventListener('click', toggleTheme);
+document.getElementById('clear-selection').addEventListener('click', () => arm.select(null));
+document.getElementById('approve-first').addEventListener('click', () => {
+  const btn = regEl.querySelector('.pd .ap');
+  if (btn) btn.click();
+});
+document.querySelectorAll('[data-act="reveal"]').forEach((b) => b.addEventListener('click', () => arm.replay()));
+document.querySelectorAll('[data-act="pause"]').forEach((b) => b.addEventListener('click', () => {
+  const on = !arm.run;
+  syncSwitch('run', on);
+  arm.run = on;
+}));
+</script>
+</body>
+</html>

@@ -1,0 +1,316 @@
+/*
+ * Warm Steel design tokens
+ * Extracted from the Fleet redesign E5 armillary mock:
+ *   projects/home-monitoring/fleet-redesign/scripts/e5.mjs (DARK/LIGHT, TYPE, LW, MOTION, CSS :root)
+ *   projects/home-monitoring/fleet-redesign/e5-motion-spec.md (§1 tokens/rules, §10 reduced motion)
+ *   projects/home-monitoring/fleet-redesign/scripts/lib.mjs (BASE reset, rail)
+ *
+ * Copy this file into an app (or import it) and drive themes with
+ *   <html data-theme="dark|light" data-accent="clay|sea-green|brass|ivory|clay-rose|rust">
+ * See docs/design/warm-steel/README.md for the token table and contrast ratios.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ── Warm Steel dark palette (e5.mjs:52, 57) ─────────────────────────── */
+  --bg: #131210;
+  --rail: #0e0d0b;
+  --pop: #131210;
+  --ink: #ece6da;
+  --mut: #b7afa2;
+  --faint: #8d867a;
+  --line: rgba(236, 230, 218, 0.1);
+  --line2: rgba(236, 230, 218, 0.2);
+  --acc: #d39f7c;
+  --acc-soft: rgba(236, 230, 218, 0.07);
+  --hot: #d39f7c;
+  --link: #ece6da;
+  --link-o: 0.46;
+  --ok: #a9ba9b;
+  --warn: #d7b46e;
+  --fail: #dc8377;
+  --back: 0.3;
+  --front: 0.9;
+
+  /* ── Typography (e5.mjs:11, 58, 60; e5-motion-spec.md §1) ────────────── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --type-caps: 10px;
+  --type-meta: 11px;
+  --type-small: 12px;
+  --type-body: 13px;
+  --type-title: 15px;
+  --type-display: 20px;
+  --lh-caps: 16px;
+  --lh-meta: 16px;
+  --lh-small: 16px;
+  --lh-body: 20px;
+  --lh-title: 24px;
+  --lh-display: 28px;
+  --track-caps: 0.14em;
+
+  /* ── Line weights (e5.mjs:9) — every drawn stroke uses one of these ──── */
+  --lw-hair: 0.5px;
+  --lw-fine: 0.75px;
+  --lw-rod: 1px;
+  --lw-link: 1.2px;
+  --lw-flag: 1.25px;
+  --lw-moon: 1.25px;
+  --lw-hot: 1.5px;
+  --lw-limb: 1.5px;
+  --lw-near: 1.6px;
+
+  /* ── Spacing (4px base) and radii ────────────────────────────────────── */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --r-xs: 3px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 9px;
+  --r-pill: 999px;
+
+  /* ── Motion (e5.mjs:13; e5-motion-spec.md §1) ────────────────────────── */
+  --e: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --t: 160ms;
+  --tp: 240ms;
+  --t-in: 420ms;
+  --t-out: 220ms;
+  --t-route: 460ms;
+  --t-ann-out: 120ms;
+  --t-reveal: 1200ms;
+  /* JS-consumed flow rate (px per second, e5-engine `flow += dt * 2.6`);
+     not referenced by the shipped CSS keyframes (see `@keyframes flow`). */
+  --flow: 2.6;
+}
+
+/* ── Warm Steel light palette (e5.mjs:53, 57) ──────────────────────────── */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f0e7;
+  --rail: #ebe6da;
+  --pop: #f4f0e7;
+  --ink: #24201a;
+  --mut: #554f47;
+  --faint: #6c665c;
+  --line: rgba(36, 32, 26, 0.13);
+  --line2: rgba(36, 32, 26, 0.27);
+  --acc: #9a4f2d;
+  --acc-soft: rgba(36, 32, 26, 0.07);
+  --hot: #9a4f2d;
+  --link: #24201a;
+  --link-o: 0.6;
+  --ok: #44663e;
+  --warn: #7d5a0c;
+  --fail: #a23a31;
+  --back: 0.46;
+  --front: 0.94;
+}
+
+/*
+ * Accent presets from the earlier Fleet redesign rounds (scripts/ev.mjs:96-103,
+ * b.mjs:33-36, d.mjs:37-40, e.mjs:40-43). They override the accent pair only;
+ * status pigments and the Warm Steel ground stay fixed. `clay` is the default.
+ * Dark values apply under [data-accent]; light values need [data-theme="light"].
+ */
+[data-accent="clay"] {
+  --acc: #d39f7c;
+  --hot: #d39f7c;
+}
+[data-theme="light"][data-accent="clay"] {
+  --acc: #9a4f2d;
+  --hot: #9a4f2d;
+}
+
+[data-accent="sea-green"] {
+  --acc: #8fc1b5;
+  --hot: #8fc1b5;
+}
+[data-theme="light"][data-accent="sea-green"] {
+  --acc: #2f6f66;
+  --hot: #2f6f66;
+}
+
+[data-accent="brass"] {
+  --acc: #c9a66e;
+  --hot: #c9a66e;
+}
+[data-theme="light"][data-accent="brass"] {
+  --acc: #8a5a1c;
+  --hot: #8a5a1c;
+}
+
+[data-accent="ivory"] {
+  --acc: #f6f4ee;
+  --hot: #f6f4ee;
+}
+[data-theme="light"][data-accent="ivory"] {
+  --acc: #0c0d0e;
+  --hot: #0c0d0e;
+}
+
+[data-accent="clay-rose"] {
+  --acc: #d3a088;
+  --hot: #d3a088;
+}
+[data-theme="light"][data-accent="clay-rose"] {
+  --acc: #a2553a;
+  --hot: #a2553a;
+}
+
+[data-accent="rust"] {
+  --acc: #dc9a84;
+  --hot: #dc9a84;
+}
+[data-theme="light"][data-accent="rust"] {
+  --acc: #a6442f;
+  --hot: #a6442f;
+}
+
+/* ── Base reset + typography (lib.mjs:133-141; e5.mjs:60) ─────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  background: var(--bg);
+}
+
+body {
+  color: var(--ink);
+  background: var(--bg);
+  font-size: var(--type-body);
+  line-height: var(--lh-body);
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+ul {
+  list-style: none;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.ic {
+  flex: none;
+  display: block;
+}
+
+.grow {
+  flex: 1;
+}
+
+/* ── Interaction feedback + focus (e5.mjs:61-63; e5-motion-spec.md §6) ── */
+button,
+a,
+label,
+[role="switch"],
+[role="slider"],
+.rail a {
+  transition:
+    background-color var(--t) var(--e),
+    border-color var(--t) var(--e),
+    color var(--t) var(--e),
+    opacity var(--t) var(--e),
+    transform var(--t) var(--e),
+    box-shadow var(--t) var(--e),
+    outline-color var(--t) var(--e);
+}
+
+button,
+label {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+a:focus-visible,
+label:focus-visible,
+[tabindex]:focus-visible {
+  outline: 1.5px solid var(--acc);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+button:active {
+  transform: translateY(0.5px);
+}
+
+/* ── Theme crossfade (e5.mjs:64; e5-engine.mjs:221) ───────────────────── */
+.theming,
+.theming * {
+  transition:
+    background-color var(--tp) var(--e),
+    color var(--tp) var(--e),
+    fill var(--tp) var(--e),
+    stroke var(--tp) var(--e),
+    border-color var(--tp) var(--e) !important;
+}
+
+/* ── Reduced motion (e5.mjs:65; e5-motion-spec.md §10) ────────────────── */
+.still *,
+.h-still *,
+[data-motion="still"] * {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* ── Shared keyframes (e5.mjs:66; lib.mjs:150) ────────────────────────── */
+@keyframes fd {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dr {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes up {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes busy {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -26.4;
+  }
+}
