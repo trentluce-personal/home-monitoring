@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_LUCE_PORT, validatePort } from './luce-dev.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = resolve(root, 'temp', 'offline-stack');
@@ -25,10 +26,12 @@ const neo4jPort = env.OFFLINE_NEO4J_PORT ?? '17687';
 const neo4jHttpPort = env.OFFLINE_NEO4J_HTTP_PORT ?? '17474';
 const appPort = env.PORT ?? '3001';
 const webPort = env.BACKLOG_WEB_PORT ?? '5173';
+const lucePort = validatePort(env.OFFLINE_LUCE_PORT ?? DEFAULT_LUCE_PORT, 'OFFLINE_LUCE_PORT');
 const timeoutMs = parseTimeout(env.OFFLINE_START_TIMEOUT_MS);
 
 const appUrl = `http://127.0.0.1:${appPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
+const luceUrl = `http://127.0.0.1:${lucePort}`;
 const neo4jBoltUrl = `bolt://127.0.0.1:${neo4jPort}`;
 const neo4jBrowserUrl = `http://127.0.0.1:${neo4jHttpPort}`;
 
@@ -111,14 +114,24 @@ async function probeWeb() {
   return { reachable: true, healthy: response.status === 200, status: response.status };
 }
 
+async function probeLuce() {
+  const response = await fetchWithTimeout(`${luceUrl}/login`);
+  if (!response) return { reachable: false, healthy: false, status: null };
+  try {
+    await response.arrayBuffer();
+  } catch {}
+  return { reachable: true, healthy: response.status === 200, status: response.status };
+}
+
 async function checkHealth() {
-  const [app, web] = await Promise.all([probeApp(), probeWeb()]);
-  return { healthy: app.healthy && web.healthy, app, web };
+  const [app, web, luce] = await Promise.all([probeApp(), probeWeb(), probeLuce()]);
+  return { healthy: app.healthy && web.healthy && luce.healthy, app, web, luce };
 }
 
 function printUrls() {
   console.log(`  App:           ${appUrl}`);
   console.log(`  Web:           ${webUrl}`);
+  console.log(`  Luce Lab:      ${luceUrl}`);
   console.log(`  Neo4j bolt:    ${neo4jBoltUrl}`);
   console.log(`  Neo4j browser: ${neo4jBrowserUrl}`);
 }
@@ -225,6 +238,13 @@ async function main() {
   const state = readState();
   const existingPid = readPid(state);
   const stateExists = existsSync(pidPath) || existsSync(statePath);
+  const livePid = existingPid && isProcessAlive(existingPid);
+  if (initial.app.healthy && initial.web.healthy && !initial.luce.healthy && !livePid) {
+    console.error('The Forge app and web server are running, but the Luce Lab proxy is not.');
+    console.error('The running stack was likely started by an older script without the Luce proxy.');
+    console.error('Stop it first (node scripts/offline-stop.mjs / npm run offline:stop), then run offline:start again.');
+    process.exit(1);
+  }
   if (existingPid && isProcessAlive(existingPid)) {
     console.log(`Offline stack process ${existingPid} is already starting; waiting for health...`);
     const waitDeadline = Date.now() + timeoutMs;
@@ -307,12 +327,14 @@ async function main() {
     urls: {
       app: appUrl,
       web: webUrl,
+      luce: luceUrl,
       neo4jBolt: neo4jBoltUrl,
       neo4jBrowser: neo4jBrowserUrl,
     },
     ports: {
       app: Number(appPort),
       web: Number(webPort),
+      luce: lucePort,
       neo4j: Number(neo4jPort),
       neo4jHttp: Number(neo4jHttpPort),
     },

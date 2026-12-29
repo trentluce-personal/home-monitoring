@@ -25,6 +25,10 @@ run = "npm run test:neo4j"
 description = "Build and exercise isolated browser interaction fixtures"
 run = "npm run test:ui"
 
+[tasks."test:offline"]
+description = "Run offline dev stack tests (Luce proxy and internal links)"
+run = "npm run test:offline"
+
 [tasks.offline]
 description = "Start local Neo4j with demo data and the app against it (foreground; terminal only)"
 run = "npm run offline"

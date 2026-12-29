@@ -54,6 +54,7 @@ resolved volume mapping.
 | `mise run build` | `npm run build` |
 | `mise run test` | `npm test` |
 | `mise run test:neo4j` | `npm run test:neo4j` |
+| `mise run test:offline` | `npm run test:offline` |
 | `mise run start` | `npm start` (build first) |
 | `mise run test:startup` | `npm run test:startup` (build first) |
 | `mise run docker:up` | `docker compose up --build -d --wait` |
@@ -213,9 +214,11 @@ demo data without touching production.
 
 ### Detached startup (agents and tool calls)
 
-`offline:start` starts the same stack in the background, waits until the API
-and web server are healthy, and then returns with a summary and URLs. Use this
-in agent sessions and any tool call that must not block:
+`offline:start` starts the same stack in the background, waits until the API,
+web server, and Luce Lab proxy are healthy, and then returns with a summary and
+all URLs (Forge Vite `http://127.0.0.1:5173`, API `http://127.0.0.1:3001`,
+Luce Lab `http://127.0.0.1:5174`, Neo4j `17687`/`17474`). Use this in agent
+sessions and any tool call that must not block:
 
 ```sh
 mise run offline:start
@@ -239,9 +242,12 @@ mise run offline
 
 This starts a local `neo4j:5.26.33` container on `bolt://127.0.0.1:17687`
 (browser `http://127.0.0.1:17474`), seeds demo projects, tags, and tasks, and
-starts the app with `BACKLOG_STORE=neo4j` pointed at that container. It
-overrides the `NEO4J_*` values in `.env`; production credentials are not used.
-Docker must be running; the first run may pull the Neo4j image.
+starts the app with `BACKLOG_STORE=neo4j` pointed at that container. It also
+serves both Forge (Vite `http://127.0.0.1:5173`, API `http://127.0.0.1:3001`)
+and Luce Lab (`http://127.0.0.1:5174`), where the Luce Lab proxy forwards to the
+API with `Host: thelucelab.com` so `site/` is served locally. It overrides the
+`NEO4J_*` values in `.env`; production credentials are not used. Docker must be
+running; the first run may pull the Neo4j image.
 
 Demo nodes are marked `seed: 'offline-demo'` and replaced on each seed; other
 data in the offline volume is preserved. The local default password is
@@ -260,8 +266,9 @@ data in the offline volume is preserved. The local default password is
 
 The offline Neo4j uses ports `17687`/`17474` so it does not collide with the
 home tunnel. Override ports with `OFFLINE_NEO4J_PORT`, `OFFLINE_NEO4J_HTTP_PORT`,
-`PORT`, and `BACKLOG_WEB_PORT`; set `OFFLINE_START_TIMEOUT_MS` to change the
-detached startup timeout (default `120000`).
+`PORT`, `BACKLOG_WEB_PORT`, and `OFFLINE_LUCE_PORT` (default `5174`); set
+`OFFLINE_START_TIMEOUT_MS` to change the detached startup timeout (default
+`120000`).
 
 ## GitHub sign-in
 
@@ -981,6 +988,7 @@ Optional environment variables for the API:
 | `OFFLINE_NEO4J_PORT` | `17687` | Bolt port for the offline Neo4j container |
 | `OFFLINE_NEO4J_HTTP_PORT` | `17474` | Browser port for the offline Neo4j container |
 | `OFFLINE_NEO4J_PASSWORD` | `forge-offline-dev` | Local-only password for the offline Neo4j container |
+| `OFFLINE_LUCE_PORT` | `5174` | Local Luce Lab reverse-proxy port in the offline stack |
 | `PORT` | `3001` | Local API/production frontend port |
 | `BACKLOG_HOST` | `127.0.0.1` | Bind address: `127.0.0.1` for native use; opt-in `0.0.0.0` for the container only; request guards remain loopback-only |
 | `BACKLOG_WEB_PORT` | `5173` | Frontend port when using the root `npm run dev` command |
