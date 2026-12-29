@@ -65,6 +65,15 @@ async function probeWeb(webUrl) {
   return { reachable: true, healthy: response.status === 200, status: response.status };
 }
 
+async function probeLuce(luceUrl) {
+  const response = await fetchWithTimeout(`${luceUrl}/login`);
+  if (!response) return { reachable: false, healthy: false, status: null };
+  try {
+    await response.arrayBuffer();
+  } catch {}
+  return { reachable: true, healthy: response.status === 200, status: response.status };
+}
+
 async function main() {
   const state = readState();
   const pid = readPid(state);
@@ -73,11 +82,15 @@ async function main() {
   const env = process.env;
   const appPort = env.PORT ?? state?.ports?.app ?? '3001';
   const webPort = env.BACKLOG_WEB_PORT ?? state?.ports?.web ?? '5173';
+  const lucePort = env.OFFLINE_LUCE_PORT ?? state?.ports?.luce ?? '5174';
   const appUrl = state?.urls?.app && env.PORT === undefined ? state.urls.app : `http://127.0.0.1:${appPort}`;
   const webUrl = state?.urls?.web && env.BACKLOG_WEB_PORT === undefined ? state.urls.web : `http://127.0.0.1:${webPort}`;
+  const luceUrl = state?.urls?.luce && env.OFFLINE_LUCE_PORT === undefined
+    ? state.urls.luce
+    : `http://127.0.0.1:${lucePort}`;
 
-  const [app, web] = await Promise.all([probeApp(appUrl), probeWeb(webUrl)]);
-  const healthy = app.healthy && web.healthy;
+  const [app, web, luce] = await Promise.all([probeApp(appUrl), probeWeb(webUrl), probeLuce(luceUrl)]);
+  const healthy = app.healthy && web.healthy && luce.healthy;
   const running = alive || healthy;
 
   console.log(`Offline stack: ${running ? 'running' : 'not running'}`);
@@ -87,6 +100,9 @@ async function main() {
   console.log(`  /api/status:  ${app.reachable ? JSON.stringify(app.body) : 'unreachable'}`);
   console.log(
     `  Web:          ${webUrl} (${web.reachable ? `HTTP ${web.status}` : 'unreachable'})`,
+  );
+  console.log(
+    `  Luce Lab:     ${luceUrl} (${luce.reachable ? `HTTP ${luce.status}` : 'unreachable'})`,
   );
   console.log(`  Log:          ${state?.log ?? logPath}`);
   console.log(`  State:        ${statePath}`);

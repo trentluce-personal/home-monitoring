@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_LUCE_PORT, validatePort } from './luce-dev.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = process.env.OFFLINE_NEO4J_PORT ?? '17687';
 const password = process.env.OFFLINE_NEO4J_PASSWORD ?? 'forge-offline-dev';
 const uri = `bolt://127.0.0.1:${port}`;
 const seedOnly = process.argv.includes('--seed');
+const lucePort = validatePort(process.env.OFFLINE_LUCE_PORT ?? DEFAULT_LUCE_PORT, 'OFFLINE_LUCE_PORT');
+const appPort = process.env.PORT ?? '3001';
 const env = {
   ...process.env,
   OFFLINE_NEO4J_PORT: port,
@@ -40,17 +43,48 @@ try {
       NEO4J_USER: 'neo4j',
       NEO4J_PASSWORD: password,
       NEO4J_DATABASE: 'neo4j',
+      PUBLIC_ORIGINS: `http://127.0.0.1:${lucePort}`,
+      PUBLIC_ORIGIN: '',
+      AGENT_ORIGIN: '',
+      PUBLIC_SITE_HOSTS: 'thelucelab.com,www.thelucelab.com',
     },
   });
 
+  console.log(`Starting Luce Lab proxy at http://127.0.0.1:${lucePort} -> http://127.0.0.1:${appPort} (Host: thelucelab.com)…`);
+  const luce = spawn(process.execPath, ['scripts/luce-dev.mjs'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: {
+      ...env,
+      OFFLINE_LUCE_PORT: String(lucePort),
+      PORT: appPort,
+    },
+  });
+
+  let stopping = false;
+  const kill = (child) => {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+  };
   const stop = () => {
-    if (dev.exitCode === null && dev.signalCode === null) dev.kill('SIGTERM');
+    stopping = true;
+    kill(dev);
+    kill(luce);
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+
+  let failed = false;
   dev.on('exit', (code) => {
-    process.exitCode = code ?? 0;
+    if (!stopping) kill(luce);
+    if (!failed) process.exitCode = code ?? 0;
     console.log(`Offline Neo4j is still running at ${uri}. Stop it with npm run offline:down.`);
+  });
+  luce.on('exit', (code, signal) => {
+    if (stopping) return;
+    failed = true;
+    console.error(`Luce Lab proxy exited unexpectedly (${signal ?? code}). Stopping offline development.`);
+    kill(dev);
+    process.exitCode = 1;
   });
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
