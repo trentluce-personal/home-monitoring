@@ -64,26 +64,26 @@ test('UI/UX Gallery renders the kit and supports theme, accent, requests, and re
   await gallery.locator('html.intro').waitFor({ state: 'detached' });
 });
 
-test('UI/UX Gallery is reachable from the command palette and hidden from members', async t => {
+test('UI/UX Gallery is always visible in the Tools nav and command palette for members', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const owner = await galleryFixture(t, browser, { viewport: desktop });
-  await owner.page.goto('https://fixture.invalid');
-  await owner.b('Open command palette').click();
-  await owner.page.getByRole('combobox', { name: 'Search commands' }).fill('UI/UX Gallery');
-  await owner.page.getByRole('option', { name: /Go to UI\/UX Gallery/ }).click();
-  await owner.page.getByRole('heading', { name: 'UI/UX Gallery', exact: true }).waitFor();
-  await owner.page.waitForFunction(() => {
+  const member = await galleryFixture(t, browser, { viewport: desktop, role: 'member' });
+  await member.page.goto('https://fixture.invalid');
+  await member.page.locator('.app-shell').waitFor();
+  const toolsNav = member.page.locator('nav[aria-label="General navigation"] ul.workspace-nav-list').last();
+  const labels = await toolsNav.locator('button.nav-item').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
+  assert.deepEqual(labels, ['Agents', 'Sessions', 'Secrets', 'UI/UX Gallery']);
+  assert.equal(await member.b('UI/UX Gallery').isVisible(), true);
+  await member.b('Open command palette').click();
+  await member.page.getByRole('combobox', { name: 'Search commands' }).fill('UI/UX Gallery');
+  assert.equal(await member.page.getByRole('option', { name: /Go to UI\/UX Gallery/ }).count(), 1);
+  await member.page.getByRole('option', { name: /Go to UI\/UX Gallery/ }).click();
+  await member.page.getByRole('heading', { name: 'UI/UX Gallery', exact: true }).waitFor();
+  await member.page.waitForFunction(() => {
     const iframe = document.querySelector('iframe[title="UI/UX Gallery"]');
     return Boolean(iframe?.contentDocument?.querySelector('#palette .swatch'));
   });
-
-  const member = await galleryFixture(t, browser, { viewport: desktop, role: 'member' });
-  await member.page.goto('https://fixture.invalid');
-  assert.equal(await member.page.getByRole('button', { name: 'UI/UX Gallery', exact: true }).count(), 0);
-  await member.b('Open command palette').click();
-  await member.page.getByRole('combobox', { name: 'Search commands' }).fill('UI/UX Gallery');
-  assert.equal(await member.page.getByRole('option', { name: /UI\/UX Gallery/ }).count(), 0);
+  assert.equal(await member.b('UI/UX Gallery').getAttribute('aria-current'), 'true');
 });
 
 test('UI/UX Gallery fits mobile without horizontal overflow or a second page scroll', async t => {
@@ -120,10 +120,17 @@ test('UI/UX Gallery fits mobile without horizontal overflow or a second page scr
   const member = await galleryFixture(t, browser, { viewport: mobile, role: 'member' });
   await member.page.goto('https://fixture.invalid');
   await member.page.locator('.app-shell').waitFor();
-  assert.equal(await member.page.getByRole('button', { name: 'UI/UX Gallery', exact: true }).count(), 0);
   const menu = member.b('Open navigation');
+  if (await menu.isVisible()) await menu.click();
+  await member.b('UI/UX Gallery').waitFor();
+  await member.b('UI/UX Gallery').click();
+  await member.page.getByRole('heading', { name: 'UI/UX Gallery', exact: true }).waitFor();
+  await member.page.waitForFunction(() => {
+    const iframe = document.querySelector('iframe[title="UI/UX Gallery"]');
+    return Boolean(iframe?.contentDocument?.querySelector('#palette .swatch'));
+  });
   if (await menu.isVisible()) await menu.click();
   await member.b('Open command palette').click();
   await member.page.getByRole('combobox', { name: 'Search commands' }).fill('UI/UX Gallery');
-  assert.equal(await member.page.getByRole('option', { name: /UI\/UX Gallery/ }).count(), 0);
+  assert.equal(await member.page.getByRole('option', { name: /Go to UI\/UX Gallery/ }).count(), 1);
 });
