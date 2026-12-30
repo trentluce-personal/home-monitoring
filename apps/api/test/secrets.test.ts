@@ -219,6 +219,11 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await service.authorize(modelWriter.token, 'read:models');
   await assert.rejects(service.authorize(modelWriter.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
 
+  const configWriter = await service.createToken({ name: 'ConfigWriter', scopes: ['write:config'] });
+  await service.authorize(configWriter.token, 'write:config');
+  await service.authorize(configWriter.token, 'read:config');
+  await assert.rejects(service.authorize(configWriter.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
+
   await service.revokeToken(created.id);
   await assert.rejects(service.validateToken(created.token), (error: unknown) => error instanceof HttpError && error.status === 401);
 
@@ -232,7 +237,7 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await assert.rejects(service.validateToken('fsk_nope'), (error: unknown) => error instanceof HttpError && error.status === 401);
 });
 
-test('default agent tokens carry the full agent scopes except browser:prod and write:models', async (t) => {
+test('default agent tokens carry the full agent scopes except browser:prod, write:models, and write:config', async (t) => {
   const service = new SecretsService(new MemorySecrets(), { keyPath: await keyPath(t) });
   const created = await service.createToken({ name: 'Default' });
   assert.deepEqual(created.scopes, [
@@ -240,6 +245,7 @@ test('default agent tokens carry the full agent scopes except browser:prod and w
     'read:backlog',
     'write:backlog',
     'read:models',
+    'read:config',
     'read:graph',
     'read:release',
     'release:operate',
@@ -251,6 +257,7 @@ test('default agent tokens carry the full agent scopes except browser:prod and w
   assert.deepEqual(created.scopes, [...defaultTokenScopes]);
   assert.ok(!created.scopes.includes('browser:prod'));
   assert.ok(!created.scopes.includes('write:models'));
+  assert.ok(!created.scopes.includes('write:config'));
   for (const scope of created.scopes) {
     await service.authorize(created.token, scope as (typeof defaultTokenScopes)[number]);
   }
@@ -260,6 +267,10 @@ test('default agent tokens carry the full agent scopes except browser:prod and w
   );
   await assert.rejects(
     service.authorize(created.token, 'write:models'),
+    (error: unknown) => error instanceof HttpError && error.status === 403,
+  );
+  await assert.rejects(
+    service.authorize(created.token, 'write:config'),
     (error: unknown) => error instanceof HttpError && error.status === 403,
   );
 });

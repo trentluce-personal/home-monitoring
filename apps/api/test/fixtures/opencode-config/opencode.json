@@ -1,0 +1,93 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "dispatcher",
+  "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "enabled_providers": ["deepinfra"],
+  "disabled_providers": ["github-copilot"],
+  "share": "disabled",
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "tail_turns": 15,
+    "preserve_recent_tokens": 8000,
+    "reserved": 20000
+  },
+  "tool_output": {
+    "max_lines": 1500,
+    "max_bytes": 40960
+  },
+  "plugin": [
+    "./plugin/redact.ts",
+    "./plugin/denial-report.ts",
+    "./plugin/config-hot-reload.ts"
+  ],
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "allow"
+    },
+    "external_directory": {
+      "*": "allow",
+      "**/.ssh/**": "deny",
+      "**/.secrets/**": "deny",
+      "**/.env": "deny",
+      "**/.env.*": "deny",
+      "**/*.pem": "deny"
+    }
+  },
+  "agent": {
+    "build": {
+      "permission": {
+        "read": {
+          "*.png": "deny",
+          "*.jpg": "deny",
+          "*.jpeg": "deny",
+          "*.webp": "deny",
+          "*.gif": "deny"
+        }
+      }
+    },
+    "plan": {
+      "permission": {
+        "read": {
+          "*.png": "deny",
+          "*.jpg": "deny",
+          "*.jpeg": "deny",
+          "*.webp": "deny",
+          "*.gif": "deny"
+        }
+      }
+    },
+    "explore": {
+      "model": "deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731"
+    },
+    "backlog-steward": {
+      "model": "deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731"
+    },
+    "repo-inspector": {
+      "model": "deepinfra/deepseek-ai/DeepSeek-V4-Flash-0731"
+    }
+  },
+  "mcp": {
+    "servers": {
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/readonly",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:GITHUB_MCP_TOKEN}"
+        }
+      },
+      "forge": {
+        "type": "remote",
+        "url": "https://agent.thelucelab.com/mcp",
+        "oauth": false,
+        "headers": {
+          "CF-Access-Client-Id": "{env:FORGE_ACCESS_CLIENT_ID}",
+          "CF-Access-Client-Secret": "{env:FORGE_ACCESS_CLIENT_SECRET}",
+          "Authorization": "Bearer {env:FORGE_AGENT_TOKEN}"
+        }
+      }
+    }
+  }
+}

@@ -12,11 +12,13 @@ import {
   type BacklogEventType,
 } from './backlog-events.ts';
 import { backlogSchemaStatements } from './backlog-schema.ts';
+import { createNeo4jConfigPersistence } from './neo4j-config-store.ts';
 import type { AgentSession, AgentSessionInput, AgentSessionStore, AgentWorkspace, AgentWorkspaceCreate, AgentWorkspacePatch, AgentWorkspaceRepo, AgentWorkspaceStore, BacklogStore, SchemaApplyResult } from './backlog-store.ts';
 import type { GitHubAuthRecord } from './github-auth-store.ts';
 import type { AuthPersistence, ForgeAuthAuditRecord, ForgeRole, ForgeSessionRecord, ForgeUserRecord } from './auth-store.ts';
 import type { CalendarEvent, CalendarEventInput, CalendarStore, CalendarTodo, CalendarTodoInput } from './calendar-store.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
+import type { ConfigPersistence } from './config-store.ts';
 import type { ReleaseAction, ReleaseActorType, ReleaseAuditRecord, ReleasePersistence, ReleaseRequestPatch, ReleaseRequestRecord, ReleaseStatus } from './release-store.ts';
 import type { HostAction, HostActorType, HostAudit, HostPersistence, HostRequest, HostRequestPatch, HostStatus } from './hostops-store.ts';
 import type { BrowserProdAction, BrowserProdActorType, BrowserProdAuditRecord, BrowserProdColorScheme, BrowserProdPersistence, BrowserProdRequestPatch, BrowserProdRequestRecord, BrowserProdStatus, BrowserProdTarget, BrowserProdViewport } from './browser-prod-store.ts';
@@ -43,6 +45,7 @@ export interface Neo4jBacklogStore extends BacklogStore {
   agentSessions: AgentSessionStore;
   ledger: SessionLedgerStore;
   secrets: SecretsPersistence;
+  config: ConfigPersistence;
   release: ReleasePersistence;
   hostops: HostPersistence;
   auth: AuthPersistence;
@@ -1989,6 +1992,8 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
         });
       },
     },
+
+    config: createNeo4jConfigPersistence({ session, run }),
 
     secrets: {
       environments() {

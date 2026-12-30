@@ -17,6 +17,7 @@ import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
+import { ConfigService } from './config-service.ts';
 import { createSharedSecretsSync } from './shared-secrets-sync.ts';
 import { ReleaseService, type ReleaseServiceOptions } from './release.ts';
 import { ReleaseServiceClient } from './release-service.ts';
@@ -421,6 +422,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         canShare,
       })
     : undefined;
+  const config = backlog.config ? new ConfigService(backlog.config) : undefined;
   const sharedSecretsSync = secrets && !canShare
     ? createSharedSecretsSync(secrets, {
         prodApiUrl: env.PROD_API_URL,
@@ -602,6 +604,10 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function requireSecrets() {
     if (!secrets) throw new HttpError(503, 'Secrets require the Neo4j store.');
     return secrets;
+  }
+  function requireConfig() {
+    if (!config) throw new HttpError(503, 'OpenCode config requires the Neo4j store.');
+    return config;
   }
   function hostHeader(request: IncomingMessage): string {
     return String(request.headers.host ?? '');
@@ -1368,6 +1374,41 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const model = await modelStore.read();
         await agentAudit(record, request, 'model.get', null, 1);
         json(response, 200, { model });
+        return;
+      }
+      if (url.pathname === '/api/agent/config' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:config');
+        const bundle = await requireConfig().getConfig();
+        await agentAudit(record, request, 'config.get');
+        json(response, 200, bundle);
+        return;
+      }
+      if (url.pathname === '/api/agent/config' && method === 'PUT') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:config');
+        const replace = url.searchParams.get('replace') === 'true';
+        const result = await requireConfig().updateConfig(await body(request, 4 * 1024 * 1024), { replace });
+        const entityCount = result.counts.agents + result.counts.builtinAgents + result.counts.skills
+          + result.counts.workflows + result.counts.instructions + result.counts.models
+          + result.counts.providers + result.counts.mcpServers;
+        await agentAudit(record, request, 'config.update', null, entityCount);
+        json(response, 200, result);
+        return;
+      }
+      if (url.pathname === '/api/agent/config/assembled' && method === 'GET') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'read:config');
+        const result = await requireConfig().assembled();
+        await agentAudit(record, request, 'config.assembled', null, result.files.length);
+        json(response, 200, result);
+        return;
+      }
+      if (url.pathname === '/api/agent/config/seed' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:config');
+        const result = await requireConfig().seed(await body(request, 4 * 1024 * 1024));
+        const entityCount = result.counts.agents + result.counts.builtinAgents + result.counts.skills
+          + result.counts.workflows + result.counts.instructions + result.counts.models
+          + result.counts.providers + result.counts.mcpServers;
+        await agentAudit(record, request, 'config.seed', null, entityCount);
+        json(response, 200, result);
         return;
       }
       if (url.pathname === '/api/agent/graph/monitor' && method === 'GET') {

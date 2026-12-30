@@ -1,3 +1,5 @@
+import { configSchemaStatements } from './config-schema.ts';
+
 export const backlogSchemaStatements = [
   'CREATE CONSTRAINT `backlog_project_id_unique` IF NOT EXISTS FOR (e:`BacklogProject`) REQUIRE (e.`id`) IS UNIQUE',
   'CREATE CONSTRAINT `backlog_task_id_unique` IF NOT EXISTS FOR (e:`BacklogTask`) REQUIRE (e.`id`) IS UNIQUE',
@@ -75,4 +77,5 @@ export const backlogSchemaStatements = [
   'CREATE RANGE INDEX `host_audit_request_idx` IF NOT EXISTS FOR (a:`HostAudit`) ON (a.`requestId`)',
   'CREATE RANGE INDEX `host_audit_decision_idx` IF NOT EXISTS FOR (a:`HostAudit`) ON (a.`decision`)',
   'CREATE RANGE INDEX `host_audit_risk_idx` IF NOT EXISTS FOR (a:`HostAudit`) ON (a.`riskClass`)',
+  ...configSchemaStatements,
 ] as const;

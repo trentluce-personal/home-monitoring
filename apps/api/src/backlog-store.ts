@@ -3,6 +3,7 @@ import type { GitHubAuthPersistence } from './github-auth-store.ts';
 import type { GraphMonitorResult } from './graph-monitor.ts';
 import type { AuthPersistence } from './auth-store.ts';
 import type { SecretsPersistence } from './secrets-store.ts';
+import type { ConfigPersistence } from './config-store.ts';
 import type { ReleasePersistence } from './release-store.ts';
 import type { HostPersistence } from './hostops-store.ts';
 import type { BrowserProdPersistence } from './browser-prod-store.ts';
@@ -129,6 +130,7 @@ export interface BacklogStore {
   ledger?: SessionLedgerStore;
   githubAuth?: GitHubAuthPersistence;
   secrets?: SecretsPersistence;
+  config?: ConfigPersistence;
   release?: ReleasePersistence;
   hostops?: HostPersistence;
   browserProd?: BrowserProdPersistence;
