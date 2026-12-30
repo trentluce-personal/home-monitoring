@@ -16,12 +16,17 @@ from html.parser import HTMLParser
 
 MUTABLE = ('site/styles.css', 'forge-logo.svg', 'index.html')  # entry last
 ASSET = re.compile(r'assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)\Z')
+GALLERY = re.compile(r'ui-gallery/[A-Za-z0-9_-]+\.(?:html|css|js)\Z')
 ID = re.compile(r'[a-f0-9]{64}\Z')
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def replaceable(name):
+    return name in MUTABLE or GALLERY.fullmatch(name) is not None
 
 
 def digest(data):
@@ -50,7 +55,7 @@ class References(HTMLParser):
 def validate(files):
     require(set(MUTABLE) <= files.keys(), 'incomplete entry, logo or stylesheet')
     for name, data in files.items():
-        require((name in MUTABLE or ASSET.fullmatch(name)) and data,
+        require((replaceable(name) or ASSET.fullmatch(name)) and data,
                 f'unexpected or empty file: {name}')
     refs = References()
     refs.feed(files['index.html'].decode())
@@ -70,15 +75,20 @@ def read_tree(dist, css, legacy_metadata=False):
                     if stream.read(4) == b'\x00\x05\x16\x07':
                         return False  # AppleDouble from legacy tar, never copied or deleted
         return True
-    require({p.name for p in dist.iterdir() if included(p)} == {'assets', 'index.html', 'forge-logo.svg'},
-            'unexpected dist layout')
+    names = {p.name for p in dist.iterdir() if included(p)}
+    base = {'assets', 'index.html', 'forge-logo.svg'}
+    require(names == base or names == base | {'ui-gallery'}, 'unexpected dist layout')
     assets = dist / 'assets'
     require(not assets.is_symlink() and assets.is_dir(), 'unexpected assets directory')
     paths = {p.relative_to(dist).as_posix(): p for p in assets.iterdir() if included(p)}
+    if 'ui-gallery' in names:
+        gallery = dist / 'ui-gallery'
+        require(not gallery.is_symlink() and gallery.is_dir(), 'unexpected ui-gallery directory')
+        paths.update({f'ui-gallery/{p.name}': p for p in gallery.iterdir() if included(p)})
     paths.update({'index.html': dist / 'index.html', 'forge-logo.svg': dist / 'forge-logo.svg',
                   'site/styles.css': css})
     for name, path in paths.items():
-        require((name in MUTABLE or ASSET.fullmatch(name)) and path.is_file()
+        require((replaceable(name) or ASSET.fullmatch(name)) and path.is_file()
                 and not path.is_symlink(), f'unsupported UI file: {name}')
     files = {name: path.read_bytes() for name, path in paths.items()}
     validate(files)
@@ -153,13 +163,19 @@ class Target:
 
     def install(self, files):
         # No rename-over or pruning of old chunks: a cached entry still works.
-        for name in files.keys() - set(MUTABLE):
+        for name in files.keys():
+            if replaceable(name):
+                continue
             path = self.live(name)
             require(not path.exists() or path.read_bytes() == files[name],
                     f'immutable asset collision: {name}')
-        for name in sorted(files.keys() - set(MUTABLE)) + list(MUTABLE):
+        assets = sorted(name for name in files if ASSET.fullmatch(name))
+        mutable = [name for name in MUTABLE if name != 'index.html']
+        gallery = sorted(name for name in files if GALLERY.fullmatch(name))
+        for name in assets + mutable + gallery + ['index.html']:
             path = self.live(name)
             if not path.exists() or path.read_bytes() != files[name]:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 atomic(path, files[name], 0o644, self.store if self.store.is_dir() else None)
 
     def record(self, state):
@@ -193,6 +209,9 @@ class Target:
         if action == 'rollback':
             for name in MUTABLE:
                 require(live[name] == before[name], f'on-disk drift: {name}')
+            live_gallery = {name: data for name, data in live.items() if GALLERY.fullmatch(name)}
+            before_gallery = {name: data for name, data in before.items() if GALLERY.fullmatch(name)}
+            require(live_gallery == before_gallery, 'on-disk drift: ui-gallery')
         else:
             self.check(manifest(before))
         if action == 'verify':
