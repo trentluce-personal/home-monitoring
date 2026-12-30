@@ -1116,11 +1116,20 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         return;
       }
       const secretsTokenMatch = /^\/api\/secrets\/tokens\/([0-9a-f-]{36})$/.exec(url.pathname);
-      if (secretsTokenMatch && method === 'DELETE') {
-        await requireSecrets().deleteToken(secretsTokenMatch[1]!);
-        await requireSecrets().audit({ actor: 'ui', tokenId: secretsTokenMatch[1]!, action: 'token.delete' });
-        json(response, 204);
-        return;
+      if (secretsTokenMatch) {
+        if (method === 'PATCH') {
+          const input = await body(request) as { scopes?: unknown; environmentIds?: unknown };
+          const updated = await requireSecrets().updateToken(secretsTokenMatch[1]!, { scopes: input.scopes, environmentIds: input.environmentIds });
+          await requireSecrets().audit({ actor: 'ui', tokenId: updated.id, action: 'token.scopes.update', detail: updated.scopes.join(' '), keyCount: updated.scopes.length });
+          json(response, 200, { token: updated });
+          return;
+        }
+        if (method === 'DELETE') {
+          await requireSecrets().deleteToken(secretsTokenMatch[1]!);
+          await requireSecrets().audit({ actor: 'ui', tokenId: secretsTokenMatch[1]!, action: 'token.delete' });
+          json(response, 204);
+          return;
+        }
       }
       const secretsRevealMatch = /^\/api\/secrets\/([0-9a-f-]{36})\/reveal$/.exec(url.pathname);
       if (secretsRevealMatch && method === 'GET') {

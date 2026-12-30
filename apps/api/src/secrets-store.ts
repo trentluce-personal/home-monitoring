@@ -41,12 +41,15 @@ export interface SecretAuditRecord {
   environmentId: string | null;
   action: string;
   keyCount: number;
+  detail: string;
   ip: string;
   userAgent: string;
   createdAt: string;
 }
 
 export interface AgentTokenPatch {
+  scopes?: string[];
+  environmentIds?: string[];
   lastUsedAt?: string;
   revokedAt?: string;
 }

@@ -521,6 +521,7 @@ function secretAuditFrom(value: unknown): SecretAuditRecord {
     environmentId: p.environmentId == null ? null : String(p.environmentId),
     action: String(p.action),
     keyCount: Number(p.keyCount ?? 0),
+    detail: p.detail == null ? '' : String(p.detail),
     ip: p.ip == null ? '' : String(p.ip),
     userAgent: p.userAgent == null ? '' : String(p.userAgent),
     createdAt: String(p.createdAt),
@@ -2221,11 +2222,15 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
           try {
             const result = await current.executeWrite(tx => tx.run(`
               MATCH (t:AgentToken {id:$id})
-              SET t.lastUsedAt = coalesce($lastUsedAt, t.lastUsedAt),
+              SET t.scopes = coalesce($scopes, t.scopes),
+                  t.environmentIds = coalesce($environmentIds, t.environmentIds),
+                  t.lastUsedAt = coalesce($lastUsedAt, t.lastUsedAt),
                   t.revokedAt = coalesce($revokedAt, t.revokedAt)
               RETURN t
             `, {
               id: tokenId,
+              scopes: patch.scopes ?? null,
+              environmentIds: patch.environmentIds ?? null,
               lastUsedAt: patch.lastUsedAt ?? null,
               revokedAt: patch.revokedAt ?? null,
             }));
@@ -2254,7 +2259,7 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             await current.executeWrite(tx => tx.run(`
               CREATE (a:SecretAudit {
                 id:$id, actor:$actor, tokenId:$tokenId, environmentId:$environmentId,
-                action:$action, keyCount:$keyCount, ip:$ip, userAgent:$userAgent,
+                action:$action, keyCount:$keyCount, detail:$detail, ip:$ip, userAgent:$userAgent,
                 createdAt:$createdAt
               })
             `, record));

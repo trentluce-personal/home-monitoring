@@ -21,7 +21,7 @@ import { useLive } from '../live';
 import './VaultWorkspace.css';
 import './SecretsWorkspace.css';
 
-type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | null;
+type DialogKind = 'environment' | 'secret' | 'delete-environment' | 'delete-secret' | 'reveal' | 'import' | 'export' | 'tokens' | 'edit-token' | null;
 
 // Keep in sync with defaultTokenScopes in apps/api/src/secrets.ts.
 const allScopes = [
@@ -50,6 +50,23 @@ const sharedSecretKeys = new Set([
 const additionalScopes = [
   { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
   { value: 'write:models', label: 'Write models', description: 'Create and save Forge saved Graph models (includes read:models)' },
+];
+const scopeLabels: Record<string, string> = {
+  'read:secrets': 'Read secrets',
+  'read:backlog': 'Read backlog',
+  'write:backlog': 'Write backlog',
+  'read:models': 'Read models',
+  'read:graph': 'Read graph',
+  'read:release': 'Read releases',
+  'release:operate': 'Operate releases',
+  'read:host': 'Read hosts',
+  'host:operate': 'Operate hosts',
+  'read:browser': 'Read browser',
+  'browser:use': 'Use browser',
+};
+const editScopeOptions = [
+  ...allScopes.map(value => ({ value, label: scopeLabels[value] ?? value, description: '' })),
+  ...additionalScopes,
 ];
 
 function message(cause: unknown, fallback: string) {
@@ -117,6 +134,8 @@ export function SecretsWorkspace() {
   const [tokenSecretKey, setTokenSecretKey] = useState('');
   const [tokenSecretEnvironmentId, setTokenSecretEnvironmentId] = useState('');
   const [tokenSecretKeyEdited, setTokenSecretKeyEdited] = useState(false);
+  const [editingToken, setEditingToken] = useState<AgentToken | null>(null);
+  const [editTokenScopes, setEditTokenScopes] = useState<string[]>([]);
   const valueRef = useRef<HTMLTextAreaElement>(null);
   const live = useLive('secrets');
 
@@ -542,6 +561,37 @@ export function SecretsWorkspace() {
     }
   }
 
+  function openEditToken(token: AgentToken) {
+    setActionError('');
+    setEditingToken(token);
+    setEditTokenScopes([...token.scopes]);
+    setDialog('edit-token');
+  }
+
+  async function saveTokenScopes() {
+    if (busy || !editingToken || editTokenScopes.length === 0) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const result = await secretsApi.updateToken(editingToken.id, { scopes: editTokenScopes });
+      setTokens(current => current.map(item => item.id === result.token.id ? result.token : item));
+      setNotice('Agent token scopes updated.');
+      setDialog('tokens');
+      setEditingToken(null);
+    } catch (cause) {
+      setActionError(message(cause, 'Could not update the token scopes.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancelEditToken() {
+    if (busy) return;
+    setDialog('tokens');
+    setEditingToken(null);
+    setActionError('');
+  }
+
   function closeDialog() {
     if (busy) return;
     setDialog(null);
@@ -862,6 +912,7 @@ export function SecretsWorkspace() {
                     <span className="secrets-token-meta">Last used {formatDate(token.lastUsedAt)}{token.revokedAt ? ' · Revoked' : ''}</span>
                   </div>
                   <div className="secrets-row-actions">
+                    {!token.revokedAt && <button type="button" className="icon-button" aria-label={`Edit scopes for ${token.name}`} title="Edit scopes" onClick={() => openEditToken(token)} disabled={busy}><Icon icon={Pencil} /></button>}
                     {!token.revokedAt && <button type="button" className="icon-button" aria-label={`Revoke ${token.name}`} title="Revoke" onClick={() => void revokeToken(token)} disabled={busy}><Icon icon={ShieldCheck} /></button>}
                     <button type="button" className="icon-button" aria-label={`Delete ${token.name}`} title="Delete" onClick={() => void deleteToken(token)} disabled={busy}><Icon icon={Trash2} /></button>
                   </div>
@@ -872,6 +923,32 @@ export function SecretsWorkspace() {
               <button type="button" className="button secondary" onClick={closeDialog} disabled={busy}>Close</button>
             </div>
           </div>
+        </Dialog>
+      )}
+
+      {dialog === 'edit-token' && editingToken && (
+        <Dialog title="Edit scopes" subtitle={editingToken.name} busy={busy} onClose={cancelEditToken}>
+          <form className="vault-form-fields" onSubmit={event => { event.preventDefault(); void saveTokenScopes(); }}>
+            <fieldset className="secrets-token-environments">
+              <legend>Scopes</legend>
+              {editScopeOptions.map((scope, index) => (
+                <label key={scope.value} title={scope.description || undefined}>
+                  <input
+                    type="checkbox"
+                    data-dialog-initial-focus={index === 0 ? '' : undefined}
+                    checked={editTokenScopes.includes(scope.value)}
+                    onChange={event => setEditTokenScopes(current => event.target.checked ? [...current, scope.value] : current.filter(value => value !== scope.value))}
+                  />
+                  {scope.label} <code>{scope.value}</code>
+                </label>
+              ))}
+            </fieldset>
+            {actionError && <div className="vault-banner error" role="alert"><p>{actionError}</p></div>}
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={cancelEditToken} disabled={busy}>Cancel</button>
+              <button type="submit" className="button primary" disabled={busy || editTokenScopes.length === 0}>{busy ? 'Saving…' : 'Save'}</button>
+            </div>
+          </form>
         </Dialog>
       )}
     </div>

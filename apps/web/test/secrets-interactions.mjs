@@ -66,6 +66,43 @@ test('Prod marks Forge secrets as shared with dev', async t => {
   await b('Close', tokensDialog).click();
 });
 
+test('Agent token scopes can be edited in place', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openSecrets } = await secretsFixture(t, browser, { scene: 'prod' });
+  await openSecrets();
+  await b('Tokens').click();
+  const tokensDialog = page.getByRole('dialog');
+  await tokensDialog.getByRole('heading', { name: 'Agent tokens' }).waitFor();
+
+  const active = tokensDialog.locator('.secrets-token').filter({ hasText: 'Dev agent' });
+  await active.getByText('read:secrets, read:backlog').waitFor();
+  const revoked = tokensDialog.locator('.secrets-token').filter({ hasText: 'Old agent' });
+  assert.equal(await revoked.getByRole('button', { name: 'Edit scopes for Old agent' }).count(), 0);
+
+  await tokensDialog.getByRole('button', { name: 'Edit scopes for Dev agent' }).click();
+  const editDialog = page.getByRole('dialog');
+  await editDialog.getByRole('heading', { name: 'Edit scopes' }).waitFor();
+  assert.equal(await editDialog.getByRole('checkbox', { name: /Read secrets/ }).isChecked(), true);
+  assert.equal(await editDialog.getByRole('checkbox', { name: /Read backlog/ }).isChecked(), true);
+  assert.equal(await editDialog.getByRole('checkbox', { name: /Write models/ }).isChecked(), false);
+
+  await editDialog.getByRole('checkbox', { name: /Read secrets/ }).uncheck();
+  await editDialog.getByRole('checkbox', { name: /Read backlog/ }).uncheck();
+  assert.equal(await editDialog.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true);
+
+  await editDialog.getByRole('checkbox', { name: /Read secrets/ }).check();
+  await editDialog.getByRole('checkbox', { name: /Write models/ }).check();
+  await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+
+  const afterDialog = page.getByRole('dialog');
+  await afterDialog.getByRole('heading', { name: 'Agent tokens' }).waitFor();
+  await page.getByText('Agent token scopes updated.').waitFor();
+  const updated = afterDialog.locator('.secrets-token').filter({ hasText: 'Dev agent' });
+  await updated.getByText('read:secrets, write:models').waitFor();
+  assert.deepEqual(state.updateTokenBodies.at(-1), { id: 'tok-active', scopes: ['read:secrets', 'write:models'] });
+});
+
 test('Dev shows shared copies read-only and syncs from prod', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
