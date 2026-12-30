@@ -29,6 +29,7 @@ const allScopes = [
   'read:backlog',
   'write:backlog',
   'read:models',
+  'read:config',
   'read:graph',
   'read:release',
   'release:operate',
@@ -50,12 +51,14 @@ const sharedSecretKeys = new Set([
 const additionalScopes = [
   { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
   { value: 'write:models', label: 'Write models', description: 'Create and save Forge saved Graph models (includes read:models)' },
+  { value: 'write:config', label: 'Write config', description: 'Edit OpenCode agent, skill, workflow, instruction, model, provider, MCP, and settings config (includes read:config)' },
 ];
 const scopeLabels: Record<string, string> = {
   'read:secrets': 'Read secrets',
   'read:backlog': 'Read backlog',
   'write:backlog': 'Write backlog',
   'read:models': 'Read models',
+  'read:config': 'Read config',
   'read:graph': 'Read graph',
   'read:release': 'Read releases',
   'release:operate': 'Operate releases',

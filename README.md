@@ -506,9 +506,17 @@ portability remains a follow-up.
 Task details includes **Refresh workspace**, which calls the refresh route and
 reports verification failures without hiding the workspace. New agent tokens
 default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
-`read:graph`, `read:release`, `release:operate`, `read:host`, `host:operate`,
-`read:browser`, and `browser:use`; `browser:prod` and `write:models` remain
-explicit opt-ins (`write:models` also satisfies `read:models`).
+`read:config`, `read:graph`, `read:release`, `release:operate`, `read:host`,
+`host:operate`, `read:browser`, and `browser:use`; `browser:prod`,
+`write:models`, and `write:config` remain explicit opt-ins (`write:models` also
+satisfies `read:models`, and `write:config` also satisfies `read:config`).
+
+OpenCode config API: `GET /api/agent/config` and
+`GET /api/agent/config/assembled` require `read:config`; `PUT /api/agent/config`
+and `POST /api/agent/config/seed` require `write:config`. `PUT` upserts the
+bundle and replaces each included entity's child lists (permissions, skill
+links, resources, headers); top-level entities omitted from the bundle are kept
+unless `?replace=true` is passed, which soft-deletes them.
 
 ### Intentional limits
 
