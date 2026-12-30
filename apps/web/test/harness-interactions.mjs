@@ -13,6 +13,13 @@ async function until(predicate, timeout = 5000) {
   }
 }
 
+async function waitForTreeSize(page, expected) {
+  await page.waitForFunction(expected => {
+    const element = document.querySelector('[aria-label="Resize tree"]');
+    return Boolean(element) && Number(element.getAttribute('aria-valuenow')) === expected;
+  }, expected);
+}
+
 test('Harness opens for owner, renders folder tree, edits an agent, and saves with replace=true', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
@@ -361,4 +368,82 @@ test('Harness load failure shows an access denied state', async t => {
   await openHarness();
   await page.getByRole('heading', { name: 'Access denied' }).waitFor();
   await page.getByText('You do not have access to this action.').waitFor();
+});
+
+test('Harness tree sidebar resizes, resets, and persists on desktop', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, openHarness } = await harnessFixture(t, browser);
+  await openHarness();
+
+  const tree = page.locator('.harness-tree');
+  const pane = page.locator('.harness-tree-pane');
+  await tree.waitFor();
+  await pane.waitFor();
+  const handle = page.getByRole('separator', { name: 'Resize tree', exact: true });
+  await handle.waitFor();
+  assert.equal(await handle.getAttribute('aria-orientation'), 'vertical');
+  assert.equal(await handle.getAttribute('aria-valuemin'), '200');
+  assert.equal(await handle.getAttribute('aria-valuemax'), '480');
+  assert.equal(Number(await handle.getAttribute('aria-valuenow')), 278);
+
+  const computedWidth = locator => locator.evaluate(el => parseFloat(getComputedStyle(el).width));
+  assert.ok(Math.abs(await computedWidth(pane) - 278) <= 1, 'tree pane starts at 278px');
+  assert.ok(Math.abs(await computedWidth(tree) - 278) <= 1, 'tree nav starts at 278px');
+
+  const box = await handle.boundingBox();
+  assert.ok(box);
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 60, startY);
+  await page.mouse.up();
+  await page.waitForFunction(() => Number(document.querySelector('[aria-label="Resize tree"]')?.getAttribute('aria-valuenow')) > 278);
+  const dragged = Number(await handle.getAttribute('aria-valuenow'));
+  assert.ok(dragged > 278, `drag widened the tree to ${dragged}px`);
+  await page.waitForFunction(expected => {
+    const element = document.querySelector('.harness-tree-pane');
+    return Boolean(element) && Math.abs(parseFloat(getComputedStyle(element).width) - expected) <= 1;
+  }, dragged);
+
+  await handle.focus();
+  await page.keyboard.press('ArrowRight');
+  const resized = dragged + 20;
+  await waitForTreeSize(page, resized);
+  assert.ok(Math.abs(await computedWidth(tree) - resized) <= 1, 'keyboard resize updates tree width');
+
+  await handle.dblclick();
+  await waitForTreeSize(page, 278);
+  assert.ok(Math.abs(await computedWidth(pane) - 278) <= 1, 'double-click resets to 278px');
+
+  await handle.focus();
+  await page.keyboard.press('ArrowRight');
+  await waitForTreeSize(page, 298);
+  assert.equal(await page.evaluate(() => localStorage.getItem('home-monitoring-panel-harness-tree-size')), '298');
+
+  await openHarness();
+  const reloaded = page.getByRole('separator', { name: 'Resize tree', exact: true });
+  await reloaded.waitFor();
+  assert.equal(Number(await reloaded.getAttribute('aria-valuenow')), 298);
+  await page.waitForFunction(() => {
+    const element = document.querySelector('.harness-tree-pane');
+    return Boolean(element) && Math.abs(parseFloat(getComputedStyle(element).width) - 298) <= 1;
+  });
+});
+
+test('Harness tree sidebar is full width without a resize handle on mobile', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, openHarness } = await harnessFixture(t, browser, { viewport: { width: 390, height: 844 } });
+  await openHarness();
+
+  const tree = page.locator('.harness-tree');
+  const pane = page.locator('.harness-tree-pane');
+  await tree.waitFor();
+  assert.equal(await page.getByRole('separator', { name: 'Resize tree', exact: true }).count(), 0);
+  const paneWidth = await pane.evaluate(el => parseFloat(getComputedStyle(el).width));
+  const treeWidth = await tree.evaluate(el => parseFloat(getComputedStyle(el).width));
+  assert.ok(paneWidth >= 389, `tree pane fills mobile width (${paneWidth})`);
+  assert.ok(treeWidth >= 389, `tree fills mobile width (${treeWidth})`);
 });

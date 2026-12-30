@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Icon } from './Icon';
+import { PanelResizeHandle, useMediaQuery, useResizablePanel } from './useResizablePanel';
 import {
   HarnessApiError,
   harnessApi,
@@ -271,6 +272,16 @@ export function HarnessWorkspace() {
   const [filesError, setFilesError] = useState('');
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
+  const narrow = useMediaQuery('(max-width: 800px)');
+  const treePanel = useResizablePanel({
+    id: 'harness-tree',
+    label: 'tree',
+    defaultSize: Math.round(232 * 1.2),
+    minSize: 200,
+    maxSize: 480,
+    side: 'left',
+    enabled: !narrow,
+  });
 
   const syncSelections = useCallback((next: ConfigBundle) => {
     setSelectedAgentKey(current => next.agents.some(item => item.nameKey === current) ? current : next.agents[0]?.nameKey ?? '');
@@ -1777,7 +1788,8 @@ export function HarnessWorkspace() {
   function renderTree() {
     if (!bundle) return null;
     const itemActive = (next: SectionKey) => pane === 'item' && section === next;
-    return <nav className="harness-tree" aria-label="Harness files">
+    return <div className="harness-tree-pane" style={!narrow ? { width: treePanel.size } : undefined}>
+      <nav className="harness-tree" aria-label="Harness files">
       <ul className="harness-tree-list">
         <li>
           <div className="harness-tree-folder-row">
@@ -1894,7 +1906,9 @@ export function HarnessWorkspace() {
           </button>
         </li>
       </ul>
-    </nav>;
+      </nav>
+      {!narrow && <PanelResizeHandle side="right" separator={treePanel.separatorProps} />}
+    </div>;
   }
 
   function renderSection() {

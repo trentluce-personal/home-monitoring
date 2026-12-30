@@ -298,6 +298,9 @@ export async function harnessFixture(t, browser, {
   const b = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   async function openHarness() {
     await page.goto(origin);
+    await page.locator('.app-shell').waitFor();
+    const menu = page.getByRole('button', { name: 'Open navigation', exact: true });
+    if (await menu.isVisible()) await menu.click();
     await b('Harness').click();
     await page.getByRole('heading', { name: 'Harness', exact: true }).waitFor();
   }

@@ -97,8 +97,17 @@
   min-height: 0;
 }
 
+.harness-tree-pane {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  width: 278px;
+  min-width: 0;
+}
+
 .harness-tree {
-  flex: 0 0 232px;
+  flex: 1 1 278px;
+  width: 100%;
   min-width: 0;
   padding: 10px 8px;
   overflow-y: auto;
@@ -700,6 +709,10 @@
 @media (max-width: 800px) {
   .harness-body {
     flex-direction: column;
+  }
+
+  .harness-tree-pane {
+    width: 100%;
   }
 
   .harness-tree {
