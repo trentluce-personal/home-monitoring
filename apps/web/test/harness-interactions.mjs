@@ -155,6 +155,83 @@ test('Harness adds and removes top-level entities with replace=true', async t =>
   assert.equal(state.putBodies[2].body.models.some(model => model.modelKey === 'deepinfra/model-b'), true);
 });
 
+test('Harness model pickers offer the provider catalog and add Model and Provider nodes', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openHarness } = await harnessFixture(t, browser);
+  await openHarness();
+  assert.ok(state.providerModelsCalls >= 1);
+
+  const flashKey = 'deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017';
+  const qwenKey = 'deepinfra/Qwen/Qwen3-235B-A22B-Instruct-2507';
+  const openaiKey = 'openai/gpt-5';
+  const copilotKey = 'github-copilot/gpt-6.1-sol';
+
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await page.locator(`#harness-default-model option[value="${flashKey}"]`).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#harness-default-model option[value="deepinfra/model-a"]').count(), 1);
+  assert.equal(await page.locator(`#harness-default-model option[value="${qwenKey}"]`).count(), 1);
+  assert.equal(await page.locator(`#harness-default-model option[value="${openaiKey}"]`).count(), 1);
+  assert.equal(await page.locator(`#harness-default-model option[value="${copilotKey}"]`).count(), 0);
+
+  await page.getByLabel('Default model').selectOption(openaiKey);
+  await b('Save').click();
+  await page.locator('.harness-save-state[data-state="saved"]').waitFor();
+  assert.equal(state.putBodies.length, 1);
+  assert.equal(state.putBodies[0].replace, 'true');
+  assert.equal(state.putBodies[0].body.settings.defaultModelKey, openaiKey);
+  const openaiModel = state.putBodies[0].body.models.find(model => model.modelKey === openaiKey);
+  assert.deepEqual(
+    { provider: openaiModel.provider, modelId: openaiModel.modelId, displayName: openaiModel.displayName },
+    { provider: 'openai', modelId: 'gpt-5', displayName: 'GPT-5' },
+  );
+  assert.equal(state.putBodies[0].body.providers.filter(provider => provider.name === 'openai').length, 1);
+  assert.equal(state.putBodies[0].body.providers.find(provider => provider.name === 'openai').displayName, 'OpenAI');
+
+  await page.getByRole('tab', { name: 'Agents', exact: true }).click();
+  await page.locator('.harness-list-panel .harness-list-item').filter({ hasText: 'Dispatcher' }).click();
+  await page.locator(`#harness-agent-model option[value="${flashKey}"]`).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#harness-agent-model option[value=""]').textContent(), 'Default');
+  assert.equal(await page.locator(`#harness-agent-model option[value="${copilotKey}"]`).count(), 0);
+  await page.getByLabel('Agent model').selectOption(qwenKey);
+  await b('Save').click();
+  await until(() => state.putBodies.length === 2);
+  assert.equal(state.putBodies[1].body.agents.find(agent => agent.nameKey === 'dispatcher').modelKey, qwenKey);
+  const qwenModel = state.putBodies[1].body.models.find(model => model.modelKey === qwenKey);
+  assert.deepEqual(
+    { provider: qwenModel.provider, modelId: qwenModel.modelId, displayName: qwenModel.displayName },
+    { provider: 'deepinfra', modelId: 'Qwen/Qwen3-235B-A22B-Instruct-2507', displayName: 'Qwen3 235B A22B Instruct 2507' },
+  );
+  assert.equal(state.putBodies[1].body.providers.filter(provider => provider.name === 'deepinfra').length, 1);
+
+  await page.getByRole('tab', { name: 'Models & Providers', exact: true }).click();
+  await page.getByRole('button', { name: 'New model', exact: true }).click();
+  await page.getByLabel('Catalog model').selectOption(flashKey);
+  assert.equal(await page.getByLabel('Model key').inputValue(), flashKey);
+  assert.equal(await page.getByLabel('Model provider').inputValue(), 'deepinfra');
+  assert.equal(await page.getByLabel('Model id').inputValue(), 'deepseek-ai/DeepSeek-V4.1-Flash-1017');
+  assert.equal(await page.getByLabel('Model display name').inputValue(), 'DeepSeek V4.1 Flash');
+  await b('Save').click();
+  await until(() => state.putBodies.length === 3);
+  assert.equal(state.putBodies[2].replace, 'true');
+  assert.ok(state.putBodies[2].body.models.some(model =>
+    model.modelKey === flashKey
+    && model.provider === 'deepinfra'
+    && model.modelId === 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
+    && model.displayName === 'DeepSeek V4.1 Flash'));
+  assert.equal(state.putBodies[2].body.providers.filter(provider => provider.name === 'deepinfra').length, 1);
+
+  await page.getByRole('button', { name: 'New model', exact: true }).click();
+  await page.getByLabel('Model key').fill('deepinfra/manual-model');
+  await page.getByLabel('Model provider').selectOption('deepinfra');
+  await page.getByLabel('Model id').fill('manual-model');
+  await page.getByLabel('Model display name').fill('Manual Model');
+  await b('Save').click();
+  await until(() => state.putBodies.length === 4);
+  assert.ok(state.putBodies[3].body.models.some(model =>
+    model.modelKey === 'deepinfra/manual-model' && model.displayName === 'Manual Model'));
+});
+
 test('Harness load failure shows an access denied state', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());

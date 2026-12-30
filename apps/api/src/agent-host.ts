@@ -178,4 +178,8 @@ export class AgentHostClient {
     );
     return payload.log;
   }
+
+  async providers(id: string): Promise<unknown> {
+    return this.request<unknown>(`/api/agents/${encodeURIComponent(id)}/config/providers`, {}, 15_000);
+  }
 }

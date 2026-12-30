@@ -25,6 +25,7 @@ import {
   type InstructionFile,
   type McpServerBundle,
   type McpServerType,
+  type ProviderCatalogEntry,
   type SkillBundle,
   type WorkflowFile,
 } from '../harness-api';
@@ -48,6 +49,69 @@ interface PermissionLike {
   pattern?: string;
   decision: ConfigDecision;
   order: number;
+}
+
+interface CatalogModelOption {
+  modelKey: string;
+  provider: string;
+  providerName: string;
+  modelId: string;
+  displayName: string;
+}
+
+function catalogModelOptions(catalog: ProviderCatalogEntry[], disabledProviders: string[]): CatalogModelOption[] {
+  const disabled = new Set(disabledProviders.map(name => name.trim().toLowerCase()).filter(Boolean));
+  const seen = new Map<string, CatalogModelOption>();
+  for (const provider of catalog) {
+    if (!provider || typeof provider !== 'object') continue;
+    const providerId = typeof provider.id === 'string' ? provider.id.trim().toLowerCase() : '';
+    if (!providerId) continue;
+    const providerName = typeof provider.name === 'string' && provider.name.trim() ? provider.name.trim() : providerId;
+    const rawModels: unknown = provider.models;
+    const entries: Array<[string, unknown]> = Array.isArray(rawModels)
+      ? rawModels.map((value, index) => [String(index), value])
+      : rawModels && typeof rawModels === 'object'
+        ? Object.entries(rawModels as Record<string, unknown>)
+        : [];
+    for (const [key, value] of entries) {
+      if (!value || typeof value !== 'object') continue;
+      const record = value as Record<string, unknown>;
+      const rawProvider = typeof record.providerID === 'string' && record.providerID.trim()
+        ? record.providerID.trim().toLowerCase()
+        : providerId;
+      if (disabled.has(providerId) || disabled.has(rawProvider)) continue;
+      const rawModelId = typeof record.modelID === 'string' && record.modelID.trim()
+        ? record.modelID.trim()
+        : typeof record.id === 'string' && record.id.trim()
+          ? record.id.trim()
+          : key;
+      if (!rawModelId) continue;
+      const modelKey = `${rawProvider}/${rawModelId}`;
+      if (seen.has(modelKey)) continue;
+      const displayName = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : rawModelId;
+      seen.set(modelKey, { modelKey, provider: rawProvider, providerName, modelId: rawModelId, displayName });
+    }
+  }
+  return [...seen.values()];
+}
+
+function ensureProviderNode(draft: ConfigBundle, provider: string, displayName: string): string {
+  const existing = draft.providers.find(item => item.name.toLowerCase() === provider.toLowerCase());
+  if (existing) return existing.name;
+  draft.providers.push({ id: '', name: provider, displayName: displayName || provider, createdAt: '', updatedAt: '' });
+  return provider;
+}
+
+function catalogModelDraft(option: CatalogModelOption, provider: string) {
+  return {
+    id: '',
+    modelKey: option.modelKey,
+    provider,
+    modelId: option.modelId,
+    displayName: option.displayName,
+    createdAt: '',
+    updatedAt: '',
+  };
 }
 
 function message(cause: unknown, fallback: string) {
@@ -202,6 +266,7 @@ export function HarnessWorkspace() {
   const [filesLoaded, setFilesLoaded] = useState(false);
   const [filesError, setFilesError] = useState('');
   const [selectedFilePath, setSelectedFilePath] = useState('');
+  const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
 
   const syncSelections = useCallback((next: ConfigBundle) => {
     setSelectedAgentKey(current => next.agents.some(item => item.nameKey === current) ? current : next.agents[0]?.nameKey ?? '');
@@ -213,11 +278,20 @@ export function HarnessWorkspace() {
     setSelectedMcpKey(current => next.mcpServers.some(item => item.nameKey === current) ? current : next.mcpServers[0]?.nameKey ?? '');
   }, []);
 
+  const loadCatalog = useCallback(async () => {
+    try {
+      const result = await harnessApi.providerModels();
+      setCatalog(Array.isArray(result?.providers) ? result.providers : []);
+    } catch {
+      setCatalog([]);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const next = await harnessApi.getConfig();
+      const [next] = await Promise.all([harnessApi.getConfig(), loadCatalog()]);
       setBundle(next);
       setBaseline(JSON.stringify(next));
       syncSelections(next);
@@ -229,7 +303,7 @@ export function HarnessWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [syncSelections]);
+  }, [syncSelections, loadCatalog]);
 
   useEffect(() => {
     void load();
@@ -298,6 +372,26 @@ export function HarnessWorkspace() {
   const providers = bundle?.providers ?? [];
   const mcpServers = bundle?.mcpServers ?? [];
   const settings = bundle?.settings ?? null;
+  const catalogOptions = catalogModelOptions(catalog, settings?.disabledProviders ?? []);
+  const configuredModelKeys = new Set(models.map(model => model.modelKey));
+  const catalogGroups = (() => {
+    const groups = new Map<string, { provider: string; providerName: string; options: CatalogModelOption[] }>();
+    for (const option of catalogOptions) {
+      if (configuredModelKeys.has(option.modelKey)) continue;
+      let group = groups.get(option.provider);
+      if (!group) {
+        group = { provider: option.provider, providerName: option.providerName, options: [] };
+        groups.set(option.provider, group);
+      }
+      group.options.push(option);
+    }
+    const result = [...groups.values()].sort((a, b) =>
+      a.providerName.localeCompare(b.providerName) || a.provider.localeCompare(b.provider));
+    for (const group of result) {
+      group.options.sort((a, b) => a.displayName.localeCompare(b.displayName) || a.modelKey.localeCompare(b.modelKey));
+    }
+    return result;
+  })();
 
   const selectedAgent = agents.find(item => item.nameKey === selectedAgentKey) ?? agents[0] ?? null;
   const selectedSkill = skills.find(item => item.nameKey === selectedSkillKey) ?? skills[0] ?? null;
@@ -341,6 +435,64 @@ export function HarnessWorkspace() {
       const server = draft.mcpServers.find(item => item.nameKey === nameKey);
       if (server) mutate(server);
     });
+  }
+
+  function renderCatalogGroups() {
+    return catalogGroups.map(group => (
+      <optgroup key={group.provider} label={group.providerName}>
+        {group.options.map(option => (
+          <option key={option.modelKey} value={option.modelKey}>{option.displayName}</option>
+        ))}
+      </optgroup>
+    ));
+  }
+
+  function changeAgentModel(agentKey: string, key: string) {
+    if (!key) {
+      updateAgent(agentKey, item => { item.modelKey = null; });
+      return;
+    }
+    const option = catalogOptions.find(item => item.modelKey === key);
+    if (option && !configuredModelKeys.has(key)) {
+      patchBundle(draft => {
+        const provider = ensureProviderNode(draft, option.provider, option.providerName);
+        draft.models.push(catalogModelDraft(option, provider));
+        const agent = draft.agents.find(item => item.nameKey === agentKey);
+        if (agent) agent.modelKey = option.modelKey;
+      });
+      return;
+    }
+    updateAgent(agentKey, item => { item.modelKey = key; });
+  }
+
+  function changeDefaultModel(key: string) {
+    if (!key) {
+      patchBundle(draft => { draft.settings.defaultModelKey = null; });
+      return;
+    }
+    const option = catalogOptions.find(item => item.modelKey === key);
+    if (option && !configuredModelKeys.has(key)) {
+      patchBundle(draft => {
+        const provider = ensureProviderNode(draft, option.provider, option.providerName);
+        draft.models.push(catalogModelDraft(option, provider));
+        draft.settings.defaultModelKey = option.modelKey;
+      });
+      return;
+    }
+    patchBundle(draft => { draft.settings.defaultModelKey = key; });
+  }
+
+  function applyCatalogToNewModel(option: CatalogModelOption, previousKey: string) {
+    patchBundle(draft => {
+      const model = draft.models.find(item => item.id === '' && item.modelKey === previousKey);
+      if (!model) return;
+      const provider = ensureProviderNode(draft, option.provider, option.providerName);
+      model.modelKey = option.modelKey;
+      model.provider = provider;
+      model.modelId = option.modelId;
+      model.displayName = option.displayName;
+    });
+    setSelectedModelKey(option.modelKey);
   }
 
   function addAgent() {
@@ -536,10 +688,11 @@ export function HarnessWorkspace() {
                 id="harness-agent-model"
                 aria-label="Agent model"
                 value={agent.modelKey ?? ''}
-                onChange={event => updateAgent(agent.nameKey, item => { item.modelKey = event.target.value || null; })}
+                onChange={event => changeAgentModel(agent.nameKey, event.target.value)}
               >
-                <option value="">None</option>
+                <option value="">Default</option>
                 {models.map(model => <option key={model.modelKey} value={model.modelKey}>{model.modelKey}</option>)}
+                {renderCatalogGroups()}
               </select>
             </div>
           </div>
@@ -604,10 +757,11 @@ export function HarnessWorkspace() {
                   id="harness-agent-model"
                   aria-label="Agent model"
                   value={agent.modelKey ?? ''}
-                  onChange={event => updateAgent(agent.nameKey, item => { item.modelKey = event.target.value || null; })}
+                  onChange={event => changeAgentModel(agent.nameKey, event.target.value)}
                 >
-                  <option value="">None</option>
+                  <option value="">Default</option>
                   {models.map(model => <option key={model.modelKey} value={model.modelKey}>{model.modelKey}</option>)}
+                  {renderCatalogGroups()}
                 </select>
               </div>
             </div>
@@ -1023,6 +1177,23 @@ export function HarnessWorkspace() {
               <h2>{selectedModel.displayName || 'Untitled'}</h2>
               <button className="button secondary harness-delete" type="button" aria-label={`Delete ${selectedModel.displayName.trim() || selectedModel.modelKey || 'model'}`} onClick={() => removeModel(selectedModel)}><Icon icon={Trash2} /> Delete</button>
             </div>
+            {selectedModel.id === '' && catalogGroups.length > 0 && (
+              <div className="harness-field">
+                <label htmlFor="harness-model-catalog">Catalog model</label>
+                <select
+                  id="harness-model-catalog"
+                  aria-label="Catalog model"
+                  value=""
+                  onChange={event => {
+                    const option = catalogOptions.find(item => item.modelKey === event.target.value);
+                    if (option) applyCatalogToNewModel(option, selectedModel.modelKey);
+                  }}
+                >
+                  <option value="">Select model</option>
+                  {renderCatalogGroups()}
+                </select>
+              </div>
+            )}
             <div className="harness-grid-2">
               <div className="harness-field">
                 <label htmlFor="harness-model-key">Model key</label>
@@ -1415,10 +1586,11 @@ export function HarnessWorkspace() {
               id="harness-default-model"
               aria-label="Default model"
               value={configSettings.defaultModelKey ?? ''}
-              onChange={event => updateSettings(draft => { draft.defaultModelKey = event.target.value || null; })}
+              onChange={event => changeDefaultModel(event.target.value)}
             >
               <option value="">None</option>
               {bundle.models.map(model => <option key={model.modelKey} value={model.modelKey}>{model.modelKey}</option>)}
+              {renderCatalogGroups()}
             </select>
           </div>
         </div>
