@@ -524,7 +524,13 @@ explicit opt-ins (`write:models` also satisfies `read:models`).
   the opt-in `write:models` scope (create/save via the agent API or
   `forge_models_create`/`forge_models_save`).
 - Prod writes and releases require owner approval; agents submit requests and
-  never write prod directly.
+  never write prod directly. After the owner confirms via the OpenCode
+  `question` tool (or standing static-UI approval for eligible release
+  requests), the agent may call `release_approve`/`release_reject`
+  (`release:operate`), `host_approve`/`host_reject` (`host:operate`), or
+  `browser_prod_approve`/`browser_prod_reject` (`browser:prod`). The Forge UI
+  approve/reject buttons remain a manual fallback, and prod secrets are
+  unchanged.
 - `browser:prod` is an explicit opt-in; default tokens include browser read and
   use scopes, while prod browser sessions require `browser:prod`.
 
@@ -1180,6 +1186,20 @@ JSON endpoints under `/api`:
   request; a changed fingerprint/revision returns 409 with the existing request
   id, so re-read status and reconcile instead of resubmitting. Promote and
   rollback dedupe an exact artifact/revision only.
+- Agent approval decisions use `POST /agent/releases/:id/approve|reject`
+  (`release:operate`), `POST /agent/hostops/:id/approve|reject`
+  (`host:operate`), and `POST /agent/browser/prod/:id/approve|reject`
+  (`browser:prod`). MCP exposes these as `release_approve`/`release_reject`,
+  `host_approve`/`host_reject`, and
+  `browser_prod_approve`/`browser_prod_reject`; reject accepts an optional
+  `{reason}` body and also works with an empty body. Approve executes the
+  pending request and is only called after owner confirmation via the OpenCode
+  `question` tool (or standing static-UI approval for eligible release
+  requests); reject declines the pending request without executing it.
+  Decisions reuse the one-time claim, fingerprint/revision binding, and
+  service audit actor/token/channel, return 409 when already decided, and 404
+  for an unknown id. The Forge UI approve/reject buttons remain the manual
+  fallback; prod secrets behavior is unchanged.
 - Release flow: `release_build` builds a pushed revision in an isolated checkout
   (`npm ci`, `npm run build`, `npm run test:ui`) and records the passing
   `test:ui` gate in the artifact manifest. `release_promote` refuses artifacts

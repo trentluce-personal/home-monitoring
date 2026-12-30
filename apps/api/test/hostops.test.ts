@@ -666,3 +666,76 @@ test('autonomy decision log never records restart result secrets', async (t) => 
   assert.ok(!text.includes(password));
   assert.ok(!text.includes('password='));
 });
+
+test('agent host approve and reject require host:operate', async (t) => {
+  const f = await fixture(t);
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  const requestId = requested.data.request.id;
+
+  assert.equal((await f.request(`/api/agent/hostops/${requestId}/approve`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/hostops/${requestId}/reject`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/hostops/${requestId}/approve`, 'POST', undefined, { token: f.other })).status, 403);
+  assert.equal(restartRequests(f.fake.state).length, 0);
+  assert.equal(f.hostopsPersistence.requestsById.get(requestId)?.status, 'pending');
+
+  const approved = await f.request(`/api/agent/hostops/${requestId}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(approved.status, 200);
+  assert.equal(restartRequests(f.fake.state).length, 1);
+});
+
+test('agent token approve triggers the restart and records token audit', async (t) => {
+  const f = await fixture(t);
+  const requested = await f.request('/api/agent/hostops/restart', 'POST', { host, unit, reason: 'deploy' }, { token: f.operator });
+  assert.equal(requested.status, 200);
+  const request = requested.data.request;
+  assert.equal(request.status, 'pending');
+
+  const approved = await f.request(`/api/agent/hostops/${request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.ok(approved.data.request.consumedAt);
+  assert.equal(approved.data.request.decidedByLabel, 'operator');
+
+  const calls = restartRequests(f.fake.state);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body, {
+    host, unit, requestId: request.id, approvalId: request.approvalId,
+  });
+  assert.ok(f.hostopsPersistence.auditList.some(record =>
+    record.action === 'hostops.approve' && record.status === 'succeeded'
+      && record.actorType === 'token' && record.actorLabel === 'operator'));
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'hostops.approve'));
+});
+
+test('agent token reject declines a pending host request with reason and accepts an empty body', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/hostops/restart', 'POST', { host, unit }, { token: f.operator });
+  assert.equal(first.status, 200);
+  const requestId = first.data.request.id;
+
+  const rejected = await f.request(`/api/agent/hostops/${requestId}/reject`, 'POST', { reason: 'not yet' }, { token: f.operator });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'operator');
+  assert.match(rejected.data.request.resultJson, /not yet/);
+  assert.equal(restartRequests(f.fake.state).length, 0);
+  assert.equal((await f.request(`/api/agent/hostops/${requestId}/approve`, 'POST', undefined, { token: f.operator })).status, 409);
+  assert.equal((await f.request(`/api/agent/hostops/${requestId}/reject`, 'POST', undefined, { token: f.operator })).status, 409);
+  assert.ok(f.hostopsPersistence.auditList.some(record =>
+    record.action === 'hostops.reject' && record.status === 'rejected'
+      && record.actorType === 'token' && record.actorLabel === 'operator'));
+
+  const second = await f.request('/api/agent/hostops/restart', 'POST', { host, unit, reason: 'second' }, { token: f.operator });
+  assert.equal(second.status, 200);
+  const empty = await f.request(`/api/agent/hostops/${second.data.request.id}/reject`, 'POST', undefined, { token: f.operator });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.request.status, 'rejected');
+});
+
+test('agent host approve and reject return 404 for an unknown request id', async (t) => {
+  const f = await fixture(t);
+  const unknown = '00000000-0000-4000-8000-000000000099';
+  assert.equal((await f.request(`/api/agent/hostops/${unknown}/approve`, 'POST', undefined, { token: f.operator })).status, 404);
+  assert.equal((await f.request(`/api/agent/hostops/${unknown}/reject`, 'POST', undefined, { token: f.operator })).status, 404);
+});

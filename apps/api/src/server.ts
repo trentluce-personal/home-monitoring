@@ -1394,6 +1394,19 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'release.get', null, 1);
         return json(response, 200, { request: release });
       }
+      const agentReleaseDecisionMatch = /^\/api\/agent\/releases\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (agentReleaseDecisionMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const requestId = agentReleaseDecisionMatch[1]!;
+        if (agentReleaseDecisionMatch[2] === 'approve') {
+          const release = await requireReleases().approve(tokenReleaseActor(record), requestId, meta);
+          await agentAudit(record, request, 'release.approve', null, 1);
+          return json(response, 200, { request: release });
+        }
+        const release = await requireReleases().reject(tokenReleaseActor(record), requestId, await optionalBody(request), meta);
+        await agentAudit(record, request, 'release.reject', null, 1);
+        return json(response, 200, { request: release });
+      }
       if (url.pathname === '/api/agent/releases/build' && method === 'POST') {
         const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
         const release = await requireReleases().build(tokenReleaseActor(record), await body(request), meta);
@@ -1462,6 +1475,19 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'hostops.get', null, 1);
         return json(response, 200, { request: hostRequest });
       }
+      const agentHostopDecisionMatch = /^\/api\/agent\/hostops\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (agentHostopDecisionMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'host:operate');
+        const requestId = agentHostopDecisionMatch[1]!;
+        if (agentHostopDecisionMatch[2] === 'approve') {
+          const hostRequest = await requireHostops().approve(tokenHostActor(record), requestId, meta);
+          await agentAudit(record, request, 'hostops.approve', null, 1);
+          return json(response, 200, { request: hostRequest });
+        }
+        const hostRequest = await requireHostops().reject(tokenHostActor(record), requestId, await optionalBody(request), meta);
+        await agentAudit(record, request, 'hostops.reject', null, 1);
+        return json(response, 200, { request: hostRequest });
+      }
       if (url.pathname === '/api/agent/browser/open' && method === 'POST') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:browser');
         const result = await browserClient.open(browserOpenInput(await optionalBody(request)));
@@ -1527,6 +1553,19 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
         const browserRequest = await requireBrowserProd().get(tokenBrowserProdActor(record), agentBrowserProdMatch[1]!, meta);
         await agentAudit(record, request, 'browser.prod.get', null, 1);
+        return json(response, 200, { request: browserRequest });
+      }
+      const agentBrowserProdDecisionMatch = /^\/api\/agent\/browser\/prod\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (agentBrowserProdDecisionMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'browser:prod');
+        const requestId = agentBrowserProdDecisionMatch[1]!;
+        if (agentBrowserProdDecisionMatch[2] === 'approve') {
+          const browserRequest = await requireBrowserProd().approve(tokenBrowserProdActor(record), requestId, meta);
+          await agentAudit(record, request, 'browser.prod.approve', null, 1);
+          return json(response, 200, { request: browserRequest });
+        }
+        const browserRequest = await requireBrowserProd().reject(tokenBrowserProdActor(record), requestId, await optionalBody(request), meta);
+        await agentAudit(record, request, 'browser.prod.reject', null, 1);
         return json(response, 200, { request: browserRequest });
       }
       if (url.pathname === '/api/releases' && method === 'GET') {

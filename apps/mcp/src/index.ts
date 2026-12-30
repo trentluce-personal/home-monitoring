@@ -1,4 +1,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -156,7 +158,7 @@ async function findSecret(token: string, environment: Environment, key: string):
   return found;
 }
 
-function createMcpServer(token: string): McpServer {
+export function createMcpServer(token: string): McpServer {
   const server = new McpServer({ name: 'forge', version: '0.1.0' });
 
   server.registerTool('secrets_list_environments', {
@@ -543,6 +545,31 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('release_approve', {
+    description: 'Approve and execute a pending release promote/rollback request. Only call after owner confirmation via the OpenCode question tool (or standing static-UI approval for eligible release requests). The Forge UI approve button remains a manual fallback.',
+    inputSchema: { id: z.string().describe('Release request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/releases/${encodeURIComponent(id)}/approve`, undefined), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_reject', {
+    description: 'Reject and decline a pending release request without executing it. Only call after owner confirmation via the OpenCode question tool. The Forge UI approve/reject buttons remain a manual fallback.',
+    inputSchema: {
+      id: z.string().describe('Release request id'),
+      reason: z.string().optional().describe('Reason for rejection'),
+    },
+  }, async ({ id, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/releases/${encodeURIComponent(id)}/reject`, { reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   server.registerTool('host_inventory', {
     description: 'List managed hosts and their units.',
   }, async () => {
@@ -618,6 +645,31 @@ function createMcpServer(token: string): McpServer {
   }, async ({ host, unit, reason }) => {
     try {
       return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/hostops/restart', { host, unit, reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_approve', {
+    description: 'Approve and execute a pending host restart request. Only call after owner confirmation via the OpenCode question tool. The Forge UI approve button remains a manual fallback.',
+    inputSchema: { id: z.string().describe('Host operation request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/hostops/${encodeURIComponent(id)}/approve`, undefined), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('host_reject', {
+    description: 'Reject and decline a pending host operation request without executing it. Only call after owner confirmation via the OpenCode question tool. The Forge UI approve/reject buttons remain a manual fallback.',
+    inputSchema: {
+      id: z.string().describe('Host operation request id'),
+      reason: z.string().optional().describe('Reason for rejection'),
+    },
+  }, async ({ id, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/hostops/${encodeURIComponent(id)}/reject`, { reason }), null, 2));
     } catch (error) {
       return failure(error);
     }
@@ -794,6 +846,31 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('browser_prod_approve', {
+    description: 'Approve and execute a pending read-only prod browser open request. Only call after owner confirmation via the OpenCode question tool. The Forge UI approve button remains a manual fallback.',
+    inputSchema: { id: z.string().describe('Prod browser request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/browser/prod/${encodeURIComponent(id)}/approve`, undefined), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('browser_prod_reject', {
+    description: 'Reject and decline a pending prod browser request without opening a session. Only call after owner confirmation via the OpenCode question tool. The Forge UI approve/reject buttons remain a manual fallback.',
+    inputSchema: {
+      id: z.string().describe('Prod browser request id'),
+      reason: z.string().optional().describe('Reason for rejection'),
+    },
+  }, async ({ id, reason }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', `/api/agent/browser/prod/${encodeURIComponent(id)}/reject`, { reason }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   return server;
 }
 
@@ -880,12 +957,17 @@ const httpServer = createHttpServer(async (request, response) => {
   }
 });
 
-httpServer.listen(port, host, () => {
-  console.log(`Forge MCP listening at http://${host}:${port}${basePath}/mcp`);
-});
+const entry = process.argv[1];
+const isMain = entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url);
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
-    httpServer.close(() => process.exit(0));
+if (isMain) {
+  httpServer.listen(port, host, () => {
+    console.log(`Forge MCP listening at http://${host}:${port}${basePath}/mcp`);
   });
+
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      httpServer.close(() => process.exit(0));
+    });
+  }
 }
