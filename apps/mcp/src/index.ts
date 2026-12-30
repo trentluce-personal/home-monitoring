@@ -504,6 +504,39 @@ function createMcpServer(token: string): McpServer {
     }
   });
 
+  server.registerTool('release_approve', {
+    description: 'Execute and close a pending release request only after the owner explicitly confirmed it via the opencode `question` tool or standing static-UI approval applies. Do not call without that confirmation; Forge UI approval is a manual fallback.',
+    inputSchema: { id: z.string().describe('Pending release request id') },
+  }, async ({ id }) => {
+    try {
+      return text(JSON.stringify(
+        await writeJson(token, 'POST', `/api/agent/releases/${encodeURIComponent(id)}/approve`, undefined),
+        null,
+        2,
+      ));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('release_reject', {
+    description: 'Close a pending release request as rejected only after the owner explicitly declined it via the opencode `question` tool. Do not call without that confirmation; Forge UI rejection is a manual fallback.',
+    inputSchema: {
+      id: z.string().describe('Pending release request id'),
+      reason: z.string().optional().describe('Reason for rejection'),
+    },
+  }, async ({ id, reason }) => {
+    try {
+      return text(JSON.stringify(
+        await writeJson(token, 'POST', `/api/agent/releases/${encodeURIComponent(id)}/reject`, reason === undefined ? undefined : { reason }),
+        null,
+        2,
+      ));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
   server.registerTool('release_build', {
     description: 'Build a release artifact from a revision.',
     inputSchema: { revision: z.string().describe('Revision to build') },

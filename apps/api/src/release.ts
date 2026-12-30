@@ -20,6 +20,7 @@ export interface ReleaseActor {
 export interface ReleaseContext {
   ip?: string;
   userAgent?: string;
+  approvalChannel?: string;
 }
 
 export interface ReleaseServiceOptions {
@@ -410,7 +411,8 @@ export class ReleaseService {
       ...(reason ? { resultJson: safeJson({ reason }) } : {}),
     }, { status: 'pending', consumedAt: null });
     if (!updated) throw new HttpError(409, 'Release request was already decided.');
-    await this.audit(actor, 'release.reject', updated, 'rejected', context, { id: request.id, reason }, { status: 'rejected' });
+    await this.audit(actor, 'release.reject', updated, 'rejected', context,
+      { id: request.id, reason, channel: context.approvalChannel ?? 'forge-ui' }, { status: 'rejected' });
     return updated;
   }
 
@@ -530,7 +532,12 @@ export class ReleaseService {
       ?? { ...request, status, resultJson: safeJson(result), error, updatedAt: now };
     if (updated) {
       await this.audit(actor, 'release.approve', final, status, context,
-        { action: request.action, artifactId: request.artifactId, approvalId: request.approvalId }, result);
+        {
+          action: request.action,
+          artifactId: request.artifactId,
+          approvalId: request.approvalId,
+          channel: context.approvalChannel ?? 'forge-ui',
+        }, result);
     }
     return final;
   }
