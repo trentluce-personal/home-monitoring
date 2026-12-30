@@ -684,3 +684,91 @@ test('rollback binds the prod revision when status reports nested revisions', as
   assert.equal(approved.data.request.status, 'succeeded');
   assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
 });
+
+test('agent release approve and reject require release:operate', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/approve`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/reject`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/approve`, 'POST', undefined, { token: f.other })).status, 403);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+  assert.equal(f.releasePersistence.requestsById.get(requestId)?.status, 'pending');
+
+  const approved = await f.request(`/api/agent/releases/${requestId}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(approved.status, 200);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 1);
+});
+
+test('agent token approve executes pending promote and rollback with token audit', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1', reason: 'ship it' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const request = promote.data.request;
+  assert.equal(request.status, 'pending');
+
+  const approved = await f.request(`/api/agent/releases/${request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.ok(approved.data.request.consumedAt);
+  assert.equal(approved.data.request.decidedByLabel, 'operator');
+
+  const promoteCalls = f.fake.state.calls.filter(call => call.path === '/promote');
+  assert.equal(promoteCalls.length, 1);
+  assert.deepEqual(promoteCalls[0]!.body, {
+    artifactId: 'artifact-1', approvalId: request.approvalId, requestId: request.id,
+  });
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.approve' && record.status === 'succeeded'
+      && record.actorType === 'token' && record.actorLabel === 'operator'));
+  assert.ok(f.secretsPersistence.auditList.some(record =>
+    record.action === 'release.approve' && typeof record.tokenId === 'string' && record.tokenId.length > 0));
+
+  f.fake.state.status = { ok: true, status: 'ok', revision: 'prod-revision' };
+  const rollback = await f.request('/api/agent/releases/rollback', 'POST', { backup: 'backup-1', reason: 'recover' }, { token: f.operator });
+  assert.equal(rollback.status, 200);
+  const rollbackApproved = await f.request(`/api/agent/releases/${rollback.data.request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(rollbackApproved.status, 200);
+  assert.equal(rollbackApproved.data.request.status, 'succeeded');
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/rollback').length, 1);
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.approve' && record.status === 'succeeded' && record.actorType === 'token'));
+});
+
+test('agent token reject declines a pending release with reason and accepts an empty body', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const first = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(first.status, 200);
+  const requestId = first.data.request.id;
+
+  const rejected = await f.request(`/api/agent/releases/${requestId}/reject`, 'POST', { reason: 'not yet' }, { token: f.operator });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'operator');
+  assert.match(rejected.data.request.resultJson, /not yet/);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/approve`, 'POST', undefined, { token: f.operator })).status, 409);
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/reject`, 'POST', undefined, { token: f.operator })).status, 409);
+  assert.ok(f.releasePersistence.auditList.some(record =>
+    record.action === 'release.reject' && record.status === 'rejected'
+      && record.actorType === 'token' && record.actorLabel === 'operator'));
+
+  f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-2'));
+  const second = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-2' }, { token: f.operator });
+  assert.equal(second.status, 200);
+  const empty = await f.request(`/api/agent/releases/${second.data.request.id}/reject`, 'POST', undefined, { token: f.operator });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.request.status, 'rejected');
+});
+
+test('agent release approve and reject return 404 for an unknown request id', async (t) => {
+  const f = await fixture(t);
+  const unknown = '00000000-0000-4000-8000-000000000099';
+  assert.equal((await f.request(`/api/agent/releases/${unknown}/approve`, 'POST', undefined, { token: f.operator })).status, 404);
+  assert.equal((await f.request(`/api/agent/releases/${unknown}/reject`, 'POST', undefined, { token: f.operator })).status, 404);
+});

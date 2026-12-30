@@ -408,3 +408,87 @@ test('prod browser audits do not store secrets', async (t) => {
   assert.ok(!auditText.includes(secret));
   assert.ok(!auditText.includes(password));
 });
+
+test('agent prod browser approve and reject require browser:prod', async (t) => {
+  const f = await fixture(t);
+  const requested = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/' }, { token: f.prod });
+  assert.equal(requested.status, 200);
+  const requestId = requested.data.request.id;
+
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/approve`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/reject`, 'POST', undefined, { token: f.reader })).status, 403);
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/approve`, 'POST', undefined, { token: f.use })).status, 403);
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/approve`, 'POST', undefined, { token: f.other })).status, 403);
+  assert.equal(openCalls(f.fakeBrowser.state).length, 0);
+  assert.equal(f.browserProdPersistence.requestsById.get(requestId)?.status, 'pending');
+
+  const approved = await f.request(`/api/agent/browser/prod/${requestId}/approve`, 'POST', undefined, { token: f.prod });
+  assert.equal(approved.status, 200);
+  assert.equal(openCalls(f.fakeBrowser.state).length, 1);
+});
+
+test('agent token approve executes the prod open and records token audit', async (t) => {
+  const f = await fixture(t);
+  const requested = await f.request('/api/agent/browser/prod/open', 'POST', {
+    path: '/releases',
+    viewport: 'mobile',
+    colorScheme: 'dark',
+    reason: 'verify the release',
+  }, { token: f.prod });
+  assert.equal(requested.status, 200);
+  const request = requested.data.request;
+  assert.equal(request.status, 'pending');
+
+  const approved = await f.request(`/api/agent/browser/prod/${request.id}/approve`, 'POST', undefined, { token: f.prod });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.equal(approved.data.request.sessionId, 'session-1');
+  assert.ok(approved.data.request.consumedAt);
+  assert.equal(approved.data.request.decidedByLabel, 'prod');
+
+  const calls = openCalls(f.fakeBrowser.state);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.body, {
+    target: 'prod',
+    path: '/releases',
+    viewport: 'mobile',
+    colorScheme: 'dark',
+  });
+  assert.ok(f.browserProdPersistence.auditList.some(record =>
+    record.action === 'browser.prod.approve' && record.status === 'succeeded'
+      && record.actorType === 'token' && record.actorLabel === 'prod'));
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'browser.prod.approve'));
+});
+
+test('agent token reject declines a pending prod browser request with reason and accepts an empty body', async (t) => {
+  const f = await fixture(t);
+  const first = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/releases' }, { token: f.prod });
+  assert.equal(first.status, 200);
+  const requestId = first.data.request.id;
+
+  const rejected = await f.request(`/api/agent/browser/prod/${requestId}/reject`, 'POST', { reason: 'not yet' }, { token: f.prod });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'prod');
+  assert.match(rejected.data.request.resultJson, /not yet/);
+  assert.equal(openCalls(f.fakeBrowser.state).length, 0);
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/approve`, 'POST', undefined, { token: f.prod })).status, 409);
+  assert.equal((await f.request(`/api/agent/browser/prod/${requestId}/reject`, 'POST', undefined, { token: f.prod })).status, 409);
+  assert.ok(f.browserProdPersistence.auditList.some(record =>
+    record.action === 'browser.prod.reject' && record.status === 'rejected'
+      && record.actorType === 'token' && record.actorLabel === 'prod'));
+
+  const second = await f.request('/api/agent/browser/prod/open', 'POST', { path: '/releases' }, { token: f.prod });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.data.request.id, requestId);
+  const empty = await f.request(`/api/agent/browser/prod/${second.data.request.id}/reject`, 'POST', undefined, { token: f.prod });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.request.status, 'rejected');
+});
+
+test('agent prod browser approve and reject return 404 for an unknown request id', async (t) => {
+  const f = await fixture(t);
+  const unknown = '00000000-0000-4000-8000-000000000099';
+  assert.equal((await f.request(`/api/agent/browser/prod/${unknown}/approve`, 'POST', undefined, { token: f.prod })).status, 404);
+  assert.equal((await f.request(`/api/agent/browser/prod/${unknown}/reject`, 'POST', undefined, { token: f.prod })).status, 404);
+});
