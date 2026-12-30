@@ -214,6 +214,7 @@ export async function harnessFixture(t, browser, {
   theme = 'dark',
   viewport = { width: 1280, height: 900 },
   configStatus = 200,
+  emptySections = [],
 } = {}) {
   const context = await browser.newContext({ viewport, colorScheme: theme, serviceWorkers: 'block' });
   const errors = [];
@@ -235,8 +236,13 @@ export async function harnessFixture(t, browser, {
   }, { origin, theme });
   await context.exposeBinding('unexpectedStream', (_, url) => unknown.push(`EventSource ${url}`));
 
+  const initialBundle = sampleBundle();
+  for (const key of emptySections) {
+    if (Array.isArray(initialBundle[key])) initialBundle[key] = [];
+  }
+
   const state = {
-    bundle: sampleBundle(),
+    bundle: initialBundle,
     assembled: sampleAssembled(),
     getConfigCalls: 0,
     providerModelsCalls: 0,
