@@ -244,7 +244,7 @@ export function HarnessWorkspace() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ message: string; status: number } | null>(null);
   const [section, setSection] = useState<SectionKey>('agents');
-  const [pane, setPane] = useState<PaneMode>('section');
+  const [pane, setPane] = useState<PaneMode>('item');
   const [expanded, setExpanded] = useState<Record<FolderKey, boolean>>({
     agents: true,
     skills: true,
@@ -500,6 +500,8 @@ export function HarnessWorkspace() {
   }
 
   function addAgent() {
+    setSection('agents');
+    setPane('item');
     const draft = agents.find(item => item.id === '');
     if (draft) { setSelectedAgentKey(draft.nameKey); return; }
     patchBundle(next => {
@@ -523,6 +525,8 @@ export function HarnessWorkspace() {
   }
 
   function addSkill() {
+    setSection('skills');
+    setPane('item');
     const draft = skills.find(item => item.id === '');
     if (draft) { setSelectedSkillKey(draft.nameKey); return; }
     patchBundle(next => {
@@ -548,6 +552,8 @@ export function HarnessWorkspace() {
   }
 
   function addWorkflow() {
+    setSection('workflows');
+    setPane('item');
     const draft = workflows.find(item => item.id === '');
     if (draft) { setSelectedWorkflowKey(draft.nameKey); return; }
     patchBundle(next => {
@@ -565,6 +571,8 @@ export function HarnessWorkspace() {
   }
 
   function addInstruction() {
+    setSection('instructions');
+    setPane('item');
     const draft = instructions.find(item => item.id === '');
     if (draft) { setSelectedInstructionKey(draft.nameKey); return; }
     patchBundle(next => {
@@ -582,6 +590,8 @@ export function HarnessWorkspace() {
   }
 
   function addModel() {
+    setSection('models');
+    setPane('item');
     const draft = models.find(item => item.id === '');
     if (draft) { setSelectedModelKey(draft.modelKey); return; }
     patchBundle(next => {
@@ -606,6 +616,8 @@ export function HarnessWorkspace() {
   }
 
   function addProvider() {
+    setSection('providers');
+    setPane('item');
     const draft = providers.find(item => item.id === '');
     if (draft) { setSelectedProviderName(draft.name); return; }
     patchBundle(next => {
@@ -629,6 +641,8 @@ export function HarnessWorkspace() {
   }
 
   function addMcp() {
+    setSection('mcp');
+    setPane('item');
     const draft = mcpServers.find(item => item.id === '');
     if (draft) { setSelectedMcpKey(draft.nameKey); return; }
     patchBundle(next => {
@@ -836,38 +850,8 @@ export function HarnessWorkspace() {
   }
 
   function renderAgents() {
-    if (!bundle || !selectedAgent) return <p className="harness-empty">No agents.</p>;
-    const agent = selectedAgent;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Agents">
-        <div className="harness-panel-head">
-          <h2>Agents</h2>
-          <div className="harness-panel-actions">
-            <span>{agents.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New agent" onClick={addAgent}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {agents.map(item => (
-            <li key={item.nameKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.nameKey === agent.nameKey ? 'true' : undefined}
-                onClick={() => setSelectedAgentKey(item.nameKey)}
-              >
-                <span className="harness-list-title">{item.name}</span>
-                <span className="harness-list-sub">
-                  <span className="harness-mono">{item.nameKey}</span>
-                  {item.builtin && <span className="harness-badge">Builtin</span>}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      {renderAgentEditor(agent)}
-    </div>;
+    if (!bundle || !selectedAgent) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No agents.</p></div>;
+    return renderAgentEditor(selectedAgent);
   }
 
   function renderSkillEditor(skill: SkillBundle) {
@@ -989,35 +973,8 @@ export function HarnessWorkspace() {
   }
 
   function renderSkills() {
-    if (!bundle || !selectedSkill) return <p className="harness-empty">No skills.</p>;
-    const skill = selectedSkill;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Skills">
-        <div className="harness-panel-head">
-          <h2>Skills</h2>
-          <div className="harness-panel-actions">
-            <span>{skills.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New skill" onClick={addSkill}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {skills.map(item => (
-            <li key={item.nameKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.nameKey === skill.nameKey ? 'true' : undefined}
-                onClick={() => setSelectedSkillKey(item.nameKey)}
-              >
-                <span className="harness-list-title">{item.name}</span>
-                <span className="harness-list-sub harness-mono">{item.nameKey}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      {renderSkillEditor(skill)}
-    </div>;
+    if (!bundle || !selectedSkill) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No skills.</p></div>;
+    return renderSkillEditor(selectedSkill);
   }
 
   function renderWorkflowEditor(workflow: WorkflowFile) {
@@ -1064,65 +1021,14 @@ export function HarnessWorkspace() {
   }
 
   function renderWorkflows() {
-    if (!selectedWorkflow) return <p className="harness-empty">No workflows.</p>;
-    const workflow = selectedWorkflow;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Workflows">
-        <div className="harness-panel-head">
-          <h2>Workflows</h2>
-          <div className="harness-panel-actions">
-            <span>{workflows.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New workflow" onClick={addWorkflow}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {workflows.map(item => (
-            <li key={item.nameKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.nameKey === workflow.nameKey ? 'true' : undefined}
-                onClick={() => setSelectedWorkflowKey(item.nameKey)}
-              >
-                <span className="harness-list-title">{deriveWorkflowTitle(item.body, item.nameKey) || 'Untitled'}</span>
-                <span className="harness-list-sub harness-mono">{item.nameKey}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      {renderWorkflowEditor(workflow)}
-    </div>;
+    if (!selectedWorkflow) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No workflows.</p></div>;
+    return renderWorkflowEditor(selectedWorkflow);
   }
 
   function renderInstructions() {
-    if (!selectedInstruction) return <p className="harness-empty">No instructions.</p>;
+    if (!selectedInstruction) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No instructions.</p></div>;
     const instruction = selectedInstruction;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Instructions">
-        <div className="harness-panel-head">
-          <h2>Instructions</h2>
-          <div className="harness-panel-actions">
-            <span>{instructions.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New instruction" onClick={addInstruction}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {instructions.map(item => (
-            <li key={item.nameKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.nameKey === instruction.nameKey ? 'true' : undefined}
-                onClick={() => setSelectedInstructionKey(item.nameKey)}
-              >
-                <span className="harness-list-title harness-mono">{item.nameKey || 'Untitled'}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      <div className="harness-panel harness-editor-panel">
+    return <div className="harness-panel harness-editor-panel">
         <div className="harness-editor-head">
           <h2><span className="harness-mono">{instruction.nameKey || 'Untitled'}</span></h2>
           <button className="button secondary harness-delete" type="button" aria-label={`Delete ${instruction.nameKey || 'instruction'}`} onClick={() => removeInstruction(instruction)}><Icon icon={Trash2} /> Delete</button>
@@ -1155,7 +1061,6 @@ export function HarnessWorkspace() {
             onChange={event => updateInstruction(instruction.nameKey, item => { item.body = event.target.value; })}
           />
         </div>
-      </div>
     </div>;
   }
 
@@ -1251,34 +1156,8 @@ export function HarnessWorkspace() {
 
   function renderModels() {
     if (!bundle) return null;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Models">
-        <div className="harness-panel-head">
-          <h2>Models</h2>
-          <div className="harness-panel-actions">
-            <span>{models.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New model" onClick={addModel}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {models.map(item => (
-            <li key={item.modelKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.modelKey === selectedModel?.modelKey ? 'true' : undefined}
-                onClick={() => setSelectedModelKey(item.modelKey)}
-              >
-                <span className="harness-list-title">{item.displayName}</span>
-                <span className="harness-list-sub harness-mono">{item.modelKey}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        {models.length === 0 && <p className="harness-empty">No models.</p>}
-      </aside>
-      {selectedModel ? renderModelEditor(selectedModel) : <div className="harness-panel harness-editor-panel"><p className="harness-empty">No model selected.</p></div>}
-    </div>;
+    if (!selectedModel) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No models.</p></div>;
+    return renderModelEditor(selectedModel);
   }
 
   function renderProviderEditor(provider: Provider) {
@@ -1335,34 +1214,8 @@ export function HarnessWorkspace() {
   }
 
   function renderProviders() {
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="Providers">
-        <div className="harness-panel-head">
-          <h2>Providers</h2>
-          <div className="harness-panel-actions">
-            <span>{providers.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New provider" onClick={addProvider}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {providers.map(item => (
-            <li key={item.name}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.name === selectedProvider?.name ? 'true' : undefined}
-                onClick={() => setSelectedProviderName(item.name)}
-              >
-                <span className="harness-list-title">{item.displayName}</span>
-                <span className="harness-list-sub harness-mono">{item.name}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-        {providers.length === 0 && <p className="harness-empty">No providers.</p>}
-      </aside>
-      {selectedProvider ? renderProviderEditor(selectedProvider) : <div className="harness-panel harness-editor-panel"><p className="harness-empty">No provider selected.</p></div>}
-    </div>;
+    if (!selectedProvider) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No providers.</p></div>;
+    return renderProviderEditor(selectedProvider);
   }
 
   function renderMcpEditor(server: McpServerBundle) {
@@ -1551,38 +1404,8 @@ export function HarnessWorkspace() {
   }
 
   function renderMcp() {
-    if (!selectedMcp) return <p className="harness-empty">No MCP servers.</p>;
-    const server = selectedMcp;
-    return <div className="harness-split">
-      <aside className="harness-panel harness-list-panel" aria-label="MCP servers">
-        <div className="harness-panel-head">
-          <h2>MCP Servers</h2>
-          <div className="harness-panel-actions">
-            <span>{mcpServers.length}</span>
-            <button className="button secondary harness-new" type="button" aria-label="New MCP server" onClick={addMcp}><Icon icon={Plus} /> New</button>
-          </div>
-        </div>
-        <ul className="harness-list">
-          {mcpServers.map(item => (
-            <li key={item.nameKey}>
-              <button
-                className="harness-list-item"
-                type="button"
-                aria-current={item.nameKey === server.nameKey ? 'true' : undefined}
-                onClick={() => setSelectedMcpKey(item.nameKey)}
-              >
-                <span className="harness-list-title">{item.name || 'Untitled'}</span>
-                <span className="harness-list-sub">
-                  <span className="harness-mono">{item.nameKey}</span>
-                  <span className="harness-badge">{item.type}</span>
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </aside>
-      {renderMcpEditor(server)}
-    </div>;
+    if (!selectedMcp) return <div className="harness-panel harness-editor-panel"><p className="harness-empty">No MCP servers.</p></div>;
+    return renderMcpEditor(selectedMcp);
   }
 
   function renderSettings() {
@@ -1874,16 +1697,46 @@ export function HarnessWorkspace() {
     else if (next === 'mcp') setSelectedMcpKey(key);
   }
 
-  function selectInstructionsLeaf() {
-    setSection('instructions');
-    setPane('section');
-    const target = instructions.find(item => item.nameKey === 'AGENTS') ?? instructions[0];
-    if (target) setSelectedInstructionKey(target.nameKey);
+  function selectFolder(next: FolderKey) {
+    setSection(next);
+    setExpanded(prev => prev[next] ? prev : { ...prev, [next]: true });
+    let key: string | null = null;
+    if (next === 'agents') {
+      const target = agents.find(item => item.nameKey === selectedAgentKey) ?? agents[0];
+      if (target) { key = target.nameKey; setSelectedAgentKey(key); }
+    } else if (next === 'skills') {
+      const target = skills.find(item => item.nameKey === selectedSkillKey) ?? skills[0];
+      if (target) { key = target.nameKey; setSelectedSkillKey(key); }
+    } else if (next === 'workflows') {
+      const target = workflows.find(item => item.nameKey === selectedWorkflowKey) ?? workflows[0];
+      if (target) { key = target.nameKey; setSelectedWorkflowKey(key); }
+    } else if (next === 'models') {
+      const target = models.find(item => item.modelKey === selectedModelKey) ?? models[0];
+      if (target) { key = target.modelKey; setSelectedModelKey(key); }
+    } else if (next === 'providers') {
+      const target = providers.find(item => item.name === selectedProviderName) ?? providers[0];
+      if (target) { key = target.name; setSelectedProviderName(key); }
+    } else if (next === 'mcp') {
+      const target = mcpServers.find(item => item.nameKey === selectedMcpKey) ?? mcpServers[0];
+      if (target) { key = target.nameKey; setSelectedMcpKey(key); }
+    }
+    setPane(key === null ? 'section' : 'item');
   }
 
-  function renderTreeFolder(key: FolderKey, label: string, count: number, children: ReactNode) {
+  function selectInstructionsLeaf() {
+    setSection('instructions');
+    const target = instructions.find(item => item.nameKey === 'AGENTS') ?? instructions[0];
+    if (target) {
+      setSelectedInstructionKey(target.nameKey);
+      setPane('item');
+    } else {
+      setPane('section');
+    }
+  }
+
+  function renderTreeFolder(key: FolderKey, label: string, count: number, addLabel: string, onAdd: () => void, children: ReactNode) {
     const open = expanded[key];
-    const current = pane === 'section' && section === key;
+    const current = section === key;
     return <li className="harness-tree-folder" key={key}>
       <div className="harness-tree-folder-row">
         <button
@@ -1899,10 +1752,22 @@ export function HarnessWorkspace() {
           className="harness-tree-label"
           type="button"
           aria-current={current ? 'true' : undefined}
-          onClick={() => selectSection(key)}
+          onClick={() => selectFolder(key)}
         >
           <span className="harness-tree-name">{label}/</span>
           <span className="harness-tree-count">{count}</span>
+        </button>
+        <button
+          className="harness-tree-plus"
+          type="button"
+          title="New"
+          aria-label={addLabel}
+          onClick={() => {
+            setExpanded(prev => prev[key] ? prev : { ...prev, [key]: true });
+            onAdd();
+          }}
+        >
+          <Icon icon={Plus} />
         </button>
       </div>
       {open && <ul className="harness-tree-children">{children}</ul>}
@@ -1915,16 +1780,27 @@ export function HarnessWorkspace() {
     return <nav className="harness-tree" aria-label="Harness files">
       <ul className="harness-tree-list">
         <li>
-          <button
-            className="harness-tree-leaf"
-            type="button"
-            aria-current={section === 'instructions' ? 'true' : undefined}
-            onClick={selectInstructionsLeaf}
-          >
-            AGENTS.md
-          </button>
+          <div className="harness-tree-folder-row">
+            <button
+              className="harness-tree-leaf"
+              type="button"
+              aria-current={section === 'instructions' ? 'true' : undefined}
+              onClick={selectInstructionsLeaf}
+            >
+              AGENTS.md
+            </button>
+            <button
+              className="harness-tree-plus"
+              type="button"
+              title="New"
+              aria-label="New instruction"
+              onClick={addInstruction}
+            >
+              <Icon icon={Plus} />
+            </button>
+          </div>
         </li>
-        {renderTreeFolder('agents', 'agents', agents.length, agents.map((item, index) => (
+        {renderTreeFolder('agents', 'agents', agents.length, 'New agent', addAgent, agents.map((item, index) => (
           <li key={`agent-${index}`}>
             <button
               className="harness-tree-child"
@@ -1937,7 +1813,7 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        {renderTreeFolder('skills', 'skills', skills.length, skills.map((item, index) => (
+        {renderTreeFolder('skills', 'skills', skills.length, 'New skill', addSkill, skills.map((item, index) => (
           <li key={`skill-${index}`}>
             <button
               className="harness-tree-child"
@@ -1949,7 +1825,7 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        {renderTreeFolder('workflows', 'workflows', workflows.length, workflows.map((item, index) => (
+        {renderTreeFolder('workflows', 'workflows', workflows.length, 'New workflow', addWorkflow, workflows.map((item, index) => (
           <li key={`workflow-${index}`}>
             <button
               className="harness-tree-child"
@@ -1961,7 +1837,7 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        {renderTreeFolder('models', 'models', models.length, models.map((item, index) => (
+        {renderTreeFolder('models', 'models', models.length, 'New model', addModel, models.map((item, index) => (
           <li key={`model-${index}`}>
             <button
               className="harness-tree-child"
@@ -1973,7 +1849,7 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        {renderTreeFolder('providers', 'providers', providers.length, providers.map((item, index) => (
+        {renderTreeFolder('providers', 'providers', providers.length, 'New provider', addProvider, providers.map((item, index) => (
           <li key={`provider-${index}`}>
             <button
               className="harness-tree-child"
@@ -1985,7 +1861,7 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        {renderTreeFolder('mcp', 'mcp', mcpServers.length, mcpServers.map((item, index) => (
+        {renderTreeFolder('mcp', 'mcp', mcpServers.length, 'New MCP server', addMcp, mcpServers.map((item, index) => (
           <li key={`mcp-${index}`}>
             <button
               className="harness-tree-child"

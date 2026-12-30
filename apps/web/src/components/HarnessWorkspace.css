@@ -130,7 +130,8 @@
   min-width: 0;
 }
 
-.harness-tree-chevron {
+.harness-tree-chevron,
+.harness-tree-plus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -152,7 +153,13 @@
   color: var(--text);
 }
 
-.harness-tree-chevron .ui-icon {
+.harness-tree-plus:hover {
+  background: var(--control);
+  color: var(--accent);
+}
+
+.harness-tree-chevron .ui-icon,
+.harness-tree-plus .ui-icon {
   width: 14px;
   height: 14px;
 }
@@ -183,6 +190,11 @@
 
 .harness-tree-label {
   flex: 1;
+}
+
+.harness-tree-folder-row > .harness-tree-leaf {
+  flex: 1;
+  width: auto;
 }
 
 .harness-tree-label:hover,
@@ -345,24 +357,10 @@
   font-weight: 650;
 }
 
-.harness-panel-head > span,
-.harness-panel-actions > span {
+.harness-panel-head > span {
   color: var(--muted);
   font-size: 10px;
   white-space: nowrap;
-}
-
-.harness-panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.harness-new {
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: 10px;
 }
 
 .harness-delete {
@@ -730,7 +728,8 @@
     padding: 8px 10px;
   }
 
-  .harness-tree-chevron {
+  .harness-tree-chevron,
+  .harness-tree-plus {
     width: 36px;
     height: 40px;
   }
@@ -768,7 +767,6 @@
   .harness-save,
   .harness-refresh,
   .harness-add,
-  .harness-new,
   .harness-delete,
   .harness-row-remove {
     min-height: 40px;
@@ -777,6 +775,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .harness-tree-chevron,
+  .harness-tree-plus,
   .harness-tree-label,
   .harness-tree-leaf,
   .harness-tree-child,
