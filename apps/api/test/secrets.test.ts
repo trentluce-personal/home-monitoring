@@ -210,6 +210,11 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await service.authorize(writer.token, 'write:backlog');
   await assert.rejects(service.authorize(writer.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
 
+  const modelWriter = await service.createToken({ name: 'ModelWriter', scopes: ['write:models'] });
+  await service.authorize(modelWriter.token, 'write:models');
+  await service.authorize(modelWriter.token, 'read:models');
+  await assert.rejects(service.authorize(modelWriter.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
+
   await service.revokeToken(created.id);
   await assert.rejects(service.validateToken(created.token), (error: unknown) => error instanceof HttpError && error.status === 401);
 
@@ -223,7 +228,7 @@ test('agent token lifecycle enforces scopes, environments, expiry and revocation
   await assert.rejects(service.validateToken('fsk_nope'), (error: unknown) => error instanceof HttpError && error.status === 401);
 });
 
-test('default agent tokens carry the full agent scopes except browser:prod', async (t) => {
+test('default agent tokens carry the full agent scopes except browser:prod and write:models', async (t) => {
   const service = new SecretsService(new MemorySecrets(), { keyPath: await keyPath(t) });
   const created = await service.createToken({ name: 'Default' });
   assert.deepEqual(created.scopes, [
@@ -241,11 +246,16 @@ test('default agent tokens carry the full agent scopes except browser:prod', asy
   ]);
   assert.deepEqual(created.scopes, [...defaultTokenScopes]);
   assert.ok(!created.scopes.includes('browser:prod'));
+  assert.ok(!created.scopes.includes('write:models'));
   for (const scope of created.scopes) {
     await service.authorize(created.token, scope as (typeof defaultTokenScopes)[number]);
   }
   await assert.rejects(
     service.authorize(created.token, 'browser:prod'),
+    (error: unknown) => error instanceof HttpError && error.status === 403,
+  );
+  await assert.rejects(
+    service.authorize(created.token, 'write:models'),
     (error: unknown) => error instanceof HttpError && error.status === 403,
   );
 });

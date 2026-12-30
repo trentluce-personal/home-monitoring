@@ -507,7 +507,8 @@ Task details includes **Refresh workspace**, which calls the refresh route and
 reports verification failures without hiding the workspace. New agent tokens
 default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
 `read:graph`, `read:release`, `release:operate`, `read:host`, `host:operate`,
-`read:browser`, and `browser:use`; `browser:prod` remains an explicit opt-in.
+`read:browser`, and `browser:use`; `browser:prod` and `write:models` remain
+explicit opt-ins (`write:models` also satisfies `read:models`).
 
 ### Intentional limits
 
@@ -519,7 +520,9 @@ default to `read:secrets`, `read:backlog`, `write:backlog`, `read:models`,
   local dev stack with the pinned `npm run browser --` CLI, and use the
   server-side release gate (`release_build` runs `npm run test:ui`). The
   `forge_browser_*` tools target prod only and are read-only.
-- Secrets, graph, and models are read-only to agents.
+- Secrets and graph are read-only to agents; saved models are writable only with
+  the opt-in `write:models` scope (create/save via the agent API or
+  `forge_models_create`/`forge_models_save`).
 - Prod writes and releases require owner approval; agents submit requests and
   never write prod directly.
 - `browser:prod` is an explicit opt-in; default tokens include browser read and

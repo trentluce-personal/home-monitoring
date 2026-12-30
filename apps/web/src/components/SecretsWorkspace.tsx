@@ -49,6 +49,7 @@ const sharedSecretKeys = new Set([
 ]);
 const additionalScopes = [
   { value: 'browser:prod', label: 'Prod browser', description: 'Request owner-approved, read-only prod browser sessions (includes read:browser)' },
+  { value: 'write:models', label: 'Write models', description: 'Create and save Forge saved Graph models (includes read:models)' },
 ];
 
 function message(cause: unknown, fallback: string) {

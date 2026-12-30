@@ -131,7 +131,7 @@ async function readJson(token: string, path: string): Promise<unknown> {
   return (await call(token, path)).json();
 }
 
-async function writeJson(token: string, method: 'POST' | 'PATCH', path: string, payload: unknown): Promise<unknown> {
+async function writeJson(token: string, method: 'POST' | 'PATCH' | 'PUT', path: string, payload: unknown): Promise<unknown> {
   return (await call(token, path, method, payload)).json();
 }
 
@@ -436,6 +436,36 @@ function createMcpServer(token: string): McpServer {
   }, async ({ id }) => {
     try {
       return text(JSON.stringify(await readJson(token, `/api/agent/models/${encodeURIComponent(id)}`), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('models_create', {
+    description: 'Create a saved graph model.',
+    inputSchema: {
+      name: z.string().describe('Model name'),
+      model: z.record(z.string(), z.unknown()).describe('Model JSON'),
+    },
+  }, async ({ name, model }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'POST', '/api/agent/models', { name, model }), null, 2));
+    } catch (error) {
+      return failure(error);
+    }
+  });
+
+  server.registerTool('models_save', {
+    description: 'Save an existing saved graph model.',
+    inputSchema: {
+      id: z.string().describe('Model id'),
+      expectedRevision: z.number().int().min(0).describe('Expected current model revision'),
+      name: z.string().describe('Model name'),
+      model: z.record(z.string(), z.unknown()).describe('Model JSON'),
+    },
+  }, async ({ id, expectedRevision, name, model }) => {
+    try {
+      return text(JSON.stringify(await writeJson(token, 'PUT', `/api/agent/models/${encodeURIComponent(id)}`, { expectedRevision, name, model }), null, 2));
     } catch (error) {
       return failure(error);
     }
