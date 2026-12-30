@@ -54,6 +54,7 @@ export interface SecretAudit {
   environmentId: string | null;
   action: string;
   keyCount: number;
+  detail: string;
   ip: string;
   userAgent: string;
   createdAt: string;
@@ -121,6 +122,8 @@ export const secretsApi = {
   createToken: (input: { name: string; scopes: string[]; environmentIds?: string[]; expiresAt?: string; saveAsSecret?: { environmentId: string; key: string } }) =>
     request<{ token: AgentTokenCreated }>('/secrets/tokens', 'POST', input),
   revokeToken: (id: string) => request<{ token: AgentToken }>(`/secrets/tokens/${encodeURIComponent(id)}/revoke`, 'POST'),
+  updateToken: (id: string, input: { scopes?: string[]; environmentIds?: string[] }) =>
+    request<{ token: AgentToken }>(`/secrets/tokens/${encodeURIComponent(id)}`, 'PATCH', input),
   deleteToken: (id: string) => request<void>(`/secrets/tokens/${encodeURIComponent(id)}`, 'DELETE'),
   audit: (limit = 100) => request<{ audit: SecretAudit[] }>(`/secrets/audit?limit=${limit}`),
 };

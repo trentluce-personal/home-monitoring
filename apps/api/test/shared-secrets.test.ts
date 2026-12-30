@@ -13,9 +13,17 @@ import { openStore } from '../src/store.ts';
 import { HttpError } from '../src/validation.ts';
 import { close, fakeAgentHost, FakeAgentStore, listen, MemorySecrets } from './helpers.ts';
 
+type Cleanup = () => void | Promise<void>;
+const pendingCleanups = new WeakMap<TestContext, Cleanup[]>();
+
 async function directory(t: TestContext): Promise<{ dir: string; keyPath: string; dbPath: string; modelPath: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'shared-secrets-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cleanups: Cleanup[] = [];
+  pendingCleanups.set(t, cleanups);
+  t.after(async () => {
+    for (const cleanup of cleanups.splice(0)) await cleanup();
+    await rm(dir, { recursive: true, force: true });
+  });
   return { dir, keyPath: join(dir, 'secrets.key'), dbPath: join(dir, 'test.sqlite'), modelPath: join(dir, 'model.json') };
 }
 
@@ -83,7 +91,15 @@ async function appFor(t: TestContext, env: NodeJS.ProcessEnv, persistence: Memor
   const address = server.address() as AddressInfo;
   const host = listenHost.includes(':') ? `[${listenHost}]` : listenHost;
   const base = `http://${host}:${address.port}`;
-  t.after(() => { close(server); });
+  const cleanup = async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  };
+  const cleanups = pendingCleanups.get(t);
+  if (cleanups) cleanups.push(cleanup);
+  else t.after(cleanup);
   return { base, server };
 }
 

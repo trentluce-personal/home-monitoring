@@ -1,7 +1,11 @@
 import { test, type TestContext } from 'node:test';
+import { once } from 'node:events';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../src/server.ts';
+import { openStore } from '../src/store.ts';
 import { assertSecretsKeyAllowed, defaultTokenScopes, parseEnv, prodSecretsKeyPath, SecretsService } from '../src/secrets.ts';
 import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from '../src/secrets-store.ts';
 import { HttpError } from '../src/validation.ts';
@@ -354,6 +358,124 @@ test('a different key cannot decrypt stored secrets', async (t) => {
   const secondSecret = await second.createSecret(environment.id, { key: 'OTHER', value: 'xyz' });
   await assert.rejects(second.revealSecret(firstSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
   await assert.rejects(first.revealSecret(secondSecret.id), (error: unknown) => error instanceof HttpError && error.status === 500);
+});
+
+test('agent token scopes can be updated in place and errors are validated', async (t) => {
+  let clock = Date.parse('2026-11-30T00:00:00.000Z');
+  const persistence = new MemorySecrets();
+  const service = new SecretsService(persistence, { keyPath: await keyPath(t), now: () => clock });
+  const environment = await service.createEnvironment({ name: 'Prod' });
+  const created = await service.createToken({
+    name: 'Agent',
+    scopes: ['read:secrets', 'read:backlog'],
+    environmentIds: [environment.id],
+  });
+  const before = persistence.tokensById.get(created.id)!;
+  clock += 1_000;
+
+  const updated = await service.updateToken(created.id, { scopes: ['write:models', 'read:graph'] });
+  assert.deepEqual(updated.scopes, ['write:models', 'read:graph']);
+  assert.deepEqual(updated.environmentIds, [environment.id]);
+  assert.equal(updated.tokenPrefix, created.tokenPrefix);
+  assert.equal(updated.createdAt, created.createdAt);
+  assert.equal(updated.lastUsedAt, created.lastUsedAt);
+  assert.equal(updated.expiresAt, created.expiresAt);
+  assert.equal(updated.revokedAt, null);
+  assert.equal('token' in updated, false);
+  const after = persistence.tokensById.get(created.id)!;
+  assert.equal(after.tokenHash, before.tokenHash);
+  assert.equal(after.tokenPrefix, before.tokenPrefix);
+  assert.equal(after.lastUsedAt, before.lastUsedAt);
+
+  await service.authorize(created.token, 'write:models');
+  await service.authorize(created.token, 'read:models');
+  await service.authorize(created.token, 'read:graph');
+  await assert.rejects(service.authorize(created.token, 'read:secrets'), (error: unknown) => error instanceof HttpError && error.status === 403);
+  assert.deepEqual((await service.validateToken(created.token)).scopes, ['write:models', 'read:graph']);
+
+  const other = await service.createEnvironment({ name: 'Other' });
+  const moved = await service.updateToken(created.id, { environmentIds: [other.id] });
+  assert.deepEqual(moved.environmentIds, [other.id]);
+  assert.deepEqual(moved.scopes, ['write:models', 'read:graph']);
+
+  await assert.rejects(service.updateToken(created.id, { scopes: ['not:a:scope'] }), (error: unknown) => error instanceof HttpError && error.status === 400);
+  await assert.rejects(service.updateToken(created.id, { scopes: [] }), (error: unknown) => error instanceof HttpError && error.status === 400);
+  await assert.rejects(service.updateToken(created.id, {}), (error: unknown) => error instanceof HttpError && error.status === 400);
+  await assert.rejects(
+    service.updateToken(created.id, { environmentIds: ['00000000-0000-4000-8000-000000000000'] }),
+    (error: unknown) => error instanceof HttpError && error.status === 400,
+  );
+  await assert.rejects(
+    service.updateToken('00000000-0000-4000-8000-000000000000', { scopes: ['read:secrets'] }),
+    (error: unknown) => error instanceof HttpError && error.status === 404,
+  );
+  await assert.rejects(service.updateToken('not-an-id', { scopes: ['read:secrets'] }), (error: unknown) => error instanceof HttpError && error.status === 400);
+
+  await service.revokeToken(created.id);
+  await assert.rejects(
+    service.updateToken(created.id, { scopes: ['read:secrets'] }),
+    (error: unknown) => error instanceof HttpError && error.status === 409,
+  );
+});
+
+test('PATCH /api/secrets/tokens/:id updates scopes immediately and audits the change', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'forge-secrets-http-'));
+  const persistence = new MemorySecrets();
+  const service = new SecretsService(persistence, { keyPath: join(directory, 'secrets.key') });
+  const environment = await service.createEnvironment({ name: 'Prod' });
+  const created = await service.createToken({
+    name: 'Agent',
+    scopes: ['read:secrets'],
+    environmentIds: [environment.id],
+  });
+  const server = createApp({
+    dbPath: join(directory, 'backlog.sqlite'),
+    modelPath: join(directory, 'model.json'),
+    webRoot: directory,
+    backlogStore: { ...openStore(join(directory, 'backlog.sqlite'), false), secrets: persistence },
+    env: { AUTH_MODE: 'off' },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`${base}/api/secrets/tokens/${created.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopes: ['read:secrets', 'write:models'] }),
+  });
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { token: Record<string, unknown> };
+  assert.deepEqual(payload.token.scopes, ['read:secrets', 'write:models']);
+  assert.equal('token' in payload.token, false);
+  assert.equal(JSON.stringify(payload).includes(created.token), false);
+
+  await service.authorize(created.token, 'write:models');
+  await service.authorize(created.token, 'read:models');
+  await assert.rejects(service.authorize(created.token, 'read:backlog'), (error: unknown) => error instanceof HttpError && error.status === 403);
+
+  const audit = (await service.audits()).find(record => record.action === 'token.scopes.update');
+  assert.ok(audit);
+  assert.equal(audit.tokenId, created.id);
+  assert.equal(audit.keyCount, 2);
+  assert.equal(audit.detail, 'read:secrets write:models');
+
+  const revoked = await fetch(`${base}/api/secrets/tokens/${created.id}/revoke`, { method: 'POST' });
+  assert.equal(revoked.status, 200);
+  const blocked = await fetch(`${base}/api/secrets/tokens/${created.id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopes: ['read:secrets'] }),
+  });
+  assert.equal(blocked.status, 409);
 });
 
 test('non-prod refuses the prod secrets key', () => {

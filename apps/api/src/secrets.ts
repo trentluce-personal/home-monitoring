@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import type { AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
+import type { AgentTokenPatch, AgentTokenRecord, SecretAuditRecord, SecretEnvironment, SecretRecord, SecretsPersistence } from './secrets-store.ts';
 import { HttpError, id, text } from './validation.ts';
 
 export const secretScopes = ['read:secrets', 'read:backlog', 'write:backlog', 'read:models', 'write:models', 'read:graph', 'read:release', 'release:operate', 'read:host', 'host:operate', 'read:browser', 'browser:use', 'browser:prod'] as const;
@@ -742,6 +742,28 @@ export class SecretsService {
     return { ...tokenView(created), token };
   }
 
+  async updateToken(tokenId: string, input: { scopes?: unknown; environmentIds?: unknown }): Promise<AgentTokenView> {
+    const existing = await this.persistence.token(id(tokenId));
+    if (!existing) throw new HttpError(404, 'Agent token not found.');
+    if (existing.revokedAt) throw new HttpError(409, 'Revoked tokens cannot be edited.');
+    if (input.scopes === undefined && input.environmentIds === undefined) {
+      throw new HttpError(400, 'Provide scopes or environments to update.');
+    }
+    const patch: AgentTokenPatch = {};
+    if (input.scopes !== undefined) patch.scopes = tokenScopes(input.scopes);
+    if (input.environmentIds !== undefined) {
+      const environments = await this.persistence.environments();
+      const environmentIds = tokenEnvironments(input.environmentIds);
+      for (const environmentId of environmentIds) {
+        if (!environments.some(environment => environment.id === environmentId)) throw new HttpError(400, 'Environment does not exist.');
+      }
+      patch.environmentIds = environmentIds;
+    }
+    const updated = await this.persistence.updateToken(existing.id, patch);
+    if (!updated) throw new HttpError(404, 'Agent token not found.');
+    return tokenView(updated);
+  }
+
   async revokeToken(tokenId: string): Promise<AgentTokenView> {
     const updated = await this.persistence.updateToken(id(tokenId), { revokedAt: this.timestamp() });
     if (!updated) throw new HttpError(404, 'Agent token not found.');
@@ -775,7 +797,7 @@ export class SecretsService {
     return tokenView(await this.validateToken(token));
   }
 
-  async audit(record: { actor: string; tokenId?: string | null; environmentId?: string | null; action: string; keyCount?: number; ip?: string; userAgent?: string }): Promise<void> {
+  async audit(record: { actor: string; tokenId?: string | null; environmentId?: string | null; action: string; keyCount?: number; detail?: string; ip?: string; userAgent?: string }): Promise<void> {
     await this.persistence.audit({
       id: this.newId(),
       actor: record.actor,
@@ -783,6 +805,7 @@ export class SecretsService {
       environmentId: record.environmentId ?? null,
       action: record.action,
       keyCount: record.keyCount ?? 0,
+      detail: record.detail ?? '',
       ip: record.ip ?? '',
       userAgent: record.userAgent ?? '',
       createdAt: this.timestamp(),

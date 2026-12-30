@@ -53,6 +53,19 @@ export async function secretsFixture(t, browser, { scene = 'prod', theme = 'dark
     syncConflicts: [],
     createBodies: [],
     updateBodies: [],
+    updateTokenBodies: [],
+    tokens: [
+      {
+        id: 'tok-active', name: 'Dev agent', tokenPrefix: 'fsk_active12',
+        scopes: ['read:secrets', 'read:backlog'], environmentIds: ['env-forge'],
+        createdAt: now, lastUsedAt: null, expiresAt: null, revokedAt: null,
+      },
+      {
+        id: 'tok-revoked', name: 'Old agent', tokenPrefix: 'fsk_revoked1',
+        scopes: ['read:secrets'], environmentIds: ['env-forge'],
+        createdAt: now, lastUsedAt: null, expiresAt: null, revokedAt: now,
+      },
+    ],
   };
 
   await context.route('**/*', async route => {
@@ -73,7 +86,17 @@ export async function secretsFixture(t, browser, { scene = 'prod', theme = 'dark
       return json({ available: true, canShare: state.canShare, lastSyncedAt: state.lastSyncedAt });
     }
     if (method === 'GET' && path === '/api/secrets/environments') return json({ environments: state.environments });
-    if (method === 'GET' && path === '/api/secrets/tokens') return json({ tokens: [] });
+    if (method === 'GET' && path === '/api/secrets/tokens') return json({ tokens: state.tokens });
+    const tokenPath = /^\/api\/secrets\/tokens\/([^/]+)$/.exec(path);
+    if (tokenPath && method === 'PATCH') {
+      const body = request.postDataJSON();
+      state.updateTokenBodies.push({ id: tokenPath[1], ...body });
+      const found = state.tokens.find(item => item.id === tokenPath[1]);
+      if (!found) return json({ error: 'Agent token not found.' }, 404);
+      if (found.revokedAt) return json({ error: 'Revoked tokens cannot be edited.' }, 409);
+      Object.assign(found, body);
+      return json({ token: found });
+    }
     const list = /^\/api\/secrets\/environments\/([^/]+)\/secrets$/.exec(path);
     if (list && method === 'GET') {
       return json({ secrets: state.secretsByEnv[list[1]] ?? [], canShare: state.canShare });

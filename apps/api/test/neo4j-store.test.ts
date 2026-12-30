@@ -616,6 +616,7 @@ test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !en
     environmentId: environment.id,
     action: 'list',
     keyCount: 1,
+    detail: '',
     ip: '127.0.0.1',
     userAgent: 'test',
     createdAt: now,
