@@ -158,6 +158,20 @@ export interface ConfigFile {
   hash: string;
 }
 
+export interface ProviderCatalogModel {
+  id?: string;
+  modelID: string;
+  name: string;
+  providerID: string;
+  limit?: { context?: number; output?: number };
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  name: string;
+  models: Record<string, ProviderCatalogModel>;
+}
+
 export class HarnessApiError extends Error {
   constructor(message: string, public readonly status: number) { super(message); }
 }
@@ -187,4 +201,5 @@ export const harnessApi = {
   saveConfig: (bundle: ConfigBundle, options: { replace?: boolean } = {}) =>
     request<{ config: ConfigBundle; counts: ConfigCounts }>(`/config${options.replace ? '?replace=true' : ''}`, 'PUT', bundle),
   assembled: () => request<{ files: ConfigFile[] }>('/config/assembled'),
+  providerModels: () => request<{ providers: ProviderCatalogEntry[] }>('/config/provider-models'),
 };

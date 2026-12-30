@@ -1193,6 +1193,28 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, result);
         return;
       }
+      if (url.pathname === '/api/config/provider-models' && method === 'GET') {
+        let providers: unknown[] = [];
+        if (agentHostClient) {
+          try {
+            const workspaces = await agentHostClient.list();
+            const running = workspaces.filter(workspace => workspace.status === 'running' && workspace.opencodePort > 0);
+            for (const workspace of running) {
+              try {
+                const payload = await agentHostClient.providers(workspace.id) as { providers?: unknown } | null;
+                providers = Array.isArray(payload?.providers) ? payload.providers : [];
+                break;
+              } catch {
+                /* try the next running workspace */
+              }
+            }
+          } catch {
+            providers = [];
+          }
+        }
+        json(response, 200, { providers });
+        return;
+      }
       if (url.pathname === '/api/agent/status' && method === 'GET') {
         const view = await requireSecrets().tokenStatus(bearerToken(request));
         await agentAudit(view, request, 'agent.status');

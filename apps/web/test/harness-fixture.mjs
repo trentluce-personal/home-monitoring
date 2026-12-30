@@ -133,6 +133,41 @@ function sampleAssembled() {
   ];
 }
 
+function sampleProviders() {
+  const deepinfraModel = (id, name, context, output) => ({
+    id,
+    modelID: id,
+    name,
+    providerID: 'deepinfra',
+    limit: { context, output },
+  });
+  return [
+    {
+      id: 'deepinfra',
+      name: 'DeepInfra',
+      models: {
+        'deepseek-ai/DeepSeek-V4.1-Flash-1017': deepinfraModel('deepseek-ai/DeepSeek-V4.1-Flash-1017', 'DeepSeek V4.1 Flash', 128000, 8192),
+        'deepseek-ai/DeepSeek-V4-Flash-0731': deepinfraModel('deepseek-ai/DeepSeek-V4-Flash-0731', 'DeepSeek V4 Flash', 128000, 8192),
+        'Qwen/Qwen3-235B-A22B-Instruct-2507': deepinfraModel('Qwen/Qwen3-235B-A22B-Instruct-2507', 'Qwen3 235B A22B Instruct 2507', 131072, 16384),
+      },
+    },
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      models: {
+        'gpt-5': { id: 'gpt-5', modelID: 'gpt-5', name: 'GPT-5', providerID: 'openai', limit: { context: 400000, output: 128000 } },
+      },
+    },
+    {
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      models: {
+        'gpt-6.1-sol': { id: 'gpt-6.1-sol', modelID: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', providerID: 'github-copilot' },
+      },
+    },
+  ];
+}
+
 function countsFor(bundle) {
   const builtin = bundle.agents.filter(agent => agent.builtin).length;
   return {
@@ -204,6 +239,7 @@ export async function harnessFixture(t, browser, {
     bundle: sampleBundle(),
     assembled: sampleAssembled(),
     getConfigCalls: 0,
+    providerModelsCalls: 0,
     assembledCalls: 0,
     putBodies: [],
     failPut: false,
@@ -227,6 +263,10 @@ export async function harnessFixture(t, browser, {
     if (method === 'GET' && path === '/api/auth/me') return json({ enabled: true, user: owner });
     if (method === 'GET' && path === '/api/status') return json({ ok: true, store: 'neo4j', graph: 'connected' });
     if (method === 'GET' && /^\/api\/(projects|tasks|tags)$/.test(path)) return json({ [path.slice(5)]: [] });
+    if (method === 'GET' && path === '/api/config/provider-models') {
+      state.providerModelsCalls += 1;
+      return json({ providers: sampleProviders() });
+    }
     if (method === 'GET' && path === '/api/config') {
       state.getConfigCalls += 1;
       if (configStatus !== 200) return json({ error: 'You do not have access to this action.' }, configStatus);
