@@ -12,7 +12,7 @@
     "test:offline": "node --test scripts/offline-luce.test.mjs",
     "test:watchdog": "npm run test --workspace apps/watchdog",
     "test:api": "npm run test --workspace apps/api",
-    "test:ui": "npm run build --workspace apps/web && node --test --test-concurrency=1 apps/web/test/agents-interactions.mjs apps/web/test/agents-matrix.mjs apps/web/test/agents-models.mjs apps/web/test/panels-interactions.mjs apps/web/test/secrets-interactions.mjs apps/web/test/gallery-interactions.mjs",
+    "test:ui": "npm run build --workspace apps/web && node --test --test-concurrency=1 apps/web/test/agents-interactions.mjs apps/web/test/agents-matrix.mjs apps/web/test/agents-models.mjs apps/web/test/panels-interactions.mjs apps/web/test/secrets-interactions.mjs apps/web/test/harness-interactions.mjs apps/web/test/gallery-interactions.mjs",
     "test:agent-host": "npm run test --workspace apps/agent-host",
     "agent-host:dev": "npm run dev --workspace apps/agent-host",
     "agent-host:build": "npm run build --workspace apps/agent-host",

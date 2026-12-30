@@ -315,9 +315,7 @@ function normalizeWorkflow(value: unknown, index: number): WorkflowFile {
   const body = asObject(value, field);
   const nameKey = validateNameKey(body.nameKey, `${field}.nameKey`);
   const content = optionalString(body.body, `${field}.body`, '', 2_000_000);
-  const title = body.title === undefined
-    ? firstHeading(content) ?? nameKey
-    : requiredString(body.title, `${field}.title`, 500);
+  const title = firstHeading(content) ?? nameKey;
   return {
     id: typeof body.id === 'string' ? body.id : '',
     nameKey,
