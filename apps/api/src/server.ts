@@ -325,6 +325,7 @@ function authPublicPath(pathname: string): boolean {
 
 function requiredCapability(method: string | undefined, pathname: string): ForgeCapability {
   if (pathname.startsWith('/api/admin/')) return 'admin';
+  if (pathname === '/api/config' || pathname.startsWith('/api/config/')) return 'admin';
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
   if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
@@ -686,6 +687,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       actor: `token:${record.name}`,
       tokenId: record.id,
       environmentId,
+      action,
+      keyCount,
+      ip: request.socket.remoteAddress ?? '',
+      userAgent: String(request.headers['user-agent'] ?? '').slice(0, 500),
+    });
+  }
+  async function uiConfigAudit(request: IncomingMessage, action: string, keyCount = 0) {
+    await requireSecrets().audit({
+      actor: 'ui',
+      environmentId: null,
       action,
       keyCount,
       ip: request.socket.remoteAddress ?? '',
@@ -1158,6 +1169,28 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       if (url.pathname === '/api/secrets/audit' && method === 'GET') {
         const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '100', 10) || 100));
         json(response, 200, { audit: await requireSecrets().audits(limit) });
+        return;
+      }
+      if (url.pathname === '/api/config' && method === 'GET') {
+        const bundle = await requireConfig().getConfig();
+        await uiConfigAudit(request, 'config.get');
+        json(response, 200, bundle);
+        return;
+      }
+      if (url.pathname === '/api/config' && method === 'PUT') {
+        const replace = url.searchParams.get('replace') === 'true';
+        const result = await requireConfig().updateConfig(await body(request, 4 * 1024 * 1024), { replace });
+        const entityCount = result.counts.agents + result.counts.builtinAgents + result.counts.skills
+          + result.counts.workflows + result.counts.instructions + result.counts.models
+          + result.counts.providers + result.counts.mcpServers;
+        await uiConfigAudit(request, 'config.update', entityCount);
+        json(response, 200, result);
+        return;
+      }
+      if (url.pathname === '/api/config/assembled' && method === 'GET') {
+        const result = await requireConfig().assembled();
+        await uiConfigAudit(request, 'config.assembled', result.files.length);
+        json(response, 200, result);
         return;
       }
       if (url.pathname === '/api/agent/status' && method === 'GET') {

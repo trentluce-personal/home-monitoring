@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, Palette, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, X } from 'lucide-react';
+import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, Palette, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, Wrench, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -28,6 +28,7 @@ const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then
 const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').then(module => ({ default: module.ReleasesWorkspace })));
 const HostOpsWorkspace = lazy(() => import('./components/HostOpsWorkspace').then(module => ({ default: module.HostOpsWorkspace })));
 const AdminWorkspace = lazy(() => import('./components/AdminWorkspace').then(module => ({ default: module.AdminWorkspace })));
+const HarnessWorkspace = lazy(() => import('./components/HarnessWorkspace').then(module => ({ default: module.HarnessWorkspace })));
 const UiUxGallery = lazy(() => import('./components/UiUxGallery').then(module => ({ default: module.UiUxGallery })));
 
 type Editor = { kind: 'project'; project?: Project } | { kind: 'task'; task: Task; initialStatus?: never } | { kind: 'task'; task?: never; initialStatus: Status } | null;
@@ -68,6 +69,7 @@ export function App() {
   const [hostopsVisited, setHostopsVisited] = useState(false);
   const [monitorVisited, setMonitorVisited] = useState(false);
   const [adminVisited, setAdminVisited] = useState(false);
+  const [harnessVisited, setHarnessVisited] = useState(false);
   const [galleryVisited, setGalleryVisited] = useState(false);
   const modelPersistence = useModelPersistence();
   const backlogLive = useLive('backlog');
@@ -167,6 +169,7 @@ export function App() {
     agents: 'Agents',
     sessions: 'Sessions',
     vault: 'Secrets',
+    harness: 'Harness',
     releases: 'Releases',
     hostops: 'Host Ops',
     admin: 'Admin',
@@ -368,6 +371,7 @@ export function App() {
               <li><button className={`nav-item ${workspace === 'agents' ? 'active' : ''}`} aria-label="Agents" title="Agents" aria-current={workspace === 'agents' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAgentsVisited(true); navigateWorkspace('agents'); }}><Icon icon={Bot} /><span>Agents</span></button></li>
               <li><button className={`nav-item ${workspace === 'sessions' ? 'active' : ''}`} aria-label="Sessions" title="Sessions" aria-current={workspace === 'sessions' ? 'true' : undefined} disabled={navBusy} onClick={() => { setSessionsVisited(true); navigateWorkspace('sessions'); }}><Icon icon={History} /><span>Sessions</span></button></li>
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
+              {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'harness' ? 'active' : ''}`} aria-label="Harness" title="Harness" aria-current={workspace === 'harness' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHarnessVisited(true); navigateWorkspace('harness'); }}><Icon icon={Wrench} /><span>Harness</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'releases' ? 'active' : ''}`} aria-label="Releases" title="Releases" aria-current={workspace === 'releases' ? 'true' : undefined} disabled={navBusy} onClick={() => { setReleasesVisited(true); navigateWorkspace('releases'); }}><Icon icon={Rocket} /><span>Releases</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'hostops' ? 'active' : ''}`} aria-label="Host Ops" title="Host Ops" aria-current={workspace === 'hostops' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHostopsVisited(true); navigateWorkspace('hostops'); }}><Icon icon={Server} /><span>Host Ops</span></button></li>}
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'gallery' ? 'active' : ''}`} aria-label="UI/UX Gallery" title="UI/UX Gallery" aria-current={workspace === 'gallery' ? 'true' : undefined} disabled={navBusy} onClick={() => { setGalleryVisited(true); navigateWorkspace('gallery'); }}><Icon icon={Palette} /><span>UI/UX Gallery</span></button></li>}
@@ -437,6 +441,11 @@ export function App() {
         {vaultVisited && <div className="vault-workspace-shell" hidden={workspace !== 'vault'}>
           <WorkspaceErrorBoundary name="Secrets">
             <Suspense fallback={<WorkspaceLoading label="Opening secrets" />}><SecretsWorkspace /></Suspense>
+          </WorkspaceErrorBoundary>
+        </div>}
+        {harnessVisited && <div className="harness-workspace-shell" hidden={workspace !== 'harness'}>
+          <WorkspaceErrorBoundary name="Harness">
+            <Suspense fallback={<WorkspaceLoading label="Opening harness" />}><HarnessWorkspace /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {releasesVisited && <div className="releases-workspace-shell" hidden={workspace !== 'releases'}>
