@@ -1332,6 +1332,12 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 200, { models });
         return;
       }
+      if (url.pathname === '/api/agent/models' && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:models');
+        const model = await namedModelStore.create(await body(request, MODEL_BODY_LIMIT));
+        await agentAudit(record, request, 'models.create', null, 1);
+        return json(response, 201, model);
+      }
       const agentModelMatch = /^\/api\/agent\/models\/([^/]+)$/.exec(url.pathname);
       if (agentModelMatch && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:models');
@@ -1339,6 +1345,14 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'models.get', null, 1);
         json(response, 200, model);
         return;
+      }
+      if (agentModelMatch && method === 'PUT') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:models');
+        const modelId = agentModelMatch[1]!;
+        if (modelId === 'legacy') throw new HttpError(400, 'Agents cannot overwrite the legacy model.');
+        const model = await namedModelStore.save(modelId, await body(request, MODEL_BODY_LIMIT));
+        await agentAudit(record, request, 'models.save', null, 1);
+        return json(response, 200, model);
       }
       if (url.pathname === '/api/agent/model' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:models');
