@@ -523,8 +523,12 @@ explicit opt-ins (`write:models` also satisfies `read:models`).
 - Secrets and graph are read-only to agents; saved models are writable only with
   the opt-in `write:models` scope (create/save via the agent API or
   `forge_models_create`/`forge_models_save`).
-- Prod writes and releases require owner approval; agents submit requests and
-  never write prod directly.
+- Prod writes and releases require owner approval; agent promote/rollback
+  requests stay pending. After standing static-UI approval or explicit owner
+  confirmation via the opencode `question` tool, the agent calls
+  `release_approve` (or `release_reject` when the owner declines); the server
+  records the actor, one-time approval ID, and audit channel. Forge UI approval
+  remains a manual fallback.
 - `browser:prod` is an explicit opt-in; default tokens include browser read and
   use scopes, while prod browser sessions require `browser:prod`.
 
@@ -1180,6 +1184,23 @@ JSON endpoints under `/api`:
   request; a changed fingerprint/revision returns 409 with the existing request
   id, so re-read status and reconcile instead of resubmitting. Promote and
   rollback dedupe an exact artifact/revision only.
+- Agent release decisions use `POST /agent/releases/:id/approve` and
+  `POST /agent/releases/:id/reject` (bearer token scope `release:operate`;
+  reject accepts `{reason?}` or an empty body). Agent promote/rollback requests
+  stay pending; after standing static-UI approval or explicit owner confirmation
+  via the opencode `question` tool, the agent calls `release_approve` (or
+  `release_reject` when the owner declines). These routes call the same
+  approve/reject flow with
+  `channel: "opencode-question"` in the release audit and a
+  `(opencode question gate)` token label. Agents must call these
+  routes only after standing static-UI approval or explicit owner confirmation
+  via the `question` tool; the server records the actor, one-time approval ID,
+  and `opencode-question` audit channel. The server enforces `release:operate`,
+  the one-time approval ID, fingerprint/revision, and the recorded channel; it
+  does not cryptographically verify the chat answer, so the question-tool gate
+  is enforced by agent policy. Forge UI approval remains a manual
+  fallback. The owner-authenticated
+  `/releases/:id/approve|reject` routes still reject agent tokens.
 - Release flow: `release_build` builds a pushed revision in an isolated checkout
   (`npm ci`, `npm run build`, `npm run test:ui`) and records the passing
   `test:ui` gate in the artifact manifest. `release_promote` refuses artifacts

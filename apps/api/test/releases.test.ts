@@ -200,6 +200,77 @@ test('an agent token cannot approve, and AUTH_MODE=off denies approval', async (
   assert.equal((await open.request(`/api/releases/${pending.data.request.id}/approve`, 'POST', undefined, { token: open.operator })).status, 403);
 });
 
+test('operator token approves a pending promote via the agent route and audits the question channel', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1', reason: 'ship it' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const request = promote.data.request;
+  assert.equal(request.status, 'pending');
+
+  for (const token of [f.reader, f.other]) {
+    const denied = await f.request(`/api/agent/releases/${request.id}/approve`, 'POST', undefined, { token });
+    assert.equal(denied.status, 403);
+  }
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+
+  const approved = await f.request(`/api/agent/releases/${request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.request.status, 'succeeded');
+  assert.equal(approved.data.request.decidedByLabel, 'operator (opencode question gate)');
+
+  const promoteCalls = f.fake.state.calls.filter(call => call.path === '/promote');
+  assert.equal(promoteCalls.length, 1);
+  assert.deepEqual(promoteCalls[0]!.body, {
+    artifactId: 'artifact-1', approvalId: request.approvalId, requestId: request.id,
+  });
+
+  const duplicate = await f.request(`/api/agent/releases/${request.id}/approve`, 'POST', undefined, { token: f.operator });
+  assert.equal(duplicate.status, 409);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 1);
+
+  const approvalAudit = f.releasePersistence.auditList.find(record =>
+    record.action === 'release.approve' && record.requestId === request.id);
+  assert.ok(approvalAudit);
+  assert.equal(approvalAudit.actorType, 'token');
+  assert.equal(approvalAudit.status, 'succeeded');
+  assert.equal(JSON.parse(approvalAudit.requestJson ?? '{}').channel, 'opencode-question');
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.approve'));
+});
+
+test('operator token rejects a pending request with optional reason and empty body', async (t) => {
+  const f = await fixture(t);
+  f.fake.state.artifacts.set('artifact-1', artifact('artifact-1', 'rev-1'));
+  const promote = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-1' }, { token: f.operator });
+  assert.equal(promote.status, 200);
+  const requestId = promote.data.request.id;
+
+  const rejected = await f.request(`/api/agent/releases/${requestId}/reject`, 'POST', { reason: 'owner declined' }, { token: f.operator });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.request.status, 'rejected');
+  assert.equal(rejected.data.request.decidedByLabel, 'operator (opencode question gate)');
+  assert.match(rejected.data.request.resultJson, /owner declined/);
+  assert.equal(f.fake.state.calls.filter(call => call.path === '/promote').length, 0);
+
+  const rejectAudit = f.releasePersistence.auditList.find(record =>
+    record.action === 'release.reject' && record.requestId === requestId);
+  assert.ok(rejectAudit);
+  assert.equal(rejectAudit.actorType, 'token');
+  assert.equal(JSON.parse(rejectAudit.requestJson ?? '{}').channel, 'opencode-question');
+  assert.ok(f.secretsPersistence.auditList.some(record => record.action === 'release.reject'));
+
+  const duplicate = await f.request(`/api/agent/releases/${requestId}/reject`, 'POST', { reason: 'again' }, { token: f.operator });
+  assert.equal(duplicate.status, 409);
+  assert.equal((await f.request(`/api/agent/releases/${requestId}/approve`, 'POST', undefined, { token: f.operator })).status, 409);
+
+  f.fake.state.artifacts.set('artifact-2', artifact('artifact-2', 'rev-2'));
+  const second = await f.request('/api/agent/releases/promote', 'POST', { artifactId: 'artifact-2' }, { token: f.operator });
+  assert.equal(second.status, 200);
+  const emptyReject = await f.request(`/api/agent/releases/${second.data.request.id}/reject`, 'POST', undefined, { token: f.operator });
+  assert.equal(emptyReject.status, 200);
+  assert.equal(emptyReject.data.request.status, 'rejected');
+});
+
 test('owner rejection closes a pending request without executing', async (t) => {
   const f = await fixture(t);
   const owner = await f.owner();

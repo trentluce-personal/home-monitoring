@@ -655,6 +655,13 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function tokenReleaseActor(record: { id: string; name: string }) {
     return { type: 'token' as const, id: record.id, label: record.name };
   }
+  function agentDecisionReleaseActor(record: { id: string; name: string }) {
+    return {
+      type: 'token' as const,
+      id: record.id,
+      label: `${record.name} (opencode question gate)`,
+    };
+  }
   function requireHostops() {
     if (!hostops) throw new HttpError(503, 'Host operation requests require the Neo4j store.');
     return hostops;
@@ -1383,6 +1390,21 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         const record = await requireSecrets().authorize(bearerToken(request), 'read:release');
         const release = await requireReleases().get(tokenReleaseActor(record), agentReleaseMatch[1]!, meta);
         await agentAudit(record, request, 'release.get', null, 1);
+        return json(response, 200, { request: release });
+      }
+      const agentReleaseDecisionMatch = /^\/api\/agent\/releases\/([0-9a-f-]{36})\/(approve|reject)$/.exec(url.pathname);
+      if (agentReleaseDecisionMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'release:operate');
+        const actor = agentDecisionReleaseActor(record);
+        const context = { ...meta, approvalChannel: 'opencode-question' };
+        const requestId = agentReleaseDecisionMatch[1]!;
+        if (agentReleaseDecisionMatch[2] === 'approve') {
+          const release = await requireReleases().approve(actor, requestId, context);
+          await agentAudit(record, request, 'release.approve', null, 1);
+          return json(response, 200, { request: release });
+        }
+        const release = await requireReleases().reject(actor, requestId, await optionalBody(request), context);
+        await agentAudit(record, request, 'release.reject', null, 1);
         return json(response, 200, { request: release });
       }
       if (url.pathname === '/api/agent/releases/build' && method === 'POST') {
