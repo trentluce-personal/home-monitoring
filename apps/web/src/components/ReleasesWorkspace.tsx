@@ -15,7 +15,6 @@ import {
   approveRelease,
   listReleases,
   rejectRelease,
-  type ReleaseAction,
   type ReleaseRequest,
   type ReleaseStatus,
 } from '../releases-api';
@@ -25,13 +24,13 @@ import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import './ReleasesWorkspace.css';
 
-const actionLabels: Record<ReleaseAction, string> = {
+const actionLabels: Record<string, string> = {
   build: 'Build',
   promote: 'Promote',
   rollback: 'Rollback',
 };
 
-const actionIcons: Record<ReleaseAction, LucideIcon> = {
+const actionIcons: Record<string, LucideIcon> = {
   build: Hammer,
   promote: Rocket,
   rollback: RotateCcw,
@@ -46,6 +45,14 @@ const statusLabels: Record<ReleaseStatus, string> = {
   failed: 'Failed',
   expired: 'Expired',
 };
+
+function actionLabel(action: string) {
+  return actionLabels[action] ?? action.replace(/[-_]+/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
+}
+
+function actionIcon(action: string) {
+  return actionIcons[action] ?? CircleAlert;
+}
 
 function message(cause: unknown, fallback: string) {
   return cause instanceof Error ? cause.message : fallback;
@@ -144,7 +151,7 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
     setNotice('');
     try {
       await approveRelease(request.id);
-      setNotice(`${actionLabels[request.action]} request approved.`);
+      setNotice(`${actionLabel(request.action)} request approved.`);
       await load(true);
     } catch (cause) {
       setActionError(message(cause, 'Could not approve the release request.'));
@@ -169,7 +176,7 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
       await rejectRelease(rejectTarget.id, rejectReason.trim() || undefined);
       setRejectTarget(null);
       setRejectReason('');
-      setNotice(`${actionLabels[rejectTarget.action]} request rejected.`);
+      setNotice(`${actionLabel(rejectTarget.action)} request rejected.`);
       await load(true);
     } catch (cause) {
       setActionError(message(cause, 'Could not reject the release request.'));
@@ -207,8 +214,8 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
           : <ul className="releases-list">
             {requests.map(request => <li key={request.id} className={`release-card is-${request.status}`}>
               <div className="release-card-head">
-                <span className={`release-action is-${request.action}`}><Icon icon={actionIcons[request.action]} /> {actionLabels[request.action]}</span>
-                <span className={`release-status is-${request.status}`}>{statusLabels[request.status]}</span>
+                <span className={`release-action is-${request.action}`}><Icon icon={actionIcon(request.action)} /> {actionLabel(request.action)}</span>
+                <span className={`release-status is-${request.status}`}>{statusLabels[request.status] ?? request.status}</span>
                 <time className="release-time" dateTime={request.createdAt} title={formatWhen(request.createdAt)}>{formatWhen(request.createdAt)}</time>
               </div>
               <dl className="release-facts">
@@ -241,7 +248,7 @@ export function ReleasesWorkspace({ active = true }: { active?: boolean }) {
             </li>)}
           </ul>}
 
-    {rejectTarget && <Dialog title={`Reject ${actionLabels[rejectTarget.action].toLowerCase()} request`} subtitle="The requesting agent will see your reason." busy={Boolean(busyId)} dirty={rejectReason.trim() !== ''} onClose={() => { if (!busyId) { setRejectTarget(null); setRejectReason(''); } }}>
+    {rejectTarget && <Dialog title={`Reject ${actionLabel(rejectTarget.action).toLowerCase()} request`} subtitle="The requesting agent will see your reason." busy={Boolean(busyId)} dirty={rejectReason.trim() !== ''} onClose={() => { if (!busyId) { setRejectTarget(null); setRejectReason(''); } }}>
       <form onSubmit={submitReject} noValidate>
         <fieldset disabled={Boolean(busyId)}>
           <label htmlFor="release-reject-reason">Reason (optional)</label>

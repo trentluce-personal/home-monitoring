@@ -5,7 +5,7 @@ export type ReleaseStatus = 'pending' | 'approved' | 'rejected' | 'running' | 's
 
 export interface ReleaseRequest {
   id: string;
-  action: ReleaseAction;
+  action: string;
   artifactId: string | null;
   revision: string | null;
   status: ReleaseStatus;
