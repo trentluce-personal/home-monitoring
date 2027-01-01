@@ -539,6 +539,25 @@
   line-height: 1.5;
 }
 
+.harness-field textarea.harness-codeblock {
+  padding: 12px;
+  min-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--background-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  tab-size: 2;
+  resize: vertical;
+}
+
+.harness-field textarea.harness-codeblock:hover {
+  border-color: var(--accent-line);
+}
+
 .harness-field input[type="checkbox"] {
   width: auto;
   min-height: 18px;

@@ -770,8 +770,8 @@ export function HarnessWorkspace() {
               <textarea
                 id="harness-agent-body"
                 aria-label="Agent body"
-                className="harness-code"
-                rows={10}
+                className="harness-code harness-codeblock"
+                rows={40}
                 value={agent.body}
                 onChange={event => updateAgent(agent.nameKey, item => { item.body = event.target.value; })}
               />
@@ -922,8 +922,8 @@ export function HarnessWorkspace() {
           <textarea
             id="harness-skill-body"
             aria-label="Skill body"
-            className="harness-code"
-            rows={10}
+            className="harness-code harness-codeblock"
+            rows={40}
             value={skill.body}
             onChange={event => updateSkill(skill.nameKey, item => { item.body = event.target.value; })}
           />
@@ -1019,8 +1019,8 @@ export function HarnessWorkspace() {
           <textarea
             id="harness-workflow-body"
             aria-label="Workflow body"
-            className="harness-code"
-            rows={16}
+            className="harness-code harness-codeblock"
+            rows={64}
             value={workflow.body}
             onChange={event => updateWorkflow(workflow.nameKey, item => {
               item.body = event.target.value;
@@ -1066,8 +1066,8 @@ export function HarnessWorkspace() {
           <textarea
             id="harness-instruction-body"
             aria-label="Instruction body"
-            className="harness-code"
-            rows={18}
+            className="harness-code harness-codeblock"
+            rows={72}
             value={instruction.body}
             onChange={event => updateInstruction(instruction.nameKey, item => { item.body = event.target.value; })}
           />

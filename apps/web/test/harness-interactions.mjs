@@ -447,3 +447,51 @@ test('Harness tree sidebar is full width without a resize handle on mobile', asy
   assert.ok(paneWidth >= 389, `tree pane fills mobile width (${paneWidth})`);
   assert.ok(treeWidth >= 389, `tree fills mobile width (${treeWidth})`);
 });
+
+test('Harness Body editors render as taller code blocks', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, openHarness } = await harnessFixture(t, browser);
+  await openHarness();
+  const tree = page.locator('.harness-tree');
+
+  const assertBody = async (id, rows) => {
+    const textarea = page.locator(`#${id}`);
+    await textarea.waitFor();
+    const classes = (await textarea.getAttribute('class') ?? '').split(/\s+/);
+    assert.ok(classes.includes('harness-codeblock'), `${id} has harness-codeblock class`);
+    assert.ok(classes.includes('harness-code'), `${id} keeps harness-code class`);
+    assert.equal(await textarea.getAttribute('rows'), String(rows), `${id} rows`);
+    const style = await textarea.evaluate(el => {
+      const computed = getComputedStyle(el);
+      return {
+        fontSize: computed.fontSize,
+        lineHeight: computed.lineHeight,
+        borderRadius: computed.borderRadius,
+        paddingTop: computed.paddingTop,
+        fontFamily: computed.fontFamily,
+      };
+    });
+    assert.equal(style.fontSize, '11px');
+    assert.equal(style.lineHeight, '17.6px');
+    assert.equal(style.borderRadius, '8px');
+    assert.equal(style.paddingTop, '12px');
+    assert.match(style.fontFamily, /monospace/);
+  };
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
+  await assertBody('harness-agent-body', 40);
+  assert.equal(await page.locator('#harness-agent-description').getAttribute('rows'), '2');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-dispatch' }).click();
+  await assertBody('harness-skill-body', 40);
+  assert.equal(await page.locator('#harness-skill-description').getAttribute('rows'), '2');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-delivery' }).click();
+  await assertBody('harness-workflow-body', 64);
+
+  await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
+  await assertBody('harness-instruction-body', 72);
+
+  assert.equal(await page.locator('textarea.harness-codeblock').count(), 1, 'only Body editors get the code-block class');
+});
