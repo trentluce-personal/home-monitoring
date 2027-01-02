@@ -26,6 +26,8 @@ export interface Job {
   root: string;
   directory: string;
   prepared: boolean;
+  /** Where a leftover folder was moved, relative to the job root. */
+  keptFolder?: string;
   sessionId: string | null;
   /** Prompt to send on the next start. Null once OpenCode has accepted it. */
   nextPrompt: string | null;

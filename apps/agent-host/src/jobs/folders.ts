@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { freemem } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { HttpError } from '../http.ts';
 import type { Job } from './types.ts';
 
 const run = promisify(execFile);
 const META = '.forge-task.json';
+const QUARANTINE = '.quarantine';
 
 export interface JobFoldersOptions {
   root: string;
@@ -60,15 +62,37 @@ export class JobFolders {
     return stdout.trim();
   }
 
-  /** Creates the task folder with an independent clone per repo on the task branch. */
-  async prepare(job: Job): Promise<void> {
+  /**
+   * Moves aside a folder an earlier job setup left behind (a restart, or a lost
+   * record). It may hold work, so it is never deleted. Folders without a job
+   * marker belong to someone else and are left where they are.
+   */
+  private async quarantine(root: string): Promise<string | null> {
+    if (!existsSync(root)) return null;
+    const owner = await readFile(join(root, META), 'utf8')
+      .then(text => String((JSON.parse(text) as { owner?: unknown }).owner ?? ''))
+      .catch(() => '');
+    if (!owner.startsWith('job:')) {
+      throw new HttpError(409, `The task folder already exists and was not made by a job: ${root}. `
+        + 'It was left untouched; move it aside, then answer this job to retry.');
+    }
+    const kept = `${QUARANTINE}/${basename(root)}-${Date.now()}-${randomBytes(3).toString('hex')}`;
+    await mkdir(join(this.options.root, QUARANTINE), { recursive: true });
+    await rename(root, join(this.options.root, kept));
+    console.warn(`agent-host kept an earlier task folder in ${kept}`);
+    return kept;
+  }
+
+  /**
+   * Creates the task folder with an independent clone per repo on the task
+   * branch. Returns where an earlier folder was moved, if there was one.
+   */
+  async prepare(job: Job): Promise<string | null> {
     await mkdir(this.options.root, { recursive: true });
     const branch = taskBranch(job);
     const meta = join(job.root, META);
     const owner = `job:${job.id}`;
-    // A setup that a restart cut short left our own marker; nothing has run in it yet.
-    const previous = await readFile(meta, 'utf8').then(text => JSON.parse(text) as { owner?: string }).catch(() => null);
-    if (previous?.owner === owner) await rm(job.root, { recursive: true, force: true });
+    const kept = await this.quarantine(job.root);
     // Fails if the folder exists: never adopt or overwrite another writer's files.
     try {
       await mkdir(job.root);
@@ -101,7 +125,9 @@ export class JobFolders {
         await this.git(['-C', path, 'switch', '--quiet', '-c', branch,
           ...(remote ? ['--track', `origin/${branch}`] : ['--no-track', `origin/${repo.baseBranch}`])]);
       }
+      return kept;
     } catch (error) {
+      // Only this attempt's own clones are here; nothing has run in them.
       await rm(job.root, { recursive: true, force: true });
       if (error instanceof HttpError) throw error;
       const detail = String((error as { stderr?: string }).stderr || (error as Error).message);
