@@ -30,7 +30,10 @@ export interface ChatTask extends TaskSpec {
 export interface OpenRequest {
   kind: 'question' | 'permission';
   id: string;
-  questions: Array<{ question: string; options: string[] }>;
+  questions: Array<{
+    header: string; question: string; multiple?: boolean; custom?: boolean;
+    options: Array<{ label: string; description: string }>;
+  }>;
 }
 
 export type Reply = { answers: string[][] } | { permission: 'once' | 'reject' };

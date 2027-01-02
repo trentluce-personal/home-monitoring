@@ -74,20 +74,18 @@ export function httpOpenCodeClient(
     ),
     pending: async directory => {
       const [question] = await call<Array<{
-        id: string; questions?: Array<{ question?: string; options?: Array<{ label?: string }> }>;
+        id: string; questions?: OpenRequest['questions'];
       }>>('/question', directory);
       if (question) {
         return {
           kind: 'question',
           id: question.id,
-          questions: (question.questions ?? []).map(item => ({
-            question: item.question ?? '', options: (item.options ?? []).map(option => option.label ?? ''),
-          })),
+          questions: question.questions ?? [],
         };
       }
       const [permission] = await call<Array<{ id: string; permission?: string }>>('/permission', directory);
       return permission
-        ? { kind: 'permission', id: permission.id, questions: [{ question: permission.permission ?? '', options: [] }] }
+        ? { kind: 'permission', id: permission.id, questions: [{ header: 'Approval', question: permission.permission ?? '', options: [] }] }
         : null;
     },
     reply: async (directory, request, reply) => {

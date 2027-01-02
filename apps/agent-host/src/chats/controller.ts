@@ -25,7 +25,7 @@ const RESUME_PROMPT = 'The previous turn was interrupted. A step may be half fin
   + 'of the files before repeating anything, then continue.';
 
 /** Tells a chat about task folders it has not heard of yet. */
-export function taskNotes(tasks: ChatTask[]): string {
+export function taskNotes(tasks: ChatTask[], sessionId: string): string {
   if (!tasks.length) return '';
   const lines = tasks.map(task => `- Task ${task.taskId}: ${task.folder}, branch ${taskBranch(task)}, repositories `
     + `${task.repos.map(repo => repo.name).join(', ')}`);
