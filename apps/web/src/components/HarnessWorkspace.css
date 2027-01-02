@@ -132,6 +132,14 @@
   border-left: 1px solid var(--line);
 }
 
+.harness-tree-separator {
+  border-top: 1px solid var(--line);
+  margin: 6px 4px;
+  padding: 0;
+  list-style: none;
+  height: 0;
+}
+
 .harness-tree-folder-row {
   display: flex;
   align-items: center;

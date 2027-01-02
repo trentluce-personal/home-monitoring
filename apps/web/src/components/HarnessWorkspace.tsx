@@ -1859,6 +1859,27 @@ export function HarnessWorkspace() {
       <nav className="harness-tree" aria-label="Harness files">
       <ul className="harness-tree-list">
         <li>
+          <button
+            className="harness-tree-leaf"
+            type="button"
+            aria-current={section === 'settings' ? 'true' : undefined}
+            onClick={() => selectSection('settings')}
+          >
+            General Settings
+          </button>
+        </li>
+        <li>
+          <button
+            className="harness-tree-leaf"
+            type="button"
+            aria-current={section === 'files' ? 'true' : undefined}
+            onClick={() => selectSection('files')}
+          >
+            Files
+          </button>
+        </li>
+        <li className="harness-tree-separator" role="separator" aria-hidden="true" />
+        <li>
           <div className="harness-tree-folder-row">
             <button
               className="harness-tree-leaf"
@@ -1952,26 +1973,6 @@ export function HarnessWorkspace() {
             </button>
           </li>
         )))}
-        <li>
-          <button
-            className="harness-tree-leaf"
-            type="button"
-            aria-current={section === 'settings' ? 'true' : undefined}
-            onClick={() => selectSection('settings')}
-          >
-            settings
-          </button>
-        </li>
-        <li>
-          <button
-            className="harness-tree-leaf"
-            type="button"
-            aria-current={section === 'files' ? 'true' : undefined}
-            onClick={() => selectSection('files')}
-          >
-            Files
-          </button>
-        </li>
       </ul>
       </nav>
       {!narrow && <PanelResizeHandle side="right" separator={treePanel.separatorProps} />}
