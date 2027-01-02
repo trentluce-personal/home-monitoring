@@ -27,7 +27,9 @@ function fakeOpenCode() {
   const pending = new Map<string, OpenRequest>();
   const replied: Reply[] = [];
   const aborted: string[] = [];
+  const guard = { loaded: true };
   const client: OpenCodeClient = {
+    guarded: async () => guard.loaded,
     createSession: async () => {
       const id = `ses_${sessions.size + 1}`;
       sessions.set(id, { busy: false, messages: [], prompts: [] });
@@ -56,7 +58,7 @@ function fakeOpenCode() {
     session.busy = false;
     session.messages.push({ info: { role: 'assistant', time: { completed: 1 } }, parts: [{ type: 'text', text }] });
   };
-  return { client, sessions, pending, replied, aborted, answer };
+  return { client, sessions, pending, replied, aborted, answer, guard };
 }
 
 const question: OpenRequest = { kind: 'question', id: 'que_1', questions: [{ question: 'Go?', options: ['Yes'] }] };
@@ -367,5 +369,19 @@ test('the calls that start a chat outlast a stalled server; status polls do not'
     await assert.rejects(client.pending('/tmp/chat'), { name: 'TimeoutError' });
   } finally {
     await close(server);
+  }
+});
+
+test('nothing is sent when the task guard is not loaded', async () => {
+  const f = await fixture();
+  try {
+    f.opencode.guard.loaded = false;
+    const chat = await f.add('a', 't1');
+    await f.pass();
+    assert.equal(chat.waitingOn, 'error');
+    assert.match(chat.note, /guard is not loaded/);
+    assert.equal(f.opencode.sessions.size, 0);
+  } finally {
+    await f.cleanup();
   }
 });

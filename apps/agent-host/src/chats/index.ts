@@ -65,6 +65,7 @@ export async function handleChats(
     await controller.remove(id);
     return done();
   }
+  if (method === 'GET' && action === 'messages') return send(200, { messages: await controller.messages(id) });
   if (method !== 'POST' || !action) throw new HttpError(404, 'Not found.');
   if (action === 'stop') return send(200, { chat: await controller.halt(id) });
   if (action === 'next') return send(200, { chat: await controller.doNext(id) });

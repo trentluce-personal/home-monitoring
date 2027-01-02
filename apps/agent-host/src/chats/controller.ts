@@ -30,8 +30,9 @@ export function taskNotes(tasks: ChatTask[]): string {
   const lines = tasks.map(task => `- Task ${task.taskId}: ${task.folder}, branch ${taskBranch(task)}, repositories `
     + `${task.repos.map(repo => repo.name).join(', ')}`);
   return '\n\n---\nTasks linked to this chat:\n' + lines.join('\n') + '\nRead each repository\'s AGENTS.md. '
-    + 'Only one chat edits a task\'s code at a time: claim the task in the session ledger before editing, '
-    + 'and only read or discuss it while another chat holds it.';
+    + 'Only one chat edits a task\'s code at a time, and the server enforces it: claim the task '
+    + '(forge_ledger_task_claim, or ask the owner to press "Edit here") before changing it. Without the claim you '
+    + 'can only read and discuss.';
 }
 
 const replies = (messages: SessionMessage[]) => messages.filter(message => message.info.role === 'assistant');
@@ -114,6 +115,11 @@ export class ChatController {
 
   get(id: string): Chat {
     return this.find(id);
+  }
+
+  async messages(id: string): Promise<SessionMessage[]> {
+    const chat = this.find(id);
+    return chat.sessionId ? this.options.opencode.messages(chat.directory, chat.sessionId) : [];
   }
 
   async create(input: unknown): Promise<Chat> {
@@ -409,6 +415,10 @@ export class ChatController {
     const current = () => chat.attempt === attempt && chat.status === 'working' && this.chats.has(chat.id);
     const { opencode, folders } = this.options;
     try {
+      // Fail closed: without the guard any chat could edit any task.
+      if (!await opencode.guarded(chat.directory)) {
+        throw new HttpError(503, 'The task edit guard is not loaded on the OpenCode server; nothing was sent.');
+      }
       for (const task of chat.tasks.filter(item => !item.folder)) {
         const folder = await folders.prepare(task);
         await this.exclusive(async () => {
