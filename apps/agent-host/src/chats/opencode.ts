@@ -1,17 +1,20 @@
+import type { OpenRequest, Reply } from './types.ts';
+
 export interface SessionMessage {
   info: { role: string; time?: { completed?: number }; error?: { name?: string } };
   parts: Array<{ type: string; text?: string }>;
 }
 
-/** The part of the central OpenCode server the job controller depends on. */
+/** The part of the central OpenCode server the chat queue depends on. */
 export interface OpenCodeClient {
   createSession(directory: string, title: string): Promise<string>;
   prompt(directory: string, sessionId: string, text: string): Promise<void>;
   abort(directory: string, sessionId: string): Promise<void>;
   busy(directory: string, sessionId: string): Promise<boolean>;
   messages(directory: string, sessionId: string): Promise<SessionMessage[]>;
-  /** Open questions and permission requests anywhere in the folder, subagents included. */
-  pending(directory: string): Promise<{ question: boolean; permission: boolean }>;
+  /** The first open question or permission in the folder, subagents included. */
+  pending(directory: string): Promise<OpenRequest | null>;
+  reply(directory: string, request: OpenRequest, reply: Reply): Promise<void>;
   /** Latest update time of any session in the folder. */
   lastUpdated(directory: string): Promise<number>;
 }
@@ -19,7 +22,7 @@ export interface OpenCodeClient {
 /**
  * A fresh central server installs its plugin package on first use and stops
  * answering meanwhile: about 145 s measured on agent-host. The calls that start
- * a job must outlast that; status polls stay short because they are repeated.
+ * a chat must outlast that; status polls stay short because they are repeated.
  */
 export interface OpenCodeTimeouts {
   startMs: number;
@@ -64,10 +67,28 @@ export function httpOpenCodeClient(
     messages: (directory, id) => call<SessionMessage[]>(
       `${session(id)}/message`, directory, undefined, timeouts.startMs,
     ),
-    pending: async directory => ({
-      question: (await call<unknown[]>('/question', directory)).length > 0,
-      permission: (await call<unknown[]>('/permission', directory)).length > 0,
-    }),
+    pending: async directory => {
+      const [question] = await call<Array<{
+        id: string; questions?: Array<{ question?: string; options?: Array<{ label?: string }> }>;
+      }>>('/question', directory);
+      if (question) {
+        return {
+          kind: 'question',
+          id: question.id,
+          questions: (question.questions ?? []).map(item => ({
+            question: item.question ?? '', options: (item.options ?? []).map(option => option.label ?? ''),
+          })),
+        };
+      }
+      const [permission] = await call<Array<{ id: string; permission?: string }>>('/permission', directory);
+      return permission
+        ? { kind: 'permission', id: permission.id, questions: [{ question: permission.permission ?? '', options: [] }] }
+        : null;
+    },
+    reply: async (directory, request, reply) => {
+      const path = `/${request.kind}/${encodeURIComponent(request.id)}/reply`;
+      await call(path, directory, 'answers' in reply ? { answers: reply.answers } : { reply: reply.permission });
+    },
     lastUpdated: async directory => Math.max(0, ...(await call<Array<{ time?: { updated?: number } }>>(
       '/session', directory,
     )).map(item => item.time?.updated ?? 0)),

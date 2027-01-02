@@ -14,7 +14,6 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
-import { jobAnswer, jobInput, jobView } from './jobs.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
@@ -327,8 +326,6 @@ function authPublicPath(pathname: string): boolean {
 function requiredCapability(method: string | undefined, pathname: string): ForgeCapability {
   if (pathname.startsWith('/api/admin/')) return 'admin';
   if (pathname === '/api/config' || pathname.startsWith('/api/config/')) return 'admin';
-  // Owner/admin whether or not the feature is switched on.
-  if (pathname === '/api/jobs' || pathname.startsWith('/api/jobs/')) return 'admin';
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
   if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
@@ -508,11 +505,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         try { return await github.token(); } catch { return ''; }
       }, createAgentProviderAuth(secrets))
     : undefined;
-  const centralJobsEnabled = env.AGENT_CENTRAL_JOBS === '1';
-  function requireJobHost(): AgentHostClient {
-    if (!agentHostClient) throw new HttpError(503, 'The agent host is not configured.');
-    return agentHostClient;
-  }
   const agentSessions = createAgentSessionService(backlog.agentSessions);
   function requireAgentWorkspaces(): AgentWorkspaceService {
     if (!agentWorkspaces) throw new HttpError(503, 'Agent workspaces are not configured.');
@@ -909,22 +901,6 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       const ledgerTaskMatch = /^\/api\/ledger\/tasks\/([^/]+)$/.exec(url.pathname);
       if (ledgerTaskMatch && method === 'GET') {
         json(response, 200, { task: await requireLedger().getTask(pathParam(ledgerTaskMatch[1]!)) });
-        return;
-      }
-      if (centralJobsEnabled && url.pathname === '/api/jobs' && method === 'GET') {
-        json(response, 200, { jobs: (await requireJobHost().listJobs()).map(jobView) });
-        return;
-      }
-      if (centralJobsEnabled && url.pathname === '/api/jobs' && method === 'POST') {
-        const input = jobInput(await body(request, 64 * 1024));
-        json(response, 201, { job: jobView(await requireJobHost().createJob(input)) });
-        return;
-      }
-      const jobMatch = centralJobsEnabled ? /^\/api\/jobs\/([0-9a-f-]{36})\/(cancel|done|answer)$/.exec(url.pathname) : null;
-      if (jobMatch && method === 'POST') {
-        const [, jobId, action] = jobMatch as unknown as [string, string, 'cancel' | 'done' | 'answer'];
-        const answer = action === 'answer' ? jobAnswer(await body(request, 64 * 1024)) : undefined;
-        json(response, 200, { job: jobView(await requireJobHost().jobAction(jobId, action, answer)) });
         return;
       }
       if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'GET') {
@@ -1824,13 +1800,12 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (url.pathname === '/api/status' && method === 'GET') {
         const environment = env.ENVIRONMENT ?? 'prod';
-        const features = centralJobsEnabled ? { centralJobs: true } : {};
-        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess, environment, ...features });
+        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess, environment });
         try {
           const connected = await backlog.ping();
-          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess, environment, ...features });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess, environment });
         } catch {
-          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess, environment, ...features });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess, environment });
         }
       }
       if (url.pathname === '/api/graph/monitor' && method === 'GET') {

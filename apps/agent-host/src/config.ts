@@ -1,11 +1,11 @@
 import { posix } from 'node:path';
 
-export interface CentralJobsConfig {
+export interface CentralSessionsConfig {
   root: string;
   url: string;
   password: string;
   passwordFile?: string;
-  maxWorking: number;
+  maxActive: number;
   stallMinutes: number;
   minFreeDiskGb: number;
   minFreeMemoryMb: number;
@@ -26,8 +26,8 @@ export interface AgentHostConfig {
   model: string;
   defaultAgent: string;
   forgeMcpUrl?: string;
-  /** Jobs on one central OpenCode server; absent unless AGENT_CENTRAL_JOBS=1. */
-  centralJobs?: CentralJobsConfig;
+  /** Chats on one central OpenCode server; absent unless AGENT_CENTRAL_SESSIONS=1. */
+  centralSessions?: CentralSessionsConfig;
 }
 
 function positiveInt(value: string | undefined, fallback: number, field: string): number {
@@ -73,8 +73,8 @@ function httpUrl(value: string | undefined, field: string): string | undefined {
   return parsed;
 }
 
-function centralJobs(env: NodeJS.ProcessEnv, workspaceRoot: string): CentralJobsConfig | undefined {
-  if (env.AGENT_CENTRAL_JOBS?.trim() !== '1') return undefined;
+function centralSessions(env: NodeJS.ProcessEnv, workspaceRoot: string): CentralSessionsConfig | undefined {
+  if (env.AGENT_CENTRAL_SESSIONS?.trim() !== '1') return undefined;
   const url = new URL(httpUrl(env.AGENT_CENTRAL_OPENCODE_URL, 'AGENT_CENTRAL_OPENCODE_URL') ?? 'http://127.0.0.1:4097');
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new Error('AGENT_CENTRAL_OPENCODE_URL must be a loopback http URL.');
@@ -85,11 +85,11 @@ function centralJobs(env: NodeJS.ProcessEnv, workspaceRoot: string): CentralJobs
     throw new Error('AGENT_CENTRAL_OPENCODE_PASSWORD_FILE (or AGENT_CENTRAL_OPENCODE_PASSWORD) is required.');
   }
   return {
-    root: absolutePath(env.AGENT_CENTRAL_JOB_ROOT, posix.join(workspaceRoot, 'tasks'), 'AGENT_CENTRAL_JOB_ROOT'),
+    root: absolutePath(env.AGENT_CENTRAL_TASK_ROOT, posix.join(workspaceRoot, 'tasks'), 'AGENT_CENTRAL_TASK_ROOT'),
     url: url.origin,
     password,
     ...(passwordFile ? { passwordFile } : {}),
-    maxWorking: positiveInt(env.AGENT_CENTRAL_MAX_JOBS, 1, 'AGENT_CENTRAL_MAX_JOBS'),
+    maxActive: positiveInt(env.AGENT_CENTRAL_MAX_ACTIVE, 1, 'AGENT_CENTRAL_MAX_ACTIVE'),
     stallMinutes: positiveInt(env.AGENT_CENTRAL_STALL_MINUTES, 30, 'AGENT_CENTRAL_STALL_MINUTES'),
     minFreeDiskGb: positiveInt(env.AGENT_CENTRAL_MIN_FREE_DISK_GB, 20, 'AGENT_CENTRAL_MIN_FREE_DISK_GB'),
     minFreeMemoryMb: positiveInt(env.AGENT_CENTRAL_MIN_FREE_MEMORY_MB, 1024, 'AGENT_CENTRAL_MIN_FREE_MEMORY_MB'),
@@ -126,9 +126,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentHostConfi
       `AGENT_REPO_CACHE inside AGENT_WORKSPACE_ROOT must be exactly ${defaultRepoCacheRoot}.`,
     );
   }
-  const jobs = centralJobs(env, workspaceRoot);
+  const central = centralSessions(env, workspaceRoot);
   return {
-    ...(jobs ? { centralJobs: jobs } : {}),
+    ...(central ? { centralSessions: central } : {}),
     token,
     host: env.HOST?.trim() || '0.0.0.0',
     port: positiveInt(env.PORT, 3003, 'PORT'),

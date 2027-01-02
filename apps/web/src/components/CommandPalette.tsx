@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
-import { Activity, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, ListTodo, Palette, Plus, Search, Tag, Wrench } from 'lucide-react';
+import { Activity, FolderOpen, GitFork, KeyRound, LayoutDashboard, ListChecks, Palette, Plus, Search, Tag, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { statuses, type Project, type Task, type Workspace } from '../types';
 import { useAuth } from './AuthGate';
@@ -16,7 +16,7 @@ interface Command {
   run: () => void;
 }
 
-export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags, jobsEnabled }: {
+export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTask, onNewTask, onNewProject, onManageTags }: {
   tasks: Task[];
   projects: Project[];
   onClose: () => void;
@@ -25,7 +25,6 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
   onNewTask: () => void;
   onNewProject: () => void;
   onManageTags: () => void;
-  jobsEnabled?: boolean;
 }) {
   const { user } = useAuth();
   const [query, setQuery] = useState('');
@@ -39,7 +38,6 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
       ['monitor', 'Monitoring', Activity],
       ['vault', 'Secrets', KeyRound],
     ];
-    if (jobsEnabled) navigation.push(['jobs', 'Jobs', ListTodo]);
     if (canAdmin) navigation.push(['harness', 'Harness', Wrench], ['gallery', 'UI/UX Gallery', Palette]);
     const items: Command[] = navigation.map(([workspace, label, icon]) => ({
       id: `go-${workspace}`,
@@ -76,7 +74,7 @@ export function CommandPalette({ tasks, projects, onClose, onNavigate, onOpenTas
     return value
       ? items.filter(item => `${item.label}\n${item.keywords}`.toLocaleLowerCase().includes(value))
       : items;
-  }, [canAdmin, jobsEnabled, onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
+  }, [canAdmin, onManageTags, onNavigate, onNewProject, onNewTask, onOpenTask, projects, query, tasks]);
 
   useEffect(() => {
     setActiveIndex(0);

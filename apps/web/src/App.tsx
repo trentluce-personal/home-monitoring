@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from 'react';
-import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, ListTodo, LoaderCircle, Menu, Palette, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, Wrench, X } from 'lucide-react';
+import { Activity, Bot, Check, CircleAlert, Columns3, FolderOpen, GitFork, Globe, History, KeyRound, LayoutDashboard, ListChecks, LoaderCircle, Menu, Palette, PanelLeftClose, PanelLeftOpen, Plus, Rocket, Search, Server, ShieldCheck, Tag as TagIcon, Wrench, X } from 'lucide-react';
 import { Icon } from './components/Icon';
 import { api } from './api';
 import { useLive, useLiveConnection } from './live';
@@ -29,7 +29,6 @@ const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').th
 const HostOpsWorkspace = lazy(() => import('./components/HostOpsWorkspace').then(module => ({ default: module.HostOpsWorkspace })));
 const AdminWorkspace = lazy(() => import('./components/AdminWorkspace').then(module => ({ default: module.AdminWorkspace })));
 const HarnessWorkspace = lazy(() => import('./components/HarnessWorkspace').then(module => ({ default: module.HarnessWorkspace })));
-const JobsWorkspace = lazy(() => import('./components/JobsWorkspace').then(module => ({ default: module.JobsWorkspace })));
 const UiUxGallery = lazy(() => import('./components/UiUxGallery').then(module => ({ default: module.UiUxGallery })));
 
 type Editor = { kind: 'project'; project?: Project } | { kind: 'task'; task: Task; initialStatus?: never } | { kind: 'task'; task?: never; initialStatus: Status } | null;
@@ -72,13 +71,6 @@ export function App() {
   const [adminVisited, setAdminVisited] = useState(false);
   const [harnessVisited, setHarnessVisited] = useState(false);
   const [galleryVisited, setGalleryVisited] = useState(false);
-  const [jobsVisited, setJobsVisited] = useState(false);
-  const [jobsEnabled, setJobsEnabled] = useState(false);
-  const canRunJobs = user?.role === 'owner' || user?.role === 'admin';
-  useEffect(() => {
-    if (!canRunJobs) { setJobsEnabled(false); return; }
-    api.status().then(status => setJobsEnabled(status.centralJobs === true)).catch(() => {});
-  }, [canRunJobs]);
   const modelPersistence = useModelPersistence();
   const backlogLive = useLive('backlog');
   const modelsLive = useLive('models');
@@ -182,7 +174,6 @@ export function App() {
     hostops: 'Host Ops',
     admin: 'Admin',
     gallery: 'UI/UX Gallery',
-    jobs: 'Jobs',
   };
   const selectedProject = projects.find(project => project.id === projectId);
   const filtered = Boolean(search.trim()) || status !== 'all' || priority !== 'all' || tagFilter !== 'all';
@@ -378,7 +369,6 @@ export function App() {
             <div className="sidebar-section-heading"><span>Tools</span></div>
             <ul className="workspace-nav-list">
               <li><button className={`nav-item ${workspace === 'agents' ? 'active' : ''}`} aria-label="Agents" title="Agents" aria-current={workspace === 'agents' ? 'true' : undefined} disabled={navBusy} onClick={() => { setAgentsVisited(true); navigateWorkspace('agents'); }}><Icon icon={Bot} /><span>Agents</span></button></li>
-              {jobsEnabled && <li><button className={`nav-item ${workspace === 'jobs' ? 'active' : ''}`} aria-label="Jobs" title="Jobs" aria-current={workspace === 'jobs' ? 'true' : undefined} disabled={navBusy} onClick={() => { setJobsVisited(true); navigateWorkspace('jobs'); }}><Icon icon={ListTodo} /><span>Jobs</span></button></li>}
               <li><button className={`nav-item ${workspace === 'sessions' ? 'active' : ''}`} aria-label="Sessions" title="Sessions" aria-current={workspace === 'sessions' ? 'true' : undefined} disabled={navBusy} onClick={() => { setSessionsVisited(true); navigateWorkspace('sessions'); }}><Icon icon={History} /><span>Sessions</span></button></li>
               <li><button className={`nav-item ${workspace === 'vault' ? 'active' : ''}`} aria-label="Secrets" title="Secrets" aria-current={workspace === 'vault' ? 'true' : undefined} disabled={navBusy} onClick={() => { setVaultVisited(true); navigateWorkspace('vault'); }}><Icon icon={KeyRound} /><span>Secrets</span></button></li>
               {(user?.role === 'owner' || user?.role === 'admin') && <li><button className={`nav-item ${workspace === 'harness' ? 'active' : ''}`} aria-label="Harness" title="Harness" aria-current={workspace === 'harness' ? 'true' : undefined} disabled={navBusy} onClick={() => { setHarnessVisited(true); navigateWorkspace('harness'); }}><Icon icon={Wrench} /><span>Harness</span></button></li>}
@@ -448,11 +438,6 @@ export function App() {
             <Suspense fallback={<WorkspaceLoading label="Opening agents" />}><AgentWorkspaces /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
-        {jobsVisited && <div className="jobs-workspace-shell" hidden={workspace !== 'jobs'}>
-          <WorkspaceErrorBoundary name="Jobs">
-            <Suspense fallback={<WorkspaceLoading label="Opening jobs" />}><JobsWorkspace active={workspace === 'jobs'} /></Suspense>
-          </WorkspaceErrorBoundary>
-        </div>}
         {vaultVisited && <div className="vault-workspace-shell" hidden={workspace !== 'vault'}>
           <WorkspaceErrorBoundary name="Secrets">
             <Suspense fallback={<WorkspaceLoading label="Opening secrets" />}><SecretsWorkspace /></Suspense>
@@ -506,7 +491,7 @@ export function App() {
     {editor?.kind === 'task' && <TaskForm task={editor.task} projects={projects} tags={tags} tasks={tasks} initialProjectId={selectedProject?.id ?? projects[0]?.id ?? ''} initialStatus={editor.initialStatus} onClose={() => setEditor(null)} onSave={savedTask} onTagSaved={savedTag} onDelete={() => editor.task && setDeletion({ kind: 'task', task: editor.task })} />}
     {tagManagerOpen && <TagManager tags={tags} onClose={() => setTagManagerOpen(false)} onSaved={savedTag} onDelete={tag => setDeletion({ kind: 'tag', tag, usage: tasks.filter(task => task.tagIds.includes(tag.id)).length })} />}
     {deletion && <DeleteConfirmation kind={deletion.kind} name={deletion.kind === 'project' ? deletion.project.name : deletion.kind === 'tag' ? deletion.tag.name : deletion.task.title} taskCount={deletion.kind === 'project' ? tasks.filter(task => task.projectId === deletion.project.id).length : deletion.kind === 'tag' ? deletion.usage : undefined} onClose={() => setDeletion(null)} onConfirm={confirmDelete} />}
-    {paletteOpen && <CommandPalette jobsEnabled={jobsEnabled} tasks={tasks} projects={projects} onClose={() => setPaletteOpen(false)} onNavigate={next => { setPaletteOpen(false); navigateWorkspace(next); }} onOpenTask={task => { setPaletteOpen(false); openEditor({ kind: 'task', task }); }} onNewTask={() => { setPaletteOpen(false); openEditor({ kind: 'task', initialStatus: 'backlog' }); }} onNewProject={() => { setPaletteOpen(false); openEditor({ kind: 'project' }); }} onManageTags={() => { setPaletteOpen(false); setTagManagerOpen(true); }} />}
+    {paletteOpen && <CommandPalette tasks={tasks} projects={projects} onClose={() => setPaletteOpen(false)} onNavigate={next => { setPaletteOpen(false); navigateWorkspace(next); }} onOpenTask={task => { setPaletteOpen(false); openEditor({ kind: 'task', task }); }} onNewTask={() => { setPaletteOpen(false); openEditor({ kind: 'task', initialStatus: 'backlog' }); }} onNewProject={() => { setPaletteOpen(false); openEditor({ kind: 'project' }); }} onManageTags={() => { setPaletteOpen(false); setTagManagerOpen(true); }} />}
   </>;
 }
 
