@@ -200,8 +200,8 @@ function BodyField({ id, ariaLabel, value, rows, onChange }: {
       <div className="harness-body-head">
         <label htmlFor={id}>Body</label>
         <div className="harness-body-toggle" role="group" aria-label="Body mode">
-          <button type="button" aria-pressed={mode === 'editor'} onClick={() => setMode('editor')}>Editor</button>
           <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+          <button type="button" aria-pressed={mode === 'editor'} onClick={() => setMode('editor')}>Text Editor</button>
         </div>
       </div>
       {mode === 'editor' ? (

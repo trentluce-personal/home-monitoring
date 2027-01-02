@@ -508,9 +508,10 @@ test('Harness Body editors show line numbers and toggle markdown preview', async
     await field.locator(`#${id}`).waitFor();
     const gutter = field.locator('.harness-line-gutter');
     assert.equal(await gutter.getAttribute('aria-hidden'), 'true', `${id} gutter is aria-hidden`);
-    assert.equal(await field.getByRole('button', { name: 'Editor', exact: true }).getAttribute('aria-pressed'), 'true', `${id} defaults to Editor`);
+    assert.equal(await field.getByRole('button', { name: 'Text Editor', exact: true }).getAttribute('aria-pressed'), 'true', `${id} defaults to Text Editor`);
     assert.equal(await field.getByRole('button', { name: 'Preview', exact: true }).getAttribute('aria-pressed'), 'false', `${id} starts with Preview unpressed`);
     assert.equal(await field.getByRole('group', { name: 'Body mode' }).count(), 1, `${id} toggle group is named`);
+    assert.deepEqual(await field.getByRole('group', { name: 'Body mode' }).getByRole('button').allTextContents(), ['Preview', 'Text Editor'], `${id} toggle order is Preview then Text Editor`);
     assert.equal(await gutter.locator('span').count(), lineCount, `${id} gutter line count`);
     assert.equal(await gutter.locator('span').last().textContent(), String(lineCount), `${id} last line number`);
   };
@@ -541,8 +542,8 @@ test('Harness Body editors show line numbers and toggle markdown preview', async
   assert.equal(await preview.locator('h1').textContent(), 'Heading');
   assert.equal(await preview.locator('strong').textContent(), 'bold');
 
-  await field.getByRole('button', { name: 'Editor', exact: true }).click();
-  assert.equal(await field.getByRole('button', { name: 'Editor', exact: true }).getAttribute('aria-pressed'), 'true');
+  await field.getByRole('button', { name: 'Text Editor', exact: true }).click();
+  assert.equal(await field.getByRole('button', { name: 'Text Editor', exact: true }).getAttribute('aria-pressed'), 'true');
   await page.getByLabel('Agent body').waitFor();
   assert.equal(await page.getByLabel('Agent body').inputValue(), '# Heading\n\nSome **bold** text.');
   assert.equal(await field.locator('.harness-line-gutter span').count(), 3, 'gutter restored after toggling back');
