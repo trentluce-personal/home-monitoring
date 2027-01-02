@@ -37,6 +37,7 @@ export async function agentsFixture(t, browser, {
   sessionModel = { providerID: 'github-copilot', id: 'gpt-6.1-sol' },
   providerModelPrefix = false,
   storedSelection = null,
+  central = null,
 } = {}) {
   assert.ok(['normal', 'empty', 'question', 'error'].includes(scene));
   const context = await browser.newContext({ viewport, colorScheme: theme, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] });
@@ -87,6 +88,7 @@ export async function agentsFixture(t, browser, {
       '2026-12-16T00:00:01Z ERROR service=session ProviderModelNotFoundError: model not found',
     ],
     failLogs: false, logRequests: [], logTruncatedBy: null,
+    shares: [], central,
     refreshes: [], failRefresh: false, failRefreshRaw: false, refreshDelayMs: 0, refreshTransient: false, refreshing: false,
   };
   await context.routeWebSocket('**/*', ws => {
@@ -108,7 +110,25 @@ export async function agentsFixture(t, browser, {
       return route.fulfill({ contentType: 'text/html', body: method === 'HEAD' ? '' : '<title>Fixture preview</title><p>Preview ready</p>' });
     }
     if (method === 'GET' && path === '/api/auth/status') return json({ enabled: false, setupRequired: false, user: null });
-    if (method === 'GET' && path === '/api/status') return json({ ok: true, store: 'sqlite', graph: 'not-applicable' });
+    if (method === 'GET' && path === '/api/status') {
+      return json({ ok: true, store: 'sqlite', graph: 'not-applicable', ...(central ? { centralSessions: true } : {}) });
+    }
+    const share = central && method === 'POST' && /^\/api\/ledger\/tasks\/([\w-]+)\/(link|claim|release)$/.exec(path);
+    if (share) {
+      const body = req.postDataJSON();
+      state.shares.push([share[2], share[1], body]);
+      const found = central.tasks.find(item => item.id === share[1]);
+      if (central.error) return json({ error: central.error }, 409);
+      if (share[2] === 'link') found.sessionIds.push(body.sessionId);
+      if (share[2] === 'claim') found.editorSessionId = body.sessionId;
+      if (share[2] === 'release') found.editorSessionId = null;
+      return json({ task: found });
+    }
+    if (central && method === 'GET' && path === '/api/ledger/tasks') {
+      const chat = u.searchParams.get('sessionId');
+      return json({ tasks: central.tasks.filter(item => !chat || item.sessionIds.includes(chat)) });
+    }
+    if (central && method === 'GET' && path === '/api/ledger/sessions') return json({ sessions: central.sessions });
     if (method === 'GET' && path === '/api/github/status') return json(github);
     if (method === 'GET' && path === '/api/github/repos') {
       return json({ repos: [

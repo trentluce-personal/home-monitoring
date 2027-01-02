@@ -39,6 +39,7 @@ import {
 } from '../agent-models';
 import { AgentQuestionForm } from './AgentQuestionForm';
 import { AgentChatRow } from './AgentChatRow';
+import { ChatTasks } from './ChatTasks';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import { PanelResizeHandle, useMediaQuery, usePersistentCollapse, usePersistentFlag, useResizablePanel } from './useResizablePanel';
@@ -1987,6 +1988,7 @@ export function AgentWorkspaces() {
             {taskContext}
           </section>
         )}
+        {!draft && selected && sessionId && <ChatTasks key={sessionId} sessionId={sessionId} title={currentTitle || 'New chat'} workspaceId={selected.id} />}
         <div className="agent-github-anchor">{githubCard}</div>
         <div className="agent-workbench">
           <div className="agent-chat">

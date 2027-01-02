@@ -227,6 +227,31 @@ test('Neo4j ledger store links sessions, tasks, repos, branches, pull requests, 
   } finally {
     await read.close();
   }
+
+  // Sharing between chats: extra links, and one editor at a time even when claims race.
+  const others = [`${sessionId}-b`, `${sessionId}-c`];
+  for (const id of others) {
+    await store.ledger.upsertSession({
+      id, title: id, status: 'active', summary: '', workspaceId: null, agent: null, startedAt: null, endedAt: null,
+    });
+  }
+  t.after(async () => {
+    const cleanup = neo4j.driver(uri!, neo4j.auth.basic(process.env.NEO4J_TEST_USER ?? 'neo4j', password!));
+    await cleanup.executeQuery('MATCH (s:LedgerSession) WHERE s.id IN $ids DETACH DELETE s', { ids: others },
+      { database: process.env.NEO4J_TEST_DATABASE ?? 'neo4j' });
+    await cleanup.close();
+  });
+  const claims = await Promise.all(others.map(id => store.ledger.claimEditor(taskId, id)));
+  assert.equal(claims.filter(Boolean).length, 1);
+  const winner = others[claims.indexOf(true)]!;
+  const loser = others[claims.indexOf(false)]!;
+  assert.equal((await store.ledger.getTask(taskId)).editorSessionId, winner);
+  await store.ledger.releaseEditor(taskId, loser);
+  assert.equal((await store.ledger.getTask(taskId)).editorSessionId, winner);
+  await store.ledger.releaseEditor(taskId, winner);
+  assert.equal(await store.ledger.claimEditor(taskId, loser), true);
+  await store.ledger.linkSession(taskId, winner);
+  assert.equal((await store.ledger.taskSessions([taskId])).get(taskId)!.length, 3);
 });
 
 test('Neo4j backlog store CRUD, tags, cascade and schema bootstrap', { skip: !enabled && 'Set NEO4J_TEST_URI and NEO4J_TEST_PASSWORD to run.' }, async (t) => {

@@ -347,6 +347,10 @@ export function ledgerTaskFrom(value: unknown): LedgerTask {
     createdAt: String(p.createdAt ?? p.updatedAt ?? ''),
     updatedAt: String(p.updatedAt ?? p.createdAt ?? ''),
     endedAt: p.endedAt == null ? null : String(p.endedAt),
+    ...(p.editorSessionId == null ? {} : {
+      editorSessionId: String(p.editorSessionId),
+      editorSince: p.editorSince == null ? null : String(p.editorSince),
+    }),
   };
 }
 
@@ -1903,6 +1907,70 @@ export function openNeo4jBacklogStore(config: Neo4jConfig): Neo4jBacklogStore {
             id: existing.id,
             sessionId: existing.sessionId,
           });
+        });
+      },
+
+      taskSessions(taskIds: string[]) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeRead(tx => tx.run(`
+              MATCH (s:LedgerSession)-[:HAS_TASK]->(t:LedgerTask)
+              WHERE t.id IN $taskIds
+              RETURN t.id AS id, collect(DISTINCT s.id) AS sessionIds
+            `, { taskIds }));
+            return new Map(result.records.map(record => [
+              String(record.get('id')), (record.get('sessionIds') as unknown[]).map(String),
+            ]));
+          } finally { await current.close(); }
+        });
+      },
+
+      linkSession(taskId: string, sessionId: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              MATCH (s:LedgerSession {id:$sessionId}), (t:LedgerTask {id:$taskId})
+              MERGE (s)-[:HAS_TASK]->(t)
+            `, { taskId, sessionId }));
+          } finally { await current.close(); }
+        });
+      },
+
+      claimEditor(taskId: string, sessionId: string) {
+        return run(async () => {
+          const current = session();
+          try {
+            const result = await current.executeWrite(tx => tx.run(`
+              MATCH (t:LedgerTask {id:$taskId}), (s:LedgerSession {id:$sessionId})
+              // Writing first takes the node lock, so two claims cannot both pass the check.
+              SET t.editorCheckedAt = $now
+              WITH t, s
+              OPTIONAL MATCH (h:LedgerSession {id: t.editorSessionId})
+              WITH t, s, h
+              WHERE t.editorSessionId IS NULL OR t.editorSessionId = $sessionId
+                 OR h IS NULL OR h.status IN ['completed','abandoned']
+              SET t.editorSince = CASE WHEN t.editorSessionId = $sessionId THEN t.editorSince ELSE $now END,
+                  t.editorSessionId = $sessionId
+              MERGE (s)-[:HAS_TASK]->(t)
+              RETURN t.id AS id
+            `, { taskId, sessionId, now: new Date().toISOString() }));
+            return result.records.length > 0;
+          } finally { await current.close(); }
+        });
+      },
+
+      releaseEditor(taskId: string, sessionId: string | null) {
+        return run(async () => {
+          const current = session();
+          try {
+            await current.executeWrite(tx => tx.run(`
+              MATCH (t:LedgerTask {id:$taskId})
+              WHERE $sessionId IS NULL OR t.editorSessionId = $sessionId
+              REMOVE t.editorSessionId, t.editorSince
+            `, { taskId, sessionId }));
+          } finally { await current.close(); }
         });
       },
     },

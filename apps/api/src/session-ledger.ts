@@ -66,6 +66,10 @@ export interface LedgerTask {
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
+  /** Shared-session fields; only reported when central sessions are on. */
+  sessionIds?: string[];
+  editorSessionId?: string | null;
+  editorSince?: string | null;
 }
 
 export interface LedgerSessionInput {
@@ -125,6 +129,13 @@ export interface SessionLedgerStore {
   getTask(id: string): Promise<LedgerTask>;
   upsertTask(input: LedgerTaskInput): Promise<LedgerTask>;
   updateTask(id: string, patch: LedgerTaskPatch): Promise<LedgerTask>;
+  /** Chats linked to each task through HAS_TASK. */
+  taskSessions(taskIds: string[]): Promise<Map<string, string[]>>;
+  linkSession(taskId: string, sessionId: string): Promise<void>;
+  /** Atomic: false when a live chat already holds the task. */
+  claimEditor(taskId: string, sessionId: string): Promise<boolean>;
+  /** A null sessionId frees the task whoever holds it. */
+  releaseEditor(taskId: string, sessionId: string | null): Promise<void>;
 }
 
 const secretPatterns = [

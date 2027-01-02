@@ -410,17 +410,42 @@ export function createMcpServer(token: string): McpServer {
       summary: z.string().describe('Concise summary of outcome, verification, and handoff context'),
       status: ledgerTaskStatusSchema.optional().describe('Task status'),
       blockers: z.array(z.string()).optional().describe('Current blockers, one short line each'),
+      sessionId: z.string().optional().describe('This chat; needed to end a task it is editing'),
     },
-  }, async ({ id, summary, status, blockers }) => {
+  }, async ({ id, summary, status, blockers, sessionId }) => {
     try {
       return text(JSON.stringify(await ledger.updateSummary(id, summary, {
         ...(status ? { status } : {}),
         ...(blockers ? { blockers } : {}),
+        ...(sessionId ? { sessionId } : {}),
       }), null, 2));
     } catch (error) {
       return failure(error);
     }
   });
+
+  if (process.env.AGENT_CENTRAL_SESSIONS === '1') {
+    const descriptions = {
+      link: 'Link this chat to an existing ledger task, to read or discuss it.',
+      claim: 'Start editing a task, or take it over when no live chat holds it. Do this before changing its code.',
+      release: 'Stop editing a task so another chat can take it over.',
+    } as const;
+    for (const action of ['link', 'claim', 'release'] as const) {
+      server.registerTool(`ledger_task_${action}`, {
+        description: descriptions[action],
+        inputSchema: {
+          id: z.string().describe('Ledger task id or session:slug key'),
+          sessionId: z.string().describe('This chat\'s session id'),
+        },
+      }, async ({ id, sessionId }) => {
+        try {
+          return text(JSON.stringify(await ledger.share(action, id, sessionId), null, 2));
+        } catch (error) {
+          return failure(error);
+        }
+      });
+    }
+  }
 
   server.registerTool('models_list', {
     description: 'List saved graph models.',
