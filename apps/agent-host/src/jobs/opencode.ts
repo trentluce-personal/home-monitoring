@@ -16,18 +16,32 @@ export interface OpenCodeClient {
   lastUpdated(directory: string): Promise<number>;
 }
 
-export function httpOpenCodeClient(baseUrl: string, password: string): OpenCodeClient {
+/**
+ * A fresh central server installs its plugin package on first use and stops
+ * answering meanwhile: about 145 s measured on agent-host. The calls that start
+ * a job must outlast that; status polls stay short because they are repeated.
+ */
+export interface OpenCodeTimeouts {
+  startMs: number;
+  pollMs: number;
+}
+
+export function httpOpenCodeClient(
+  baseUrl: string,
+  password: string,
+  timeouts: OpenCodeTimeouts = { startMs: 300_000, pollMs: 30_000 },
+): OpenCodeClient {
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
 
   // Every request names its folder: folders select settings, they are not a security boundary.
-  async function call<T>(path: string, directory: string, body?: unknown): Promise<T> {
+  async function call<T>(path: string, directory: string, body?: unknown, timeoutMs = timeouts.pollMs): Promise<T> {
     const url = new URL(path, baseUrl);
     url.searchParams.set('directory', directory);
     const response = await fetch(url, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { authorization, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`OpenCode ${path} returned ${response.status}.`);
@@ -37,15 +51,19 @@ export function httpOpenCodeClient(baseUrl: string, password: string): OpenCodeC
   const session = (id: string) => `/session/${encodeURIComponent(id)}`;
 
   return {
-    createSession: async (directory, title) => (await call<{ id: string }>('/session', directory, { title })).id,
+    createSession: async (directory, title) => (
+      await call<{ id: string }>('/session', directory, { title }, timeouts.startMs)
+    ).id,
     prompt: async (directory, id, text) => {
-      await call(`${session(id)}/prompt_async`, directory, { parts: [{ type: 'text', text }] });
+      await call(`${session(id)}/prompt_async`, directory, { parts: [{ type: 'text', text }] }, timeouts.startMs);
     },
     abort: async (directory, id) => {
       await call(`${session(id)}/abort`, directory, {});
     },
     busy: async (directory, id) => Boolean((await call<Record<string, unknown>>('/session/status', directory))[id]),
-    messages: (directory, id) => call<SessionMessage[]>(`${session(id)}/message`, directory),
+    messages: (directory, id) => call<SessionMessage[]>(
+      `${session(id)}/message`, directory, undefined, timeouts.startMs,
+    ),
     pending: async directory => ({
       question: (await call<unknown[]>('/question', directory)).length > 0,
       permission: (await call<unknown[]>('/permission', directory)).length > 0,
