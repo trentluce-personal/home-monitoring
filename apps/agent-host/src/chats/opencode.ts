@@ -8,6 +8,8 @@ export interface SessionMessage {
 /** The part of the central OpenCode server the chat queue depends on. */
 export interface OpenCodeClient {
   createSession(directory: string, title: string): Promise<string>;
+  /** Whether the task edit guard plugin is loaded for this folder. */
+  guarded(directory: string): Promise<boolean>;
   prompt(directory: string, sessionId: string, text: string): Promise<void>;
   abort(directory: string, sessionId: string): Promise<void>;
   busy(directory: string, sessionId: string): Promise<boolean>;
@@ -57,6 +59,9 @@ export function httpOpenCodeClient(
     createSession: async (directory, title) => (
       await call<{ id: string }>('/session', directory, { title }, timeouts.startMs)
     ).id,
+    guarded: async directory => (await call<string[]>(
+      '/experimental/tool/ids', directory, undefined, timeouts.startMs,
+    )).includes('forge_task_guard'),
     prompt: async (directory, id, text) => {
       await call(`${session(id)}/prompt_async`, directory, { parts: [{ type: 'text', text }] }, timeouts.startMs);
     },
