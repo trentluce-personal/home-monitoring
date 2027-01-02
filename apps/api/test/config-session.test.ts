@@ -301,3 +301,21 @@ test('sharing a task between chats needs an owner or admin session', async (t) =
     assert.notEqual((await f.request(path, 'POST', { sessionId: 'a' }, ownerCookie)).status, 403);
   }
 });
+
+test('central chat routes need an owner or admin, and do not exist when switched off', async (t) => {
+  const previous = process.env.AGENT_CENTRAL_SESSIONS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_CENTRAL_SESSIONS;
+    else process.env.AGENT_CENTRAL_SESSIONS = previous;
+  });
+  for (const [flag, ownerStatus] of [['1', 503], ['0', 404]] as const) {
+    process.env.AGENT_CENTRAL_SESSIONS = flag;
+    const f = await fixture(t);
+    const ownerCookie = await setupOwner(f);
+    const memberCookie = await createUserSession(f, ownerCookie, 'member1', 'member');
+    assert.equal((await f.request('/api/central-chats')).status, 401);
+    assert.equal((await f.request('/api/central-chats', 'GET', undefined, memberCookie)).status, 403);
+    assert.equal((await f.request('/api/central-chats', 'POST', {}, memberCookie)).status, 403);
+    assert.equal((await f.request('/api/central-chats', 'GET', undefined, ownerCookie)).status, ownerStatus);
+  }
+});

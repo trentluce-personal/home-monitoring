@@ -666,7 +666,7 @@ function ToolRow({ part, waiting }: { part: OpenCodePart; waiting: boolean }) {
   );
 }
 
-function ChatMessage({ entry, streaming, questionPending }: { entry: OpenCodeMessage; streaming: boolean; questionPending: boolean }) {
+export function ChatMessage({ entry, streaming, questionPending }: { entry: OpenCodeMessage; streaming: boolean; questionPending: boolean }) {
   const user = entry.info.role === 'user';
   return (
     <article className={`agent-message ${user ? 'user' : 'assistant'}${streaming ? ' streaming' : ''}`}>

@@ -85,6 +85,18 @@ export interface AgentHostOpencodeLog {
   empty: boolean;
 }
 
+export interface AgentHostCentralChat {
+  id: string;
+  title: string;
+  status: 'waiting' | 'working' | 'needs_you' | 'idle';
+  waitingOn: string | null;
+  note: string;
+  sessionId: string | null;
+  request: unknown;
+  tasks: Array<{ taskId: string }>;
+  createdAt: string;
+}
+
 export class AgentHostClient {
   private readonly base: string;
   private readonly token: string;
@@ -127,6 +139,40 @@ export class AgentHostClient {
 
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+
+  private async central<T>(path: string, body?: unknown): Promise<T> {
+    try {
+      // The first call to a fresh central server can take a few minutes.
+      return await this.request<T>(path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }, 60_000);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404 && error.message === 'Not found.') {
+        throw new HttpError(503, 'Central sessions are not enabled on the agent host.');
+      }
+      throw error;
+    }
+  }
+
+  async chats(): Promise<AgentHostCentralChat[]> {
+    return (await this.central<{ chats: AgentHostCentralChat[] }>('/chats')).chats;
+  }
+
+  async chat(id: string): Promise<AgentHostCentralChat> {
+    return (await this.central<{ chat: AgentHostCentralChat }>(`/chats/${encodeURIComponent(id)}`)).chat;
+  }
+
+  async chatMessages(id: string): Promise<unknown[]> {
+    return (await this.central<{ messages: unknown[] }>(`/chats/${encodeURIComponent(id)}/messages`)).messages;
+  }
+
+  async createChat(input: unknown): Promise<AgentHostCentralChat> {
+    return (await this.central<{ chat: AgentHostCentralChat }>('/chats', input)).chat;
+  }
+
+  async chatAction(id: string, action: 'messages' | 'reply' | 'stop' | 'tasks', body?: unknown): Promise<AgentHostCentralChat> {
+    return (await this.central<{ chat: AgentHostCentralChat }>(
+      `/chats/${encodeURIComponent(id)}/${action}`, body ?? {},
+    )).chat;
   }
 
   health(): Promise<AgentHostHealth> {

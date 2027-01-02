@@ -14,6 +14,7 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
+import { centralChats } from './central-chats.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
@@ -328,6 +329,7 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname.startsWith('/api/admin/')) return 'admin';
   if (pathname === '/api/config' || pathname.startsWith('/api/config/')) return 'admin';
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
+  if (pathname === '/api/central-chats' || pathname.startsWith('/api/central-chats/')) return 'admin';
   // Linking chats and freeing another chat's task is owner/admin.
   if (/^\/api\/ledger\/tasks\/[^/]+\/(link|claim|release)$/.test(pathname)) return 'admin';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
@@ -910,6 +912,21 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       if (url.pathname === '/api/ledger/tasks' && method === 'GET') {
         json(response, 200, { tasks: await ledgerReader().listTasks(validateLedgerFilter(url.searchParams, 'task')) });
         return;
+      }
+      if (centralSessions && /^\/api\/central-chats(\/|$)/.test(url.pathname)) {
+        if (!agentHostClient) throw new HttpError(503, 'The agent host is not configured.');
+        const chats = centralChats(agentHostClient, requireSharedLedger());
+        const match = /^\/api\/central-chats\/([0-9a-f-]{36})(?:\/(messages|reply|stop))?$/.exec(url.pathname);
+        if (url.pathname === '/api/central-chats' && method === 'GET') return json(response, 200, { chats: await chats.list() });
+        if (url.pathname === '/api/central-chats' && method === 'POST') {
+          return json(response, 201, { chat: await chats.create(await body(request, 64 * 1024)) });
+        }
+        if (match && !match[2] && method === 'GET') return json(response, 200, await chats.get(match[1]!));
+        if (match?.[2] && method === 'POST') {
+          const action = match[2] as 'messages' | 'reply' | 'stop';
+          return json(response, 200, { chat: await chats.act(match[1]!, action, await body(request, 64 * 1024)) });
+        }
+        throw new HttpError(404, 'API route not found.');
       }
       const ledgerShareMatch = centralSessions
         ? /^\/api\/ledger\/tasks\/([^/]+)\/(link|claim|release)$/.exec(url.pathname) : null;

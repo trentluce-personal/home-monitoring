@@ -22,7 +22,7 @@ import { priorities, statuses, type Priority, type Project, type Status, type Ta
 const DataModeling = lazy(() => import('./components/DataModeling').then(module => ({ default: module.DataModeling })));
 const GraphMonitor = lazy(() => import('./components/GraphMonitor').then(module => ({ default: module.GraphMonitor })));
 const Models = lazy(() => import('./components/Models').then(module => ({ default: module.Models })));
-const AgentWorkspaces = lazy(() => import('./components/AgentWorkspaces').then(module => ({ default: module.AgentWorkspaces })));
+const AgentsArea = lazy(() => import('./components/AgentsArea').then(module => ({ default: module.AgentsArea })));
 const SessionLedger = lazy(() => import('./components/SessionLedger').then(module => ({ default: module.SessionLedger })));
 const SecretsWorkspace = lazy(() => import('./components/SecretsWorkspace').then(module => ({ default: module.SecretsWorkspace })));
 const ReleasesWorkspace = lazy(() => import('./components/ReleasesWorkspace').then(module => ({ default: module.ReleasesWorkspace })));
@@ -435,7 +435,7 @@ export function App() {
         </div>}
         {agentsVisited && <div className="agent-workspaces-shell" hidden={workspace !== 'agents'}>
           <WorkspaceErrorBoundary name="Agents">
-            <Suspense fallback={<WorkspaceLoading label="Opening agents" />}><AgentWorkspaces /></Suspense>
+            <Suspense fallback={<WorkspaceLoading label="Opening agents" />}><AgentsArea active={workspace === 'agents'} /></Suspense>
           </WorkspaceErrorBoundary>
         </div>}
         {vaultVisited && <div className="vault-workspace-shell" hidden={workspace !== 'vault'}>

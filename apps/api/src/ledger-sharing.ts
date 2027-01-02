@@ -8,6 +8,9 @@ import { HttpError } from './validation.ts';
 
 const ended = (status: string) => status === 'completed' || status === 'abandoned';
 
+/** Holds tasks a person typed into Forge; it is not a chat. */
+export const OWNER_SESSION = 'forge-owner';
+
 export interface ChatDetails {
   sessionId: string;
   title?: string;
@@ -30,7 +33,7 @@ export function sharedLedger(store: SessionLedgerStore) {
     const links = await store.taskSessions(tasks.map(task => task.id));
     return tasks.map(task => ({
       ...task,
-      sessionIds: [...new Set([task.sessionId, ...(links.get(task.id) ?? [])])],
+      sessionIds: [...new Set([task.sessionId, ...(links.get(task.id) ?? [])])].filter(id => id !== OWNER_SESSION),
       editorSessionId: task.editorSessionId ?? null,
       editorSince: task.editorSince ?? null,
     }));
@@ -88,6 +91,7 @@ export function sharedLedger(store: SessionLedgerStore) {
   }
 
   return {
+    ensureChat,
     async listSessions(filter: LedgerFilter) {
       return Promise.all((await store.listSessions(filter)).map(session));
     },
