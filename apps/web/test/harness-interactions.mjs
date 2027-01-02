@@ -31,9 +31,19 @@ test('Harness opens for owner, renders folder tree, edits an agent, and saves wi
   for (const label of ['agents/', 'skills/', 'workflows/', 'models/', 'providers/', 'mcp/']) {
     assert.equal(await tree.locator('.harness-tree-label').filter({ hasText: label }).isVisible(), true, `${label} folder visible`);
   }
-  for (const leaf of ['AGENTS.md', 'settings', 'Files']) {
+  for (const leaf of ['AGENTS.md', 'General Settings', 'Files']) {
     assert.equal(await tree.locator('.harness-tree-leaf').filter({ hasText: leaf }).isVisible(), true, `${leaf} leaf visible`);
   }
+  const topItems = await tree.locator('.harness-tree-list > li').evaluateAll(items => items.map(item => ({
+    className: item.className,
+    text: (item.textContent ?? '').trim(),
+  })));
+  assert.equal(topItems[0].text, 'General Settings', 'General Settings is first tree item');
+  assert.equal(topItems[1].text, 'Files', 'Files is second tree item');
+  assert.equal(topItems[2].className, 'harness-tree-separator', 'separator is third tree item');
+  assert.equal(await tree.locator('.harness-tree-list > li').nth(2).getAttribute('role'), 'separator', 'separator role');
+  assert.equal(await tree.locator('.harness-tree-list > li').nth(2).getAttribute('aria-hidden'), 'true', 'separator aria-hidden');
+  assert.equal(topItems[3].text, 'AGENTS.md', 'AGENTS.md follows separator');
 
   await tree.locator('.harness-tree-label').filter({ hasText: 'agents/' }).click();
   await page.getByLabel('Agent description').waitFor();
@@ -115,7 +125,7 @@ test('Harness folder tree expands, collapses, and opens leaves', async t => {
   await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
   await page.locator('.harness-body-field .harness-markdown').waitFor();
   assert.equal(await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).getAttribute('aria-current'), 'true');
-  await tree.locator('.harness-tree-leaf').filter({ hasText: 'settings' }).click();
+  await tree.locator('.harness-tree-leaf').filter({ hasText: 'General Settings' }).click();
   await page.getByLabel('Default agent').waitFor();
   await page.getByLabel('Compaction auto').waitFor();
   await tree.locator('.harness-tree-label').filter({ hasText: 'mcp/' }).click();
@@ -300,7 +310,7 @@ test('Harness model pickers offer the provider catalog and add Model and Provide
   const openaiKey = 'openai/gpt-5';
   const copilotKey = 'github-copilot/gpt-6.1-sol';
 
-  await tree.locator('.harness-tree-leaf').filter({ hasText: 'settings' }).click();
+  await tree.locator('.harness-tree-leaf').filter({ hasText: 'General Settings' }).click();
   await page.locator(`#harness-default-model option[value="${flashKey}"]`).waitFor({ state: 'attached' });
   assert.equal(await page.locator('#harness-default-model option[value="deepinfra/model-a"]').count(), 1);
   assert.equal(await page.locator(`#harness-default-model option[value="${qwenKey}"]`).count(), 1);
