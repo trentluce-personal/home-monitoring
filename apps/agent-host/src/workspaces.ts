@@ -597,6 +597,10 @@ export class DockerWorkspaceService implements WorkspaceService {
     }
     const directory = this.rootDir(id);
     if (directory === this.config.repoCacheRoot) throw new HttpError(400, 'Invalid workspace id.');
+    const taskRoot = this.config.centralSessions?.root;
+    if (taskRoot && (taskRoot === directory || taskRoot.startsWith(`${directory}/`))) {
+      throw new HttpError(400, 'Invalid workspace id.');
+    }
     return directory;
   }
 
