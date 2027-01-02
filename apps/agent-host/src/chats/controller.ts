@@ -25,11 +25,11 @@ const RESUME_PROMPT = 'The previous turn was interrupted. A step may be half fin
   + 'of the files before repeating anything, then continue.';
 
 /** Tells a chat about task folders it has not heard of yet. */
-export function taskNotes(tasks: ChatTask[]): string {
+export function taskNotes(tasks: ChatTask[], sessionId: string): string {
   if (!tasks.length) return '';
   const lines = tasks.map(task => `- Task ${task.taskId}: ${task.folder}, branch ${taskBranch(task)}, repositories `
     + `${task.repos.map(repo => repo.name).join(', ')}`);
-  return '\n\n---\nTasks linked to this chat:\n' + lines.join('\n') + '\nRead each repository\'s AGENTS.md. '
+  return `\n\n---\nThis chat's session id is ${sessionId}.\nTasks linked to this chat:\n` + lines.join('\n') + '\nRead each repository\'s AGENTS.md. '
     + 'Only one chat edits a task\'s code at a time, and the server enforces it: claim the task '
     + '(forge_ledger_task_claim, or ask the owner to press "Edit here") before changing it. Without the claim you '
     + 'can only read and discuss.';
@@ -365,7 +365,7 @@ export class ChatController {
       await this.set(chat, 'needs_you', `The turn failed: ${reply.info.error.name ?? 'unknown error'}.`, 'error');
     } else if (reply?.info.time?.completed) {
       const text = reply.parts.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n').trim();
-      await this.set(chat, 'idle', text.split('\n').at(-1)?.slice(0, 300) || 'Replied.');
+      await this.set(chat, 'idle', text.split('\n').filter(line => !line.startsWith('```')).at(-1)?.slice(0, 300) || 'Replied.');
     } else {
       // Idle without a finished reply: either not started yet, or the server restarted.
       const since = this.idleSince.get(chat.id) ?? this.now();
@@ -446,7 +446,7 @@ export class ChatController {
         }
         chat.seenReplies = replies(await opencode.messages(chat.directory, chat.sessionId)).length;
         const unannounced = chat.tasks.filter(task => !task.announced);
-        await opencode.prompt(chat.directory, chat.sessionId, (chat.nextPrompt ?? RESUME_PROMPT) + taskNotes(unannounced));
+        await opencode.prompt(chat.directory, chat.sessionId, (chat.nextPrompt ?? RESUME_PROMPT) + taskNotes(unannounced, chat.sessionId));
         for (const task of unannounced) task.announced = true;
         chat.nextPrompt = null;
         await this.set(chat, 'working', 'Working.');

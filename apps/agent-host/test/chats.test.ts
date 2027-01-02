@@ -61,7 +61,7 @@ function fakeOpenCode() {
   return { client, sessions, pending, replied, aborted, answer, guard };
 }
 
-const question: OpenRequest = { kind: 'question', id: 'que_1', questions: [{ question: 'Go?', options: ['Yes'] }] };
+const question: OpenRequest = { kind: 'question', id: 'que_1', questions: [{ header: 'h', question: 'Go?', options: [{ label: 'Yes', description: 'y' }] }] };
 
 async function fixture(maxActive = 1) {
   const base = await mkdtemp(join(tmpdir(), 'chats-'));

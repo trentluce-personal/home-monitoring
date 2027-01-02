@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error The plugin is plain JavaScript loaded by OpenCode.
-import { createGuard, readOnlyCommand, TaskGuard } from '../plugin/task-guard.js';
+import { createGuard, readOnlyCommand } from '../plugin/guard-rules.js';
+// @ts-expect-error The plugin is plain JavaScript loaded by OpenCode.
+import * as plugin from '../plugin/task-guard.js';
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'guard-'));
@@ -95,5 +97,7 @@ test('unknown tools need a held task, ledger tools do not', async () => {
 });
 
 test('the plugin stays unloaded without settings, so the queue refuses to prompt', async () => {
-  assert.deepEqual(await TaskGuard({ client: {}, directory: tmpdir() }), {});
+  // OpenCode runs every export as a plugin, so there must be exactly one.
+  assert.deepEqual(Object.keys(plugin), ['TaskGuard']);
+  assert.deepEqual(await plugin.TaskGuard({ client: {}, directory: tmpdir() }), {});
 });
