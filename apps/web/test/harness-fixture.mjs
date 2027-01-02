@@ -43,7 +43,7 @@ function sampleBundle() {
     agents: [
       {
         id: 'agent-dispatcher',
-        name: 'Dispatcher',
+        name: 'dispatcher',
         nameKey: 'dispatcher',
         description: 'Primary coordinator',
         mode: 'primary',
@@ -58,7 +58,7 @@ function sampleBundle() {
       },
       {
         id: 'agent-explore',
-        name: 'Explore',
+        name: 'explore',
         nameKey: 'explore',
         description: 'Read-only explorer',
         mode: 'subagent',
@@ -108,7 +108,7 @@ function sampleBundle() {
       {
         id: 'mcp-forge',
         nameKey: 'forge',
-        name: 'Forge',
+        name: 'forge',
         type: 'remote',
         url: 'https://forge.example/mcp',
         oauth: false,

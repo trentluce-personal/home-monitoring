@@ -246,3 +246,40 @@ test('session config routes mirror validation, replace, workflow titles, and ui 
     assert.equal(record.detail.includes('FORGE_AGENT_TOKEN'), false);
   }
 });
+
+test('session config routes reject non-kebab agent, skill, and MCP name keys and accept dashes', async (t) => {
+  const f = await fixture(t);
+  const ownerCookie = await setupOwner(f);
+  const files = await fixtureFiles();
+  await new ConfigService(f.configPersistence).seed({ files });
+  const bundle = (await f.request('/api/config', 'GET', undefined, ownerCookie)).data;
+
+  for (const invalid of ['Bad', 'bad_name', 'bad.name', 'bad name']) {
+    for (const list of ['agents', 'skills', 'mcpServers'] as const) {
+      const body = JSON.parse(JSON.stringify(bundle));
+      body[list][0].nameKey = invalid;
+      const response = await f.request('/api/config', 'PUT', body, ownerCookie);
+      assert.equal(response.status, 400);
+      assert.match(response.data.error, new RegExp(`${list}\\[0\\]\\.nameKey must be lowercase letters, digits, or dashes\\.`));
+    }
+  }
+
+  const valid = JSON.parse(JSON.stringify(bundle));
+  valid.agents.push({
+    id: '', nameKey: 'my-agent', name: 'Ignored', description: 'desc', mode: 'primary', body: 'body',
+    builtin: false, permissions: [], skillLinks: [], modelKey: null,
+  });
+  valid.skills.push({
+    id: '', nameKey: 'my-skill', name: 'Ignored', description: 'desc', body: 'body', resources: [],
+  });
+  valid.mcpServers.push({
+    id: '', nameKey: 'my-mcp', name: 'Ignored', type: 'remote', url: 'https://example.com/mcp', oauth: false, headers: [],
+  });
+  const saved = await f.request('/api/config', 'PUT', valid, ownerCookie);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.config.agents.find((item: { nameKey: string }) => item.nameKey === 'my-agent').name, 'my-agent');
+  assert.equal(saved.data.config.skills.find((item: { nameKey: string }) => item.nameKey === 'my-skill').name, 'my-skill');
+  assert.equal(saved.data.config.mcpServers.find((item: { nameKey: string }) => item.nameKey === 'my-mcp').name, 'my-mcp');
+  assert.equal(saved.data.config.workflows.some((item: { nameKey: string }) => item.nameKey === 'INDEX'), true);
+  assert.equal(saved.data.config.instructions.some((item: { nameKey: string }) => item.nameKey === 'AGENTS'), true);
+});

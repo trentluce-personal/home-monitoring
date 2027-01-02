@@ -578,6 +578,32 @@
   color: var(--muted);
 }
 
+.harness-body-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.harness-copy-body {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 6px;
+  color: var(--muted);
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.harness-copy-body:hover {
+  color: var(--text);
+}
+
+.harness-copy-body.is-copied,
+.harness-copy-body.is-copied:hover {
+  color: var(--success);
+}
+
 .harness-body-toggle {
   display: inline-flex;
   gap: 2px;
@@ -1003,6 +1029,7 @@
   .harness-add,
   .harness-delete,
   .harness-row-remove,
+  .harness-copy-body,
   .harness-body-toggle button {
     min-height: 40px;
   }
@@ -1020,6 +1047,7 @@
   .harness-field select,
   .harness-field textarea,
   .harness-row-remove,
+  .harness-copy-body,
   .harness-body-toggle button {
     transition: none;
   }
