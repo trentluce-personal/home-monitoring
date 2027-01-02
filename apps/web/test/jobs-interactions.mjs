@@ -17,9 +17,9 @@ test('board sorts jobs into columns with notes and evidence', async t => {
   const titles = async name => page.getByRole('region', { name: new RegExp(`^${name}`) }).getByRole('heading', { level: 3 }).allTextContents();
   assert.deepEqual(await titles('Waiting'), ['Tidy release notes']);
   assert.deepEqual(await titles('Working'), ['Add search filter']);
-  assert.deepEqual(await titles('Needs you'), ['Pick accent colour']);
+  assert.deepEqual(await titles('Needs you'), ['Pick accent colour', 'Upgrade the parser']);
   assert.deepEqual(await titles('Ready to try'), ['Fix mobile header']);
-  assert.deepEqual(await titles('Done / failed'), ['Upgrade the parser', 'Old experiment']);
+  assert.deepEqual(await titles('Done'), ['Old experiment']);
   const ready = page.getByRole('listitem').filter({ hasText: 'Fix mobile header' });
   assert.equal(await ready.getByText('npm test: 214 passed').isVisible(), false);
   await ready.getByText('Evidence').click();
@@ -41,6 +41,33 @@ test('cancel needs a second press and can be backed out', async t => {
   await page.getByRole('button', { name: 'Confirm cancel: Add search filter' }).click();
   await page.getByRole('region', { name: /^Done/ }).getByRole('heading', { name: 'Add search filter' }).waitFor();
   assert.deepEqual(state.cancelled, ['job-2']);
+});
+
+test('answering keeps the draft on failure, then requeues the job', async t => {
+  const { page, state, openJobs } = await launch(t);
+  await openJobs();
+  const box = page.getByRole('textbox', { name: 'Answer: Pick accent colour' });
+  await box.fill('Keep orange.');
+  state.actionError = 'The job is not waiting for an answer.';
+  await page.getByRole('button', { name: 'Send answer: Pick accent colour' }).click();
+  await page.getByRole('alert').getByText('The job is not waiting for an answer.').waitFor();
+  assert.equal(await box.inputValue(), 'Keep orange.');
+  state.actionError = '';
+  await page.getByRole('button', { name: 'Send answer: Pick accent colour' }).click();
+  await page.getByRole('region', { name: /^Waiting/ }).getByRole('heading', { name: 'Pick accent colour' }).waitFor();
+  assert.deepEqual(state.answers, ['Keep orange.']);
+});
+
+test('only a ready job can be marked done, and an open question has no answer box', async t => {
+  const { page, state, openJobs } = await launch(t);
+  Object.assign(state.jobs[1], { status: 'needs_you', waitingOn: 'question' });
+  await openJobs();
+  await page.getByRole('heading', { name: 'Add search filter' }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Answer: Add search filter' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: /^Mark done/ }).count(), 1);
+  await page.getByRole('button', { name: 'Mark done: Fix mobile header' }).click();
+  await page.getByRole('region', { name: /^Done/ }).getByRole('heading', { name: 'Fix mobile header' }).waitFor();
+  assert.deepEqual(state.done, ['job-4']);
 });
 
 test('creating a job keeps the draft on failure, then adds it to Waiting', async t => {

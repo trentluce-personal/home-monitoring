@@ -172,8 +172,11 @@ export class AgentHostClient {
     return (await this.jobRequest<{ job: AgentHostJob }>('/jobs', { method: 'POST', body: JSON.stringify(input) })).job;
   }
 
-  async cancelJob(id: string): Promise<AgentHostJob> {
-    return (await this.jobRequest<{ job: AgentHostJob }>(`/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })).job;
+  async jobAction(id: string, action: 'cancel' | 'done' | 'answer', payload?: { text: string }): Promise<AgentHostJob> {
+    return (await this.jobRequest<{ job: AgentHostJob }>(`/jobs/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST',
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    })).job;
   }
 
   health(): Promise<AgentHostHealth> {

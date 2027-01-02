@@ -35,7 +35,13 @@
 @keyframes jobs-disarm { to { transform: scaleX(0); } }
 :root[data-motion='reduce'] .jobs-cancel.armed::after { display: none; }
 
+.jobs-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.jobs-actions .button { min-height: 44px; }
+.jobs-answer { gap: 6px; margin: 0 0 8px; }
+.jobs-answer .button { align-self: flex-start; min-height: 44px; }
 .jobs-form { display: flex; flex-direction: column; gap: 12px; }
 .jobs-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 650; }
 .jobs-form input, .jobs-form textarea { width: 100%; min-width: 0; padding: 9px 11px; border: 1px solid var(--control-border); border-radius: var(--r-md); background: var(--control); color: var(--text); font: inherit; }
 .jobs-form textarea { resize: vertical; }
+
+@media (max-width: 600px) { .jobs-board { grid-template-columns: minmax(0, 1fr); } }

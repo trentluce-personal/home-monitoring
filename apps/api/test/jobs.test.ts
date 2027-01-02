@@ -85,6 +85,17 @@ test('lists, creates and cancels through the agent host without exposing host de
   assert.equal(calls.length, 3);
 });
 
+test('answers a job and marks it done through the agent host', async t => {
+  const { call, calls } = await fixture(t, { AGENT_CENTRAL_JOBS: '1' });
+  assert.equal((await call(`/api/jobs/${id}/answer`, { text: ' blue ' })).status, 200);
+  assert.equal((await call(`/api/jobs/${id}/done`, undefined, 'POST')).status, 200);
+  assert.equal((await call(`/api/jobs/${id}/answer`, { text: '  ' })).status, 400);
+  assert.deepEqual(calls.map(item => [item.path, item.body]), [
+    [`/jobs/${id}/answer`, '{"text":"blue"}'],
+    [`/jobs/${id}/done`, ''],
+  ]);
+});
+
 test('says so when the agent host has jobs switched off', async t => {
   const { call } = await fixture(t, { AGENT_CENTRAL_JOBS: '1' }, false);
   const result = await call('/api/jobs');

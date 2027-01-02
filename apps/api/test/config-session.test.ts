@@ -298,7 +298,22 @@ test('central job routes need an owner or admin session', async (t) => {
   assert.equal((await f.request('/api/jobs')).status, 401);
   assert.equal((await f.request('/api/jobs', 'GET', undefined, memberCookie)).status, 403);
   assert.equal((await f.request('/api/jobs', 'POST', {}, memberCookie)).status, 403);
+  for (const action of ['answer', 'done', 'cancel']) {
+    const path = `/api/jobs/11111111-1111-4111-8111-111111111111/${action}`;
+    assert.equal((await f.request(path, 'POST', { text: 'x' }, memberCookie)).status, 403);
+  }
   // Past authorization: no agent host is configured in this fixture.
   assert.equal((await f.request('/api/jobs', 'GET', undefined, ownerCookie)).status, 503);
   assert.equal((await f.request('/api/jobs', 'GET', undefined, adminCookie)).status, 503);
+});
+
+test('job routes need the same role when the feature is off', async (t) => {
+  const previous = process.env.AGENT_CENTRAL_JOBS;
+  delete process.env.AGENT_CENTRAL_JOBS;
+  t.after(() => { if (previous !== undefined) process.env.AGENT_CENTRAL_JOBS = previous; });
+  const f = await fixture(t);
+  const ownerCookie = await setupOwner(f);
+  const memberCookie = await createUserSession(f, ownerCookie, 'member1', 'member');
+  assert.equal((await f.request('/api/jobs', 'GET', undefined, memberCookie)).status, 403);
+  assert.equal((await f.request('/api/jobs', 'GET', undefined, ownerCookie)).status, 404);
 });

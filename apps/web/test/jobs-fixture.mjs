@@ -41,7 +41,7 @@ export async function jobsFixture(t, browser, {
     window.EventSource = class extends EventTarget { close() {} };
   }, { origin, theme });
 
-  const state = { jobs: sampleJobs(), cancelled: [], created: [], createError: '', listError: '' };
+  const state = { jobs: sampleJobs(), cancelled: [], answers: [], done: [], actionError: '', created: [], createError: '', listError: '' };
   const user = {
     id: 'u1', username: 'fixture', role, firstName: '', lastName: '', email: '', disabled: false,
     mustChangePassword: false, createdAt: '2027-01-01T00:00:00Z', lastLoginAt: null,
@@ -80,6 +80,19 @@ export async function jobsFixture(t, browser, {
       state.cancelled.push(cancel[1]);
       const found = state.jobs.find(item => item.id === cancel[1]);
       Object.assign(found, { status: 'done', outcome: 'cancelled', waitingOn: null, note: 'Cancelled.' });
+      return json({ job: found });
+    }
+    const action = /^\/api\/jobs\/([\w-]+)\/(answer|done)$/.exec(path);
+    if (method === 'POST' && action) {
+      if (state.actionError) return json({ error: state.actionError }, 409);
+      const found = state.jobs.find(item => item.id === action[1]);
+      if (action[2] === 'answer') {
+        state.answers.push(request.postDataJSON().text);
+        Object.assign(found, { status: 'waiting', waitingOn: null, note: 'Queued again.' });
+      } else {
+        state.done.push(found.id);
+        Object.assign(found, { status: 'done', outcome: 'accepted', note: 'Done.' });
+      }
       return json({ job: found });
     }
     return deny();

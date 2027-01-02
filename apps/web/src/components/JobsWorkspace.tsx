@@ -10,9 +10,9 @@ const failed = (job: Job) => job.status === 'needs_you' && (job.waitingOn === 'e
 const columns: Array<{ key: string; label: string; holds: (job: Job) => boolean }> = [
   { key: 'waiting', label: 'Waiting', holds: job => job.status === 'waiting' },
   { key: 'working', label: 'Working', holds: job => job.status === 'working' },
-  { key: 'needs-you', label: 'Needs you', holds: job => job.status === 'needs_you' && !failed(job) },
+  { key: 'needs-you', label: 'Needs you', holds: job => job.status === 'needs_you' },
   { key: 'ready', label: 'Ready to try', holds: job => job.status === 'ready' },
-  { key: 'done', label: 'Done / failed', holds: job => job.status === 'done' || failed(job) },
+  { key: 'done', label: 'Done', holds: job => job.status === 'done' },
 ];
 
 const waitingLabels = {
@@ -53,6 +53,35 @@ function CancelButton({ job, onCancel }: { job: Job; onCancel: () => Promise<voi
       setBusy(true);
       void onCancel().finally(() => setBusy(false));
     }}>{busy ? 'Cancelling…' : armed ? 'Sure?' : 'Cancel'}</button>;
+}
+
+const openInSession = (job: Job) => job.waitingOn === 'question' || job.waitingOn === 'permission';
+
+/** The draft stays if sending fails or the board refreshes. */
+function AnswerForm({ job, onAnswer }: { job: Job; onAnswer: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    if (!await onAnswer(text)) setBusy(false);
+  }
+  return <form className="jobs-form jobs-answer" onSubmit={event => void submit(event)}>
+    <textarea aria-label={`Answer: ${job.title}`} required rows={2} maxLength={20000} value={text}
+      onChange={event => setText(event.target.value)} />
+    <button type="submit" className="button secondary" disabled={busy} aria-label={`Send answer: ${job.title}`}>
+      {busy ? 'Sending…' : 'Send'}
+    </button>
+  </form>;
+}
+
+function DoneButton({ job, onDone }: { job: Job; onDone: () => Promise<boolean> }) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" className="button secondary" disabled={busy} aria-label={`Mark done: ${job.title}`}
+    onClick={() => { setBusy(true); void onDone().then(ok => { if (!ok) setBusy(false); }); }}>
+    {busy ? 'Saving…' : 'Mark done'}
+  </button>;
 }
 
 function NewJob({ onClose, onCreated }: { onClose: () => void; onCreated: (job: Job) => void }) {
@@ -120,13 +149,15 @@ export function JobsWorkspace({ active }: { active: boolean }) {
     setJobs(current => [...(current ?? []).filter(item => item.id !== job.id), job]);
   }
 
-  async function cancel(job: Job) {
+  async function act(request: Promise<{ job: Job }>, announce: string): Promise<boolean> {
     setActionError('');
     try {
-      put((await jobsApi.cancel(job.id)).job);
-      setAnnouncement(`Cancelled ${job.title}.`);
+      put((await request).job);
+      setAnnouncement(announce);
+      return true;
     } catch (error) {
       setActionError(message(error));
+      return false;
     }
   }
 
@@ -161,7 +192,13 @@ export function JobsWorkspace({ active }: { active: boolean }) {
                 </dl>
                 {job.evidence && <pre tabIndex={0}>{job.evidence}</pre>}
               </details>
-              {job.status !== 'done' && <CancelButton job={job} onCancel={() => cancel(job)} />}
+              {job.status === 'needs_you' && !openInSession(job)
+                && <AnswerForm job={job} onAnswer={text => act(jobsApi.answer(job.id, text), `Answered ${job.title}.`)} />}
+              {job.status !== 'done' && <div className="jobs-actions">
+                {job.status === 'ready'
+                  && <DoneButton job={job} onDone={() => act(jobsApi.done(job.id), `Marked ${job.title} done.`)} />}
+                <CancelButton job={job} onCancel={async () => { await act(jobsApi.cancel(job.id), `Cancelled ${job.title}.`); }} />
+              </div>}
             </li>)}
           </ul>
         </section>;

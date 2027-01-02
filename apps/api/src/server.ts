@@ -14,7 +14,7 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
-import { jobInput, jobView } from './jobs.ts';
+import { jobAnswer, jobInput, jobView } from './jobs.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
@@ -327,6 +327,8 @@ function authPublicPath(pathname: string): boolean {
 function requiredCapability(method: string | undefined, pathname: string): ForgeCapability {
   if (pathname.startsWith('/api/admin/')) return 'admin';
   if (pathname === '/api/config' || pathname.startsWith('/api/config/')) return 'admin';
+  // Owner/admin whether or not the feature is switched on.
+  if (pathname === '/api/jobs' || pathname.startsWith('/api/jobs/')) return 'admin';
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
   if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
@@ -791,8 +793,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         currentUser = await requireAuth().authenticate(sessionToken(request));
         if (!currentUser) throw new HttpError(401, 'Sign in to continue.');
         if (currentUser.mustChangePassword) throw new HttpError(403, 'Change your password to continue.');
-        const jobsPath = centralJobsEnabled && /^\/api\/jobs(\/|$)/.test(url.pathname);
-        requireAuth().requireCapability(currentUser, jobsPath ? 'admin' : requiredCapability(method, url.pathname));
+        requireAuth().requireCapability(currentUser, requiredCapability(method, url.pathname));
       }
       if (url.pathname === '/api/admin/users' && (method === 'GET' || method === 'POST')) {
         const actor = currentUser ?? await requireAuth().requireUser(sessionToken(request));
@@ -919,9 +920,11 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         json(response, 201, { job: jobView(await requireJobHost().createJob(input)) });
         return;
       }
-      const jobCancelMatch = centralJobsEnabled ? /^\/api\/jobs\/([0-9a-f-]{36})\/cancel$/.exec(url.pathname) : null;
-      if (jobCancelMatch && method === 'POST') {
-        json(response, 200, { job: jobView(await requireJobHost().cancelJob(jobCancelMatch[1]!)) });
+      const jobMatch = centralJobsEnabled ? /^\/api\/jobs\/([0-9a-f-]{36})\/(cancel|done|answer)$/.exec(url.pathname) : null;
+      if (jobMatch && method === 'POST') {
+        const [, jobId, action] = jobMatch as unknown as [string, string, 'cancel' | 'done' | 'answer'];
+        const answer = action === 'answer' ? jobAnswer(await body(request, 64 * 1024)) : undefined;
+        json(response, 200, { job: jobView(await requireJobHost().jobAction(jobId, action, answer)) });
         return;
       }
       if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'GET') {

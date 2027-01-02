@@ -27,6 +27,10 @@ export function jobInput(value: unknown): AgentHostJobInput {
   return { taskId, slug, title, prompt, repos };
 }
 
+export function jobAnswer(value: unknown): { text: string } {
+  return { text: text((value as { text?: unknown } | null)?.text, 'Answer', 20_000) };
+}
+
 /** What the browser may see: no prompts, host paths or session ids. */
 export function jobView(job: AgentHostJob) {
   return {

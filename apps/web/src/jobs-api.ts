@@ -39,4 +39,6 @@ export const jobsApi = {
   list: () => request<{ jobs: Job[] }>(''),
   create: (draft: JobDraft) => request<{ job: Job }>('', 'POST', draft),
   cancel: (id: string) => request<{ job: Job }>(`/${encodeURIComponent(id)}/cancel`, 'POST'),
+  done: (id: string) => request<{ job: Job }>(`/${encodeURIComponent(id)}/done`, 'POST'),
+  answer: (id: string, text: string) => request<{ job: Job }>(`/${encodeURIComponent(id)}/answer`, 'POST', { text }),
 };

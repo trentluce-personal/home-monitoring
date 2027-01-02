@@ -51,6 +51,9 @@ export function evidenceOf(reply: SessionMessage): string {
     .replace(/\n?FORGE_JOB:[^\n]*\s*$/i, '').trim().slice(-2000);
 }
 
+/** A turn paused on a question or permission is still live on the server, so it keeps its slot. */
+const holdsSlot = (job: Job) => job.status === 'working' || job.waitingOn === 'question' || job.waitingOn === 'permission';
+
 const replies = (messages: SessionMessage[]) => messages.filter(message => message.info.role === 'assistant');
 
 /**
@@ -225,6 +228,9 @@ export class JobController {
     return this.exclusive(async () => {
       const job = this.find(id);
       if (job.status === 'done') return job;
+      if (outcome === 'accepted' && job.status !== 'ready') {
+        throw new HttpError(409, 'Only a job that is ready to try can be marked done.');
+      }
       const live = job.status === 'working' || job.waitingOn === 'question' || job.waitingOn === 'permission';
       if (live && job.sessionId) await this.options.opencode.abort(job.directory, job.sessionId);
       job.outcome = outcome;
@@ -287,12 +293,12 @@ export class JobController {
     const pending = await opencode.pending(job.directory);
     const open: WaitingOn | null = pending.question ? 'question' : pending.permission ? 'permission' : null;
     if (open) {
-      if (job.waitingOn !== open) await this.set(job, 'needs_you', `Waiting on a ${open} in chat.`, open);
+      if (job.waitingOn !== open) await this.set(job, 'needs_you', `Waiting on a ${open} in chat. Holds a slot until answered or cancelled.`, open);
       return;
     }
     const busy = await opencode.busy(job.directory, sessionId);
     if (job.status === 'needs_you') {
-      // Answered in chat. The turn is already running, even if that exceeds the limit briefly.
+      // Answered in chat. The job kept its slot, so this cannot exceed the limit.
       await this.set(job, 'working', 'Working.');
     }
     if (busy) {
@@ -333,7 +339,7 @@ export class JobController {
     const waiting = this.list()
       .filter(job => job.status === 'waiting')
       .sort((a, b) => a.tier - b.tier || a.queuedAt - b.queuedAt);
-    let free = this.options.maxWorking - this.list().filter(job => job.status === 'working').length;
+    let free = this.options.maxWorking - this.list().filter(holdsSlot).length;
     for (const job of waiting) {
       if (free <= 0) return;
       const shortage = await this.options.folders.shortage();
@@ -358,8 +364,9 @@ export class JobController {
       if (!job.prepared) {
         this.preparing.add(job.id);
         try {
-          await this.options.folders.prepare(job);
+          const kept = await this.options.folders.prepare(job);
           await this.exclusive(async () => {
+            if (kept) job.keptFolder = kept;
             job.prepared = true;
             await this.options.store.save(job);
           });
@@ -377,7 +384,7 @@ export class JobController {
         job.seenReplies = replies(await opencode.messages(job.directory, job.sessionId)).length;
         await opencode.prompt(job.directory, job.sessionId, job.nextPrompt ?? RESUME_PROMPT);
         job.nextPrompt = null;
-        await this.set(job, 'working', 'Working.');
+        await this.set(job, 'working', job.keptFolder ? `Working. An earlier folder was kept in ${job.keptFolder}.` : 'Working.');
       });
     } catch (error) {
       await this.exclusive(async () => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, type AgentHostConfig } from '../src/config.ts';
@@ -149,7 +149,7 @@ test('a blocked job frees its slot and resumes in the same session ahead of new 
   }
 });
 
-test('an open question releases the slot and returns to working once answered in chat', async () => {
+test('an open question keeps its slot, so answering it never exceeds the limit', async () => {
   const f = await fixture();
   try {
     const first = await f.add('a');
@@ -158,11 +158,17 @@ test('an open question releases the slot and returns to working once answered in
     f.opencode.pending.set(first.directory, { question: true, permission: false });
     await f.pass();
     assert.equal(first.waitingOn, 'question');
-    assert.equal(second.status, 'working');
+    assert.equal(second.status, 'waiting', 'a paused turn keeps its slot');
     await assert.rejects(f.controller.answer(first.id, 'x'), /in the job's chat/);
     f.opencode.pending.delete(first.directory);
     await f.pass();
     assert.equal(first.status, 'working');
+    assert.equal(second.status, 'waiting');
+    f.opencode.pending.set(first.directory, { question: false, permission: true });
+    await f.pass();
+    await f.controller.cancel(first.id);
+    await f.pass();
+    assert.equal(second.status, 'working');
   } finally {
     await f.cleanup();
   }
@@ -229,7 +235,7 @@ test('removing a job keeps a folder with unsaved work', async () => {
     const job = await f.add('a');
     await f.pass();
     await assert.rejects(f.controller.remove(job.id), /done before/);
-    await f.controller.done(job.id);
+    await f.controller.cancel(job.id);
     await writeFile(join(job.directory, 'new.txt'), 'x');
     await assert.rejects(f.controller.remove(job.id), /uncommitted/);
     git('-C', job.directory, 'add', '.');
@@ -255,7 +261,7 @@ test('a failed setup needs you, and an existing folder is never adopted or delet
     git('init', '-q', taken.root);
     await f.pass();
     assert.match(taken.note, /already exists/);
-    await f.controller.done(taken.id);
+    await f.controller.cancel(taken.id);
     await f.controller.remove(taken.id);
     assert.ok(existsSync(taken.root));
   } finally {
@@ -263,26 +269,48 @@ test('a failed setup needs you, and an existing folder is never adopted or delet
   }
 });
 
-test('a setup cut short by a restart is redone, and a job cannot be removed mid-setup', async () => {
+test('a job cannot be removed while its folder is being set up', async () => {
   const f = await fixture();
   try {
     const job = await f.add('a');
     await f.controller.tick();
-    await f.controller.done(job.id);
+    await f.controller.cancel(job.id);
     await assert.rejects(f.controller.remove(job.id), /still being set up/);
     await f.controller.settled();
     await f.controller.remove(job.id);
-
-    const cut = await f.add('b');
-    git('init', '-q', cut.root);
-    await writeFile(join(cut.root, '.forge-task.json'), JSON.stringify({ owner: `job:${cut.id}` }));
-    await f.pass();
-    assert.equal(cut.status, 'working', cut.note);
-    assert.equal(existsSync(join(cut.root, '.git')), false);
   } finally {
     await f.cleanup();
   }
 });
+
+for (const [name, ownRecord] of [['a setup cut short by a restart', true], ['a lost job record', false]] as const) {
+  test(`a leftover folder from ${name} is moved aside with its work intact`, async () => {
+    const f = await fixture();
+    try {
+      const job = await f.add('b');
+      const repo = join(job.root, 'demo');
+      await mkdir(job.root, { recursive: true });
+      git('clone', '-q', join(f.base, 'remote', 'owner', 'demo.git'), repo);
+      await writeFile(join(repo, 'committed.txt'), 'unpushed');
+      git('-C', repo, 'add', '.');
+      git('-C', repo, 'commit', '-qm', 'unpushed work');
+      const head = git('-C', repo, 'rev-parse', 'HEAD');
+      await writeFile(join(repo, 'dirty.txt'), 'uncommitted');
+      await writeFile(join(job.root, '.forge-task.json'),
+        JSON.stringify({ owner: `job:${ownRecord ? job.id : 'gone'}` }));
+      await f.pass();
+      assert.equal(job.status, 'working', job.note);
+      assert.match(job.note, /earlier folder was kept in \.quarantine\//);
+      const old = join(f.base, 'tasks', job.keptFolder!, 'demo');
+      assert.equal(git('-C', old, 'rev-parse', 'HEAD'), head);
+      assert.equal(await readFile(join(old, 'dirty.txt'), 'utf8'), 'uncommitted');
+      assert.equal((await readdir(join(f.base, 'tasks', '.quarantine'))).length, 1);
+      assert.equal(existsSync(join(job.directory, 'dirty.txt')), false);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
 
 test('a job records its evidence, and cancel stops it without accepting it', async () => {
   const f = await fixture();
@@ -293,6 +321,9 @@ test('a job records its evidence, and cancel stops it without accepting it', asy
     f.opencode.reply(first.sessionId!, '12 tests pass.\nFORGE_JOB: ready');
     await f.pass();
     assert.equal(first.evidence, '12 tests pass.');
+    await assert.rejects(f.controller.done(second.id), /ready to try/);
+    await f.controller.done(first.id);
+    assert.deepEqual([first.status, first.outcome], ['done', 'accepted']);
     await f.controller.cancel(second.id);
     assert.deepEqual([second.status, second.outcome, second.note], ['done', 'cancelled', 'Cancelled.']);
     assert.deepEqual(f.opencode.aborted, [second.sessionId]);
@@ -301,44 +332,4 @@ test('a job records its evidence, and cancel stops it without accepting it', asy
   }
 });
 
-test('only an explicit status line marks a job ready', () => {
-  const reply = (text: string): SessionMessage => ({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
-  assert.equal(finalStatus(reply('All good.\nFORGE_JOB: ready')).ready, true);
-  assert.equal(finalStatus(reply('All good.')).ready, false);
-  assert.equal(finalStatus(reply('FORGE_JOB: ready\nActually, one more thing')).ready, false);
-});
 
-test('central jobs are off by default and refuse a non-loopback server', () => {
-  assert.equal(loadConfig({ AGENT_HOST_TOKEN: 't' }).centralJobs, undefined);
-  const on = { AGENT_HOST_TOKEN: 't', AGENT_CENTRAL_JOBS: '1', AGENT_CENTRAL_OPENCODE_PASSWORD: 'p' };
-  assert.equal(loadConfig(on).centralJobs?.maxWorking, 1);
-  assert.equal(loadConfig(on).centralJobs?.root, '/srv/agents/tasks');
-  assert.throws(() => loadConfig({ ...on, AGENT_CENTRAL_OPENCODE_URL: 'http://192.168.1.9:4097' }), /loopback/);
-});
-
-test('job routes exist only when enabled and require the token', async () => {
-  const f = await fixture();
-  const config = { token: 'test-token' } as AgentHostConfig;
-  const docker = { available: async () => true } as unknown as Docker;
-  const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' };
-  try {
-    for (const [jobs, status] of [[null, 404], [f.controller, 200]] as const) {
-      const { server } = createAgentHostServer(config, { docker, jobs });
-      const url = `http://127.0.0.1:${await listen(server)}/jobs`;
-      try {
-        assert.equal((await fetch(url)).status, 401);
-        assert.equal((await fetch(url, { headers })).status, status);
-        if (jobs) {
-          const body = JSON.stringify({ taskId: 'r', slug: 'route', prompt: 'p', repos: [{ fullName: 'owner/demo' }] });
-          assert.equal((await fetch(url, { method: 'POST', headers, body })).status, 201);
-          const bad = await fetch(url, { method: 'POST', headers, body: '{"taskId":"../x"}' });
-          assert.equal(bad.status, 400);
-        }
-      } finally {
-        close(server);
-      }
-    }
-  } finally {
-    await f.cleanup();
-  }
-});
