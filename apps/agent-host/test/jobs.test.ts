@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { loadConfig, type AgentHostConfig } from '../src/config.ts';
 import type { Docker } from '../src/docker.ts';
 import { JobController, finalStatus } from '../src/jobs/controller.ts';
 import { JobFolders } from '../src/jobs/folders.ts';
-import type { OpenCodeClient, SessionMessage } from '../src/jobs/opencode.ts';
+import { httpOpenCodeClient, type OpenCodeClient, type SessionMessage } from '../src/jobs/opencode.ts';
 import { JobStore } from '../src/jobs/store.ts';
 import { createAgentHostServer } from '../src/server.ts';
 import { close, listen } from './helpers.ts';
@@ -333,3 +334,20 @@ test('a job records its evidence, and cancel stops it without accepting it', asy
 });
 
 
+
+test('the calls that start a job outlast a stalled server; status polls do not', async () => {
+  // A fresh OpenCode server answers nothing while it installs its plugin package.
+  const server = createServer((request, response) => {
+    setTimeout(() => response.end(request.url!.startsWith('/session?') ? '{"id":"ses_1"}' : '[]'), 300);
+  });
+  const url = `http://127.0.0.1:${await listen(server)}`;
+  try {
+    const client = httpOpenCodeClient(url, 'pw', { startMs: 5_000, pollMs: 50 });
+    assert.equal(await client.createSession('/tmp/job', 'job'), 'ses_1');
+    await client.prompt('/tmp/job', 'ses_1', 'go');
+    assert.deepEqual(await client.messages('/tmp/job', 'ses_1'), []);
+    await assert.rejects(client.pending('/tmp/job'), { name: 'TimeoutError' });
+  } finally {
+    await close(server);
+  }
+});
