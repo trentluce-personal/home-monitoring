@@ -14,6 +14,7 @@ import type { BacklogStore } from './backlog-store.ts';
 import { body, json, optionalBody } from './http.ts';
 import { createGitHubService } from './github.ts';
 import { AgentHostClient, type ProviderAuth } from './agent-host.ts';
+import { centralChats } from './central-chats.ts';
 import { createAgentWorkspaceService, type AgentWorkspaceService } from './agent-workspaces.ts';
 import { createAgentSessionService, type AgentSessionService } from './agent-sessions.ts';
 import { assertSecretsKeyAllowed, SecretsService } from './secrets.ts';
@@ -46,6 +47,7 @@ import { exportModel, modelSchemaStatements } from './model-export.ts';
 import { calendarEventInput, calendarTodoInput } from './calendar-input.ts';
 import type { CalendarEventInput, CalendarTodoInput } from './calendar-store.ts';
 import { HttpError, id, projectInput, tagInput, type TagInput, taskInput } from './validation.ts';
+import { sharedLedger, validateChatDetails } from './ledger-sharing.ts';
 import { validateLedgerFilter, validateLedgerSessionInput, validateLedgerTaskInput, validateLedgerTaskPatch } from './session-ledger.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -327,6 +329,9 @@ function requiredCapability(method: string | undefined, pathname: string): Forge
   if (pathname.startsWith('/api/admin/')) return 'admin';
   if (pathname === '/api/config' || pathname.startsWith('/api/config/')) return 'admin';
   if (pathname.startsWith('/api/github/oauth/')) return 'write';
+  if (pathname === '/api/central-chats' || pathname.startsWith('/api/central-chats/')) return 'admin';
+  // Linking chats and freeing another chat's task is owner/admin.
+  if (/^\/api\/ledger\/tasks\/[^/]+\/(link|claim|release)$/.test(pathname)) return 'admin';
   if (pathname === '/api/secrets' || pathname.startsWith('/api/secrets/') || pathname === '/api/vault' || pathname.startsWith('/api/vault/')) return 'secrets';
   if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) return method === 'GET' || method === 'HEAD' || method === 'OPTIONS' ? 'read' : 'write';
   if (pathname === '/api/releases' || pathname.startsWith('/api/releases/')) {
@@ -509,6 +514,16 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
   function requireAgentWorkspaces(): AgentWorkspaceService {
     if (!agentWorkspaces) throw new HttpError(503, 'Agent workspaces are not configured.');
     return agentWorkspaces;
+  }
+  // Chats and tasks shared many-to-many, with one editing chat per task. Off by default.
+  const centralSessions = env.AGENT_CENTRAL_SESSIONS === '1';
+  function requireSharedLedger() {
+    if (!backlog.ledger) throw new HttpError(503, 'The session ledger requires the Neo4j store.');
+    return sharedLedger(backlog.ledger);
+  }
+  /** Reads go through the sharing rules when they are on, and are untouched otherwise. */
+  function ledgerReader() {
+    return centralSessions ? requireSharedLedger() : requireLedger();
   }
   function requireLedger() {
     if (!backlog.ledger) throw new HttpError(503, 'The session ledger requires the Neo4j store.');
@@ -886,21 +901,48 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         return;
       }
       if (url.pathname === '/api/ledger/sessions' && method === 'GET') {
-        json(response, 200, { sessions: await requireLedger().listSessions(validateLedgerFilter(url.searchParams, 'session')) });
+        json(response, 200, { sessions: await ledgerReader().listSessions(validateLedgerFilter(url.searchParams, 'session')) });
         return;
       }
       const ledgerSessionMatch = /^\/api\/ledger\/sessions\/([^/]+)$/.exec(url.pathname);
       if (ledgerSessionMatch && method === 'GET') {
-        json(response, 200, { session: await requireLedger().getSession(pathParam(ledgerSessionMatch[1]!)) });
+        json(response, 200, { session: await ledgerReader().getSession(pathParam(ledgerSessionMatch[1]!)) });
         return;
       }
       if (url.pathname === '/api/ledger/tasks' && method === 'GET') {
-        json(response, 200, { tasks: await requireLedger().listTasks(validateLedgerFilter(url.searchParams, 'task')) });
+        json(response, 200, { tasks: await ledgerReader().listTasks(validateLedgerFilter(url.searchParams, 'task')) });
+        return;
+      }
+      if (centralSessions && /^\/api\/central-chats(\/|$)/.test(url.pathname)) {
+        if (!agentHostClient) throw new HttpError(503, 'The agent host is not configured.');
+        const chats = centralChats(agentHostClient, requireSharedLedger());
+        const match = /^\/api\/central-chats\/([0-9a-f-]{36})(?:\/(messages|reply|stop))?$/.exec(url.pathname);
+        if (url.pathname === '/api/central-chats' && method === 'GET') return json(response, 200, { chats: await chats.list() });
+        if (url.pathname === '/api/central-chats' && method === 'POST') {
+          return json(response, 201, { chat: await chats.create(await body(request, 64 * 1024)) });
+        }
+        if (match && !match[2] && method === 'GET') return json(response, 200, await chats.get(match[1]!));
+        if (match?.[2] && method === 'POST') {
+          const action = match[2] as 'messages' | 'reply' | 'stop';
+          return json(response, 200, { chat: await chats.act(match[1]!, action, await body(request, 64 * 1024)) });
+        }
+        throw new HttpError(404, 'API route not found.');
+      }
+      const ledgerShareMatch = centralSessions
+        ? /^\/api\/ledger\/tasks\/([^/]+)\/(link|claim|release)$/.exec(url.pathname) : null;
+      if (ledgerShareMatch && method === 'POST') {
+        const id = pathParam(ledgerShareMatch[1]!);
+        const input = await body(request) as { sessionId?: unknown; force?: unknown };
+        const ledger = requireSharedLedger();
+        const task = ledgerShareMatch[2] === 'release'
+          ? await ledger.release(id, input?.force === true ? null : validateChatDetails(input).sessionId)
+          : await ledger[ledgerShareMatch[2] as 'link' | 'claim'](id, validateChatDetails(input));
+        json(response, 200, { task });
         return;
       }
       const ledgerTaskMatch = /^\/api\/ledger\/tasks\/([^/]+)$/.exec(url.pathname);
       if (ledgerTaskMatch && method === 'GET') {
-        json(response, 200, { task: await requireLedger().getTask(pathParam(ledgerTaskMatch[1]!)) });
+        json(response, 200, { task: await ledgerReader().getTask(pathParam(ledgerTaskMatch[1]!)) });
         return;
       }
       if (agentWorkspacesEnabled && url.pathname === '/api/agents' && method === 'GET') {
@@ -1331,14 +1373,14 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (url.pathname === '/api/agent/ledger/sessions' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
-        const sessions = await requireLedger().listSessions(validateLedgerFilter(url.searchParams, 'session'));
+        const sessions = await ledgerReader().listSessions(validateLedgerFilter(url.searchParams, 'session'));
         await agentAudit(record, request, 'ledger.sessions.list', null, sessions.length);
         return json(response, 200, { sessions });
       }
       const agentLedgerSessionMatch = /^\/api\/agent\/ledger\/sessions\/([^/]+)$/.exec(url.pathname);
       if (agentLedgerSessionMatch && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
-        const session = await requireLedger().getSession(pathParam(agentLedgerSessionMatch[1]!));
+        const session = await ledgerReader().getSession(pathParam(agentLedgerSessionMatch[1]!));
         await agentAudit(record, request, 'ledger.session.get', null, 1);
         return json(response, 200, { session });
       }
@@ -1350,7 +1392,7 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (agentLedgerSessionMatch && method === 'PATCH') {
         const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
-        const current = await requireLedger().getSession(pathParam(agentLedgerSessionMatch[1]!));
+        const current = await ledgerReader().getSession(pathParam(agentLedgerSessionMatch[1]!));
         const session = await requireLedger().upsertSession(validateLedgerSessionInput({
           ...current,
           ...(await body(request) as Record<string, unknown>),
@@ -1359,39 +1401,64 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
         await agentAudit(record, request, 'ledger.session.update', null, 1);
         return json(response, 200, { session });
       }
+      const agentShareMatch = centralSessions
+        ? /^\/api\/agent\/ledger\/tasks\/([^/]+)\/(link|claim|release)$/.exec(url.pathname) : null;
+      if (agentShareMatch && method === 'POST') {
+        const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
+        const id = pathParam(agentShareMatch[1]!);
+        // Agents can only free their own chat's task.
+        const chat = validateChatDetails(await body(request));
+        const ledger = requireSharedLedger();
+        const action = agentShareMatch[2] as 'link' | 'claim' | 'release';
+        const task = action === 'release' ? await ledger.release(id, chat.sessionId) : await ledger[action](id, chat);
+        await agentAudit(record, request, `ledger.task.${action}`, null, 1);
+        json(response, 200, { task });
+        return;
+      }
       if (url.pathname === '/api/agent/ledger/tasks' && method === 'GET') {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
-        const tasks = await requireLedger().listTasks(validateLedgerFilter(url.searchParams, 'task'));
+        const tasks = await ledgerReader().listTasks(validateLedgerFilter(url.searchParams, 'task'));
         await agentAudit(record, request, 'ledger.tasks.list', null, tasks.length);
         return json(response, 200, { tasks });
       }
       const agentLedgerTaskMatch = /^\/api\/agent\/ledger\/tasks\/([^/]+)(?:\/(summary))?$/.exec(url.pathname);
       if (agentLedgerTaskMatch && method === 'GET' && !agentLedgerTaskMatch[2]) {
         const record = await requireSecrets().authorize(bearerToken(request), 'read:backlog');
-        const task = await requireLedger().getTask(pathParam(agentLedgerTaskMatch[1]!));
+        const task = await ledgerReader().getTask(pathParam(agentLedgerTaskMatch[1]!));
         await agentAudit(record, request, 'ledger.task.get', null, 1);
         return json(response, 200, { task });
       }
       if (url.pathname === '/api/agent/ledger/tasks' && method === 'POST') {
         const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
-        const task = await requireLedger().upsertTask(validateLedgerTaskInput(await body(request)));
+        const input = validateLedgerTaskInput(await body(request));
+        const task = centralSessions
+          ? await requireSharedLedger().upsertTask(input)
+          : await requireLedger().upsertTask(input);
         await agentAudit(record, request, 'ledger.task.write', null, 1);
         return json(response, 201, { task });
       }
       if (agentLedgerTaskMatch && method === 'PATCH' && !agentLedgerTaskMatch[2]) {
         const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
-        const task = await requireLedger().updateTask(
-          pathParam(agentLedgerTaskMatch[1]!),
-          validateLedgerTaskPatch(await body(request)),
-        );
+        const raw = await body(request) as { sessionId?: unknown };
+        const id = pathParam(agentLedgerTaskMatch[1]!);
+        const patch = validateLedgerTaskPatch(raw);
+        const writer = typeof raw.sessionId === 'string' ? raw.sessionId : null;
+        const task = centralSessions
+          ? await requireSharedLedger().updateTask(id, patch, writer)
+          : await requireLedger().updateTask(id, patch);
         await agentAudit(record, request, 'ledger.task.update', null, 1);
         return json(response, 200, { task });
       }
       if (agentLedgerTaskMatch && method === 'PATCH' && agentLedgerTaskMatch[2] === 'summary') {
         const record = await requireSecrets().authorize(bearerToken(request), 'write:backlog');
-        const patch = validateLedgerTaskPatch(await body(request));
+        const raw = await body(request) as { sessionId?: unknown };
+        const patch = validateLedgerTaskPatch(raw);
         if (!('summary' in patch)) throw new HttpError(400, 'Summary is required.');
-        const task = await requireLedger().updateTask(pathParam(agentLedgerTaskMatch[1]!), patch);
+        const id = pathParam(agentLedgerTaskMatch[1]!);
+        const writer = typeof raw.sessionId === 'string' ? raw.sessionId : null;
+        const task = centralSessions
+          ? await requireSharedLedger().updateTask(id, patch, writer)
+          : await requireLedger().updateTask(id, patch);
         await agentAudit(record, request, 'ledger.task.summary', null, 1);
         return json(response, 200, { task });
       }
@@ -1800,12 +1867,13 @@ export function createApp(options: { dbPath: string; modelPath?: string; webRoot
       }
       if (url.pathname === '/api/status' && method === 'GET') {
         const environment = env.ENVIRONMENT ?? 'prod';
-        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess, environment });
+        const features = centralSessions ? { centralSessions: true } : {};
+        if (!backlog.ping) return json(response, 200, { ok: true, store: 'sqlite', graph: 'not-applicable', publicAccess, environment, ...features });
         try {
           const connected = await backlog.ping();
-          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess, environment });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: connected ? 'connected' : 'disconnected', publicAccess, environment, ...features });
         } catch {
-          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess, environment });
+          return json(response, 200, { ok: true, store: 'neo4j', graph: 'disconnected', publicAccess, environment, ...features });
         }
       }
       if (url.pathname === '/api/graph/monitor' && method === 'GET') {

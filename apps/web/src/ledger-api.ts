@@ -45,6 +45,9 @@ export interface LedgerTask {
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
+  /** Reported only when central sessions are on. */
+  sessionIds?: string[];
+  editorSessionId?: string | null;
 }
 
 export interface LedgerSession {
@@ -94,7 +97,21 @@ async function request<T>(path: string): Promise<T> {
   return response.json();
 }
 
+async function share(id: string, action: 'link' | 'claim' | 'release', body: object): Promise<{ task: LedgerTask }> {
+  const response = await fetch(`/api/ledger/tasks/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new Error(data?.error || `The server could not complete this request (${response.status}).`);
+  }
+  return response.json();
+}
+
 export const ledgerApi = {
+  link: (id: string, chat: { sessionId: string; title: string; workspaceId: string }) => share(id, 'link', chat),
+  claim: (id: string, chat: { sessionId: string; title: string; workspaceId: string }) => share(id, 'claim', chat),
+  release: (id: string, body: { sessionId: string } | { force: true }) => share(id, 'release', body),
   sessions: (filter: LedgerFilter = {}) => request<{ sessions: LedgerSession[] }>(`/ledger/sessions${query(filter)}`),
   session: (id: string) => request<{ session: LedgerSession }>(`/ledger/sessions/${encodeURIComponent(id)}`),
   tasks: (filter: LedgerFilter = {}) => request<{ tasks: LedgerTask[] }>(`/ledger/tasks${query(filter)}`),

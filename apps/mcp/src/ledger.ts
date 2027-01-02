@@ -48,6 +48,10 @@ export function createLedgerApi(deps: LedgerApiDeps) {
     updateTask(id: string, patch: Record<string, unknown>) {
       return deps.writeJson('PATCH', `/api/agent/ledger/tasks/${encodeURIComponent(id)}`, patch);
     },
+    /** Chats and tasks are many-to-many; claim before changing a task's code. */
+    share(action: 'link' | 'claim' | 'release', id: string, sessionId: string) {
+      return deps.writeJson('POST', `/api/agent/ledger/tasks/${encodeURIComponent(id)}/${action}`, { sessionId });
+    },
     updateSummary(id: string, summary: string, extra: Record<string, unknown> = {}) {
       return deps.writeJson('PATCH', `/api/agent/ledger/tasks/${encodeURIComponent(id)}/summary`, { summary, ...extra });
     },

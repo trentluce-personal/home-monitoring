@@ -65,7 +65,8 @@ function sessionRepos(session: LedgerSession): string[] {
   return [...new Set(session.tasks.flatMap(task => task.repos.map(repo => repo.fullName)))].sort();
 }
 
-function TaskDetail({ task }: { task: LedgerTask }) {
+function TaskDetail({ task, sessions }: { task: LedgerTask; sessions: LedgerSession[] }) {
+  const chatName = (id: string) => sessions.find(session => session.id === id)?.title ?? id;
   return (
     <article className="session-task-detail" aria-labelledby="session-task-title">
       <header className="session-task-head">
@@ -89,6 +90,16 @@ function TaskDetail({ task }: { task: LedgerTask }) {
           <span>Backlog task</span>
           <code>{task.backlogTaskId}</code>
         </div>
+      )}
+      {task.sessionIds && (
+        <section className="session-task-chats" aria-label="Chats on this task">
+          <h4>Chats</h4>
+          <ul className="session-chip-list">
+            {task.sessionIds.map(id => (
+              <li key={id}><span className="session-chip">{chatName(id)}{task.editorSessionId === id ? ' · editing' : ''}</span></li>
+            ))}
+          </ul>
+        </section>
       )}
       {task.blockers.length > 0 && (
         <section className="session-blockers" aria-label="Blockers">
@@ -332,7 +343,7 @@ export function SessionLedger() {
                 </div>
 
                 {selectedTask
-                  ? <TaskDetail task={selectedTask} />
+                  ? <TaskDetail task={selectedTask} sessions={sessions} />
                   : <div className="session-empty-detail"><Icon icon={CircleAlert} /><p>Select a task to see its summary, blockers, branches, pull requests, and artifacts.</p></div>}
               </>
             ) : <p className="session-empty-line">Select a session.</p>}
