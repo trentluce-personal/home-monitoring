@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   Check,
   ChevronDown,
@@ -167,6 +169,65 @@ function bundleValidationError(bundle: ConfigBundle): string {
     }
   }
   return '';
+}
+
+const harnessMarkdownComponents: Components = {
+  a: ({ node, children, ...props }) => {
+    void node;
+    return <a {...props} target="_blank" rel="noreferrer">{children}</a>;
+  },
+  code: ({ node, className, children, ...props }) => {
+    void node;
+    const block = typeof className === 'string' && className.startsWith('language-');
+    return block ? <code className={className} {...props}>{children}</code> : <code className="harness-inline-code" {...props}>{children}</code>;
+  },
+};
+
+function BodyField({ id, ariaLabel, value, rows, onChange }: {
+  id: string;
+  ariaLabel: string;
+  value: string;
+  rows: number;
+  onChange: (value: string) => void;
+}) {
+  const [mode, setMode] = useState<'editor' | 'preview'>('editor');
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const lineCount = value.split('\n').length;
+  const editorHeight = `${rows * 17.6 + 26}px`;
+
+  return (
+    <div className="harness-field harness-body-field">
+      <div className="harness-body-head">
+        <label htmlFor={id}>Body</label>
+        <div className="harness-body-toggle" role="group" aria-label="Body mode">
+          <button type="button" aria-pressed={mode === 'editor'} onClick={() => setMode('editor')}>Editor</button>
+          <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+        </div>
+      </div>
+      {mode === 'editor' ? (
+        <div className="harness-code-wrap">
+          <div className="harness-line-gutter" aria-hidden="true" ref={gutterRef}>
+            {Array.from({ length: lineCount }, (_, index) => <span key={index}>{index + 1}</span>)}
+          </div>
+          <textarea
+            id={id}
+            aria-label={ariaLabel}
+            className="harness-code harness-codeblock"
+            rows={rows}
+            value={value}
+            onChange={event => onChange(event.target.value)}
+            onScroll={event => {
+              if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop;
+            }}
+          />
+        </div>
+      ) : (
+        <div className="harness-markdown" style={{ minHeight: editorHeight, maxHeight: editorHeight }} role="region" aria-label={`${ariaLabel} preview`}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={harnessMarkdownComponents}>{value}</ReactMarkdown>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function PermissionEditor({ rows, prefix, onPatch, onAdd, onRemove }: {
@@ -765,17 +826,14 @@ export function HarnessWorkspace() {
                 </select>
               </div>
             </div>
-            <div className="harness-field">
-              <label htmlFor="harness-agent-body">Body</label>
-              <textarea
-                id="harness-agent-body"
-                aria-label="Agent body"
-                className="harness-code harness-codeblock"
-                rows={40}
-                value={agent.body}
-                onChange={event => updateAgent(agent.nameKey, item => { item.body = event.target.value; })}
-              />
-            </div>
+            <BodyField
+              key={agent.id || 'agent-new'}
+              id="harness-agent-body"
+              ariaLabel="Agent body"
+              rows={40}
+              value={agent.body}
+              onChange={value => updateAgent(agent.nameKey, item => { item.body = value; })}
+            />
           </>
         )}
         <h3 className="harness-subhead">Permissions</h3>
@@ -917,17 +975,14 @@ export function HarnessWorkspace() {
             onChange={event => updateSkill(skill.nameKey, item => { item.description = event.target.value; })}
           />
         </div>
-        <div className="harness-field">
-          <label htmlFor="harness-skill-body">Body</label>
-          <textarea
-            id="harness-skill-body"
-            aria-label="Skill body"
-            className="harness-code harness-codeblock"
-            rows={40}
-            value={skill.body}
-            onChange={event => updateSkill(skill.nameKey, item => { item.body = event.target.value; })}
-          />
-        </div>
+        <BodyField
+          key={skill.id || 'skill-new'}
+          id="harness-skill-body"
+          ariaLabel="Skill body"
+          rows={40}
+          value={skill.body}
+          onChange={value => updateSkill(skill.nameKey, item => { item.body = value; })}
+        />
         <h3 className="harness-subhead">Resources</h3>
         <div className="harness-rows">
           {skill.resources.length === 0 && <p className="harness-empty">No resources.</p>}
@@ -1014,20 +1069,17 @@ export function HarnessWorkspace() {
             }}
           />
         </div>
-        <div className="harness-field">
-          <label htmlFor="harness-workflow-body">Body</label>
-          <textarea
-            id="harness-workflow-body"
-            aria-label="Workflow body"
-            className="harness-code harness-codeblock"
-            rows={64}
-            value={workflow.body}
-            onChange={event => updateWorkflow(workflow.nameKey, item => {
-              item.body = event.target.value;
-              item.title = deriveWorkflowTitle(item.body, item.nameKey);
-            })}
-          />
-        </div>
+        <BodyField
+          key={workflow.id || 'workflow-new'}
+          id="harness-workflow-body"
+          ariaLabel="Workflow body"
+          rows={64}
+          value={workflow.body}
+          onChange={value => updateWorkflow(workflow.nameKey, item => {
+            item.body = value;
+            item.title = deriveWorkflowTitle(item.body, item.nameKey);
+          })}
+        />
     </div>;
   }
 
@@ -1061,17 +1113,14 @@ export function HarnessWorkspace() {
             }}
           />
         </div>
-        <div className="harness-field">
-          <label htmlFor="harness-instruction-body">Body</label>
-          <textarea
-            id="harness-instruction-body"
-            aria-label="Instruction body"
-            className="harness-code harness-codeblock"
-            rows={72}
-            value={instruction.body}
-            onChange={event => updateInstruction(instruction.nameKey, item => { item.body = event.target.value; })}
-          />
-        </div>
+        <BodyField
+          key={instruction.id || 'instruction-new'}
+          id="harness-instruction-body"
+          ariaLabel="Instruction body"
+          rows={72}
+          value={instruction.body}
+          onChange={value => updateInstruction(instruction.nameKey, item => { item.body = value; })}
+        />
     </div>;
   }
 

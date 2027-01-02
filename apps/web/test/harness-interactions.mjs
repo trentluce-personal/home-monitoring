@@ -495,3 +495,64 @@ test('Harness Body editors render as taller code blocks', async t => {
 
   assert.equal(await page.locator('textarea.harness-codeblock').count(), 1, 'only Body editors get the code-block class');
 });
+
+test('Harness Body editors show line numbers and toggle markdown preview', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, openHarness } = await harnessFixture(t, browser);
+  await openHarness();
+  const tree = page.locator('.harness-tree');
+  const field = page.locator('.harness-body-field');
+
+  const assertDefaultEditor = async (id, lineCount) => {
+    await field.locator(`#${id}`).waitFor();
+    const gutter = field.locator('.harness-line-gutter');
+    assert.equal(await gutter.getAttribute('aria-hidden'), 'true', `${id} gutter is aria-hidden`);
+    assert.equal(await field.getByRole('button', { name: 'Editor', exact: true }).getAttribute('aria-pressed'), 'true', `${id} defaults to Editor`);
+    assert.equal(await field.getByRole('button', { name: 'Preview', exact: true }).getAttribute('aria-pressed'), 'false', `${id} starts with Preview unpressed`);
+    assert.equal(await field.getByRole('group', { name: 'Body mode' }).count(), 1, `${id} toggle group is named`);
+    assert.equal(await gutter.locator('span').count(), lineCount, `${id} gutter line count`);
+    assert.equal(await gutter.locator('span').last().textContent(), String(lineCount), `${id} last line number`);
+  };
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
+  await assertDefaultEditor('harness-agent-body', 1);
+  const gutter = field.locator('.harness-line-gutter');
+  assert.equal(await gutter.locator('span').first().textContent(), '1');
+
+  const body = page.getByLabel('Agent body');
+  const styles = await body.evaluate(el => {
+    const computed = getComputedStyle(el);
+    return { whiteSpace: computed.whiteSpace, tabSize: computed.tabSize, overflowX: computed.overflowX };
+  });
+  assert.equal(styles.whiteSpace, 'pre');
+  assert.equal(styles.tabSize, '2');
+  assert.equal(styles.overflowX, 'auto');
+
+  await body.fill('# Heading\n\nSome **bold** text.');
+  assert.equal(await gutter.locator('span').count(), 3, 'gutter grows when lines are added');
+  assert.equal(await gutter.locator('span').last().textContent(), '3');
+
+  await field.getByRole('button', { name: 'Preview', exact: true }).click();
+  assert.equal(await field.getByRole('button', { name: 'Preview', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#harness-agent-body').count(), 0, 'textarea is hidden in Preview');
+  const preview = field.locator('.harness-markdown');
+  await preview.waitFor();
+  assert.equal(await preview.locator('h1').textContent(), 'Heading');
+  assert.equal(await preview.locator('strong').textContent(), 'bold');
+
+  await field.getByRole('button', { name: 'Editor', exact: true }).click();
+  assert.equal(await field.getByRole('button', { name: 'Editor', exact: true }).getAttribute('aria-pressed'), 'true');
+  await page.getByLabel('Agent body').waitFor();
+  assert.equal(await page.getByLabel('Agent body').inputValue(), '# Heading\n\nSome **bold** text.');
+  assert.equal(await field.locator('.harness-line-gutter span').count(), 3, 'gutter restored after toggling back');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-dispatch' }).click();
+  await assertDefaultEditor('harness-skill-body', 1);
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-delivery' }).click();
+  await assertDefaultEditor('harness-workflow-body', 4);
+
+  await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
+  await assertDefaultEditor('harness-instruction-body', 4);
+});

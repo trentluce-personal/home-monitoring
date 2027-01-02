@@ -551,11 +551,213 @@
   font-size: 11px;
   line-height: 1.6;
   tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
   resize: vertical;
 }
 
 .harness-field textarea.harness-codeblock:hover {
   border-color: var(--accent-line);
+}
+
+.harness-body-field {
+  gap: 6px;
+}
+
+.harness-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.harness-body-head > label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.harness-body-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--background-2);
+}
+
+.harness-body-toggle button {
+  min-height: 26px;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    scale var(--dur-fast) var(--ease-out);
+}
+
+.harness-body-toggle button:hover {
+  background: var(--control);
+  color: var(--text);
+}
+
+.harness-body-toggle button[aria-pressed="true"] {
+  background: var(--control);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18), inset 0 0 0 1px var(--accent-line);
+}
+
+.harness-body-toggle button:active {
+  scale: 0.97;
+}
+
+.harness-code-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.harness-code-wrap textarea.harness-codeblock {
+  padding-left: 54px;
+}
+
+.harness-line-gutter {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  z-index: 1;
+  width: 42px;
+  padding: 12px 8px 12px 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+  border-radius: 7px 0 0 7px;
+  background: var(--background-2);
+  color: var(--faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+
+.harness-line-gutter span {
+  display: block;
+}
+
+.harness-markdown {
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--background-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.harness-markdown > :first-child {
+  margin-top: 0;
+}
+
+.harness-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.harness-markdown h1,
+.harness-markdown h2,
+.harness-markdown h3,
+.harness-markdown h4 {
+  margin: 16px 0 8px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.harness-markdown h1 { font-size: 18px; }
+.harness-markdown h2 { font-size: 15px; }
+.harness-markdown h3,
+.harness-markdown h4 { font-size: 13px; }
+
+.harness-markdown p {
+  margin: 0 0 10px;
+}
+
+.harness-markdown ul,
+.harness-markdown ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.harness-markdown li {
+  margin: 3px 0;
+}
+
+.harness-markdown blockquote {
+  margin: 10px 0;
+  padding: 2px 12px;
+  border-left: 3px solid var(--accent-line);
+  color: var(--muted);
+}
+
+.harness-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.harness-markdown hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.harness-markdown pre {
+  margin: 10px 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--control);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.harness-markdown pre code {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.harness-markdown table {
+  margin: 10px 0;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.harness-markdown th,
+.harness-markdown td {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+.harness-inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  overflow-wrap: break-word;
 }
 
 .harness-field input[type="checkbox"] {
@@ -800,7 +1002,8 @@
   .harness-refresh,
   .harness-add,
   .harness-delete,
-  .harness-row-remove {
+  .harness-row-remove,
+  .harness-body-toggle button {
     min-height: 40px;
   }
 }
@@ -816,7 +1019,8 @@
   .harness-field input,
   .harness-field select,
   .harness-field textarea,
-  .harness-row-remove {
+  .harness-row-remove,
+  .harness-body-toggle button {
     transition: none;
   }
 
