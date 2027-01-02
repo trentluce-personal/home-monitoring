@@ -42,11 +42,12 @@ test('Harness opens for owner, renders folder tree, edits an agent, and saves wi
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
   await page.getByLabel('Agent description').waitFor();
-  await page.getByLabel('Agent body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   assert.equal(await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).getAttribute('aria-current'), 'true');
   const description = page.getByLabel('Agent description');
-  const body = page.getByLabel('Agent body');
   await description.fill('Updated coordinator description');
+  await page.getByRole('button', { name: 'Text Editor', exact: true }).click();
+  const body = page.getByLabel('Agent body');
   await body.fill('Updated coordinator body.');
   assert.equal(await b('Save').isDisabled(), false);
   await b('Save').click();
@@ -69,8 +70,10 @@ test('Harness opens for owner, renders folder tree, edits an agent, and saves wi
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'feature-dispatch' }).click();
   await page.getByLabel('Skill name', { exact: true }).waitFor();
-  await page.getByLabel('Skill body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   await tree.locator('.harness-tree-child').filter({ hasText: 'feature-delivery' }).click();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
+  await page.getByRole('button', { name: 'Text Editor', exact: true }).click();
   await page.getByLabel('Workflow body').fill('# Renamed workflow\n\nNew body.\n');
   await b('Save').click();
   await until(() => state.putBodies.length === 2);
@@ -97,26 +100,26 @@ test('Harness folder tree expands, collapses, and opens leaves', async t => {
   assert.equal(await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).isVisible(), true);
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
-  await page.getByLabel('Agent body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   await tree.getByRole('button', { name: 'Collapse agents', exact: true }).click();
-  assert.equal(await page.getByLabel('Agent body').isVisible(), true);
+  assert.equal(await page.locator('.harness-body-field').isVisible(), true);
   assert.equal(await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).count(), 0);
   await tree.getByRole('button', { name: 'Expand agents', exact: true }).click();
 
   await tree.locator('.harness-tree-label').filter({ hasText: 'agents/' }).click();
-  await page.getByLabel('Agent body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
   assert.equal(await tree.getByRole('button', { name: 'New agent', exact: true }).isVisible(), true);
   assert.equal(await tree.locator('.harness-tree-label').filter({ hasText: 'agents/' }).getAttribute('aria-current'), 'true');
 
   await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
-  await page.getByLabel('Instruction body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   assert.equal(await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).getAttribute('aria-current'), 'true');
   await tree.locator('.harness-tree-leaf').filter({ hasText: 'settings' }).click();
   await page.getByLabel('Default agent').waitFor();
   await page.getByLabel('Compaction auto').waitFor();
   await tree.locator('.harness-tree-label').filter({ hasText: 'mcp/' }).click();
-  await page.getByLabel('MCP name key').waitFor();
+  await page.getByLabel('MCP server name').waitFor();
   await page.getByLabel('Header 1 name').waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
   await tree.locator('.harness-tree-child').filter({ hasText: 'forge' }).click();
@@ -138,7 +141,7 @@ test('Harness folder headers open item editors and sidebar plus buttons create d
   await page.getByLabel('Skill name', { exact: true }).waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
   await tree.locator('.harness-tree-label').filter({ hasText: 'workflows/' }).click();
-  await page.getByLabel('Workflow body').waitFor();
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
   await tree.locator('.harness-tree-label').filter({ hasText: 'models/' }).click();
   await page.getByLabel('Model key').waitFor();
@@ -147,35 +150,35 @@ test('Harness folder headers open item editors and sidebar plus buttons create d
   await page.getByLabel('Provider name').waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
   await tree.locator('.harness-tree-label').filter({ hasText: 'mcp/' }).click();
-  await page.getByLabel('MCP name key').waitFor();
+  await page.getByLabel('MCP server name').waitFor();
   assert.equal(await page.locator('aside.harness-list-panel').count(), 0);
 
   await tree.getByRole('button', { name: 'Collapse agents', exact: true }).click();
   await tree.getByRole('button', { name: 'New agent', exact: true }).click();
   assert.equal(await tree.getByRole('button', { name: 'Collapse agents', exact: true }).getAttribute('aria-expanded'), 'true');
-  assert.equal(await page.getByLabel('Agent name key').inputValue(), '');
+  assert.equal(await page.getByLabel('Agent name', { exact: true }).inputValue(), '');
   await page.getByRole('button', { name: 'Delete agent', exact: true }).waitFor();
 
   await tree.getByRole('button', { name: 'New skill', exact: true }).click();
-  assert.equal(await page.getByLabel('Skill name key').inputValue(), '');
+  assert.equal(await page.getByLabel('Skill name', { exact: true }).inputValue(), '');
   await tree.getByRole('button', { name: 'New workflow', exact: true }).click();
-  assert.equal(await page.getByLabel('Workflow name key').inputValue(), '');
+  assert.equal(await page.getByLabel('Workflow name', { exact: true }).inputValue(), '');
   await tree.getByRole('button', { name: 'New model', exact: true }).click();
   assert.equal(await page.getByLabel('Model key').inputValue(), '');
   await tree.getByRole('button', { name: 'New provider', exact: true }).click();
   assert.equal(await page.getByLabel('Provider name').inputValue(), '');
   await tree.getByRole('button', { name: 'New MCP server', exact: true }).click();
-  assert.equal(await page.getByLabel('MCP name key').inputValue(), '');
+  assert.equal(await page.getByLabel('MCP server name').inputValue(), '');
 
   await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
-  await page.getByLabel('Instruction body').waitFor();
-  assert.equal(await page.getByLabel('Instruction name key').inputValue(), 'AGENTS');
+  await page.locator('.harness-body-field .harness-markdown').waitFor();
+  assert.equal(await page.getByLabel('Instruction name', { exact: true }).inputValue(), 'AGENTS');
   await tree.getByRole('button', { name: 'New instruction', exact: true }).click();
-  assert.equal(await page.getByLabel('Instruction name key').inputValue(), '');
+  assert.equal(await page.getByLabel('Instruction name', { exact: true }).inputValue(), '');
   await page.getByRole('button', { name: 'Delete instruction', exact: true }).waitFor();
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
-  await page.getByRole('button', { name: 'Delete Dispatcher', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete dispatcher', exact: true }).click();
   assert.equal(await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).count(), 0);
 });
 
@@ -192,8 +195,8 @@ test('Harness empty folder shows an empty state and plus opens a draft editor', 
   await page.getByText('No skills.', { exact: true }).waitFor();
   assert.equal(await tree.locator('.harness-tree-label').filter({ hasText: 'skills/' }).getAttribute('aria-current'), 'true');
   await tree.getByRole('button', { name: 'New agent', exact: true }).click();
-  await page.getByLabel('Agent name key').waitFor();
-  assert.equal(await page.getByLabel('Agent name key').inputValue(), '');
+  await page.getByLabel('Agent name', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Agent name', { exact: true }).inputValue(), '');
 });
 
 test('Harness save validation error shows the API message and keeps the edit', async t => {
@@ -456,6 +459,7 @@ test('Harness Body editors render as taller code blocks', async t => {
   const tree = page.locator('.harness-tree');
 
   const assertBody = async (id, rows) => {
+    await page.getByRole('button', { name: 'Text Editor', exact: true }).click();
     const textarea = page.locator(`#${id}`);
     await textarea.waitFor();
     const classes = (await textarea.getAttribute('class') ?? '').split(/\s+/);
@@ -496,7 +500,7 @@ test('Harness Body editors render as taller code blocks', async t => {
   assert.equal(await page.locator('textarea.harness-codeblock').count(), 1, 'only Body editors get the code-block class');
 });
 
-test('Harness Body editors show line numbers and toggle markdown preview', async t => {
+test('Harness Body editors default to Preview and toggle markdown preview', async t => {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const { page, openHarness } = await harnessFixture(t, browser);
@@ -504,20 +508,30 @@ test('Harness Body editors show line numbers and toggle markdown preview', async
   const tree = page.locator('.harness-tree');
   const field = page.locator('.harness-body-field');
 
-  const assertDefaultEditor = async (id, lineCount) => {
-    await field.locator(`#${id}`).waitFor();
-    const gutter = field.locator('.harness-line-gutter');
-    assert.equal(await gutter.getAttribute('aria-hidden'), 'true', `${id} gutter is aria-hidden`);
-    assert.equal(await field.getByRole('button', { name: 'Text Editor', exact: true }).getAttribute('aria-pressed'), 'true', `${id} defaults to Text Editor`);
-    assert.equal(await field.getByRole('button', { name: 'Preview', exact: true }).getAttribute('aria-pressed'), 'false', `${id} starts with Preview unpressed`);
+  const assertDefaultPreview = async id => {
+    const preview = field.locator('.harness-markdown');
+    await preview.waitFor();
+    assert.equal(await field.getByRole('button', { name: 'Preview', exact: true }).getAttribute('aria-pressed'), 'true', `${id} defaults to Preview`);
+    assert.equal(await field.getByRole('button', { name: 'Text Editor', exact: true }).getAttribute('aria-pressed'), 'false', `${id} starts with Text Editor unpressed`);
+    assert.equal(await field.locator(`#${id}`).count(), 0, `${id} textarea hidden in Preview`);
+    assert.equal(await preview.isVisible(), true, `${id} preview visible`);
     assert.equal(await field.getByRole('group', { name: 'Body mode' }).count(), 1, `${id} toggle group is named`);
     assert.deepEqual(await field.getByRole('group', { name: 'Body mode' }).getByRole('button').allTextContents(), ['Preview', 'Text Editor'], `${id} toggle order is Preview then Text Editor`);
+  };
+
+  const assertEditor = async (id, lineCount) => {
+    await field.getByRole('button', { name: 'Text Editor', exact: true }).click();
+    await field.locator(`#${id}`).waitFor();
+    assert.equal(await field.getByRole('button', { name: 'Text Editor', exact: true }).getAttribute('aria-pressed'), 'true', `${id} switches to Text Editor`);
+    const gutter = field.locator('.harness-line-gutter');
+    assert.equal(await gutter.getAttribute('aria-hidden'), 'true', `${id} gutter is aria-hidden`);
     assert.equal(await gutter.locator('span').count(), lineCount, `${id} gutter line count`);
     assert.equal(await gutter.locator('span').last().textContent(), String(lineCount), `${id} last line number`);
   };
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
-  await assertDefaultEditor('harness-agent-body', 1);
+  await assertDefaultPreview('harness-agent-body');
+  await assertEditor('harness-agent-body', 1);
   const gutter = field.locator('.harness-line-gutter');
   assert.equal(await gutter.locator('span').first().textContent(), '1');
 
@@ -549,11 +563,122 @@ test('Harness Body editors show line numbers and toggle markdown preview', async
   assert.equal(await field.locator('.harness-line-gutter span').count(), 3, 'gutter restored after toggling back');
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'feature-dispatch' }).click();
-  await assertDefaultEditor('harness-skill-body', 1);
+  await assertDefaultPreview('harness-skill-body');
+  await assertEditor('harness-skill-body', 1);
 
   await tree.locator('.harness-tree-child').filter({ hasText: 'feature-delivery' }).click();
-  await assertDefaultEditor('harness-workflow-body', 4);
+  await assertDefaultPreview('harness-workflow-body');
+  await assertEditor('harness-workflow-body', 4);
 
   await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
-  await assertDefaultEditor('harness-instruction-body', 4);
+  await assertDefaultPreview('harness-instruction-body');
+  await assertEditor('harness-instruction-body', 4);
+});
+
+test('Harness Body copy button copies raw markdown in Preview and Text Editor', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, context, openHarness } = await harnessFixture(t, browser);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://fixture.invalid' });
+  await openHarness();
+  const tree = page.locator('.harness-tree');
+  const field = page.locator('.harness-body-field');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
+  await field.locator('.harness-markdown').waitFor();
+  const copy = field.locator('.harness-copy-body');
+  assert.equal(await copy.getAttribute('aria-label'), 'Copy markdown');
+  assert.equal(await copy.getAttribute('title'), 'Copy');
+  assert.equal(await copy.locator('svg').count(), 1);
+  await copy.click();
+  await page.waitForFunction(() => document.querySelector('.harness-copy-body')?.getAttribute('aria-label') === 'Copied');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Coordinate work.');
+  assert.equal(await field.locator('.harness-copy-body').getAttribute('title'), 'Copy');
+  assert.equal(await field.locator('.harness-copy-body svg').evaluate(el => el.getAttribute('class') ?? '').then(value => value.includes('lucide-check')), true, 'copy icon flips to Check');
+  await page.waitForFunction(
+    () => document.querySelector('.harness-copy-body')?.getAttribute('aria-label') === 'Copy markdown',
+    null,
+    { timeout: 3000 },
+  );
+
+  await field.getByRole('button', { name: 'Text Editor', exact: true }).click();
+  const body = page.getByLabel('Agent body');
+  await body.fill('Draft **raw** body.');
+  const draft = await body.inputValue();
+  const copyEditor = field.locator('.harness-copy-body');
+  await copyEditor.click();
+  await page.waitForFunction(() => document.querySelector('.harness-copy-body')?.getAttribute('aria-label') === 'Copied');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), draft);
+});
+
+test('Harness agent, skill, and MCP editors use one kebab-case Name field', async t => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const { page, state, b, openHarness } = await harnessFixture(t, browser);
+  await openHarness();
+  const tree = page.locator('.harness-tree');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'dispatcher' }).click();
+  const agentName = page.getByLabel('Agent name', { exact: true });
+  await agentName.waitFor();
+  assert.equal(await page.getByLabel('Agent name key').count(), 0);
+  assert.equal(await page.getByText('Name key', { exact: true }).count(), 0);
+  assert.equal(await page.locator('.harness-editor-head .harness-badge.harness-mono').count(), 0);
+  assert.equal(await agentName.inputValue(), 'dispatcher');
+  await agentName.fill('');
+  await page.getByRole('alert').filter({ hasText: 'Name required.' }).waitFor();
+  assert.equal(await b('Save').isDisabled(), true);
+  await agentName.fill('My Agent');
+  assert.equal(await agentName.inputValue(), 'my-agent');
+  assert.equal(await page.locator('.harness-editor-head h2').textContent(), 'my-agent');
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'Name required.' }).count(), 0);
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-dispatch' }).click();
+  const skillName = page.getByLabel('Skill name', { exact: true });
+  await skillName.waitFor();
+  assert.equal(await page.getByLabel('Skill name key').count(), 0);
+  assert.equal(await page.getByText('Name key', { exact: true }).count(), 0);
+  await skillName.fill('My Skill');
+  assert.equal(await skillName.inputValue(), 'my-skill');
+  assert.equal(await page.locator('.harness-editor-head h2').textContent(), 'my-skill');
+
+  await tree.locator('.harness-tree-label').filter({ hasText: 'mcp/' }).click();
+  const mcpName = page.getByLabel('MCP server name');
+  await mcpName.waitFor();
+  assert.equal(await page.getByLabel('MCP name key').count(), 0);
+  assert.equal(await page.getByLabel('MCP name', { exact: true }).count(), 0);
+  await mcpName.fill('My Server');
+  assert.equal(await mcpName.inputValue(), 'my-server');
+  assert.equal(await page.locator('.harness-editor-head h2').textContent(), 'my-server remote');
+
+  await tree.locator('.harness-tree-child').filter({ hasText: 'feature-delivery' }).click();
+  const workflowName = page.getByLabel('Workflow name', { exact: true });
+  await workflowName.waitFor();
+  assert.equal(await page.getByText('Name key', { exact: true }).count(), 0);
+  assert.equal(await page.locator('label[for="harness-workflow-name"]').textContent(), 'Name');
+  assert.equal(await workflowName.inputValue(), 'feature-delivery');
+
+  await tree.locator('.harness-tree-leaf').filter({ hasText: 'AGENTS.md' }).click();
+  const instructionName = page.getByLabel('Instruction name', { exact: true });
+  await instructionName.waitFor();
+  assert.equal(await page.locator('label[for="harness-instruction-name"]').textContent(), 'Name');
+  assert.equal(await instructionName.inputValue(), 'AGENTS');
+
+  assert.equal(await b('Save').isDisabled(), false);
+  await b('Save').click();
+  await page.locator('.harness-save-state[data-state="saved"]').waitFor();
+  assert.equal(state.putBodies.length, 1);
+  assert.equal(state.putBodies[0].replace, 'true');
+  const saved = state.putBodies[0].body;
+  const agent = saved.agents.find(item => item.nameKey === 'my-agent');
+  assert.ok(agent);
+  assert.equal(agent.name, 'my-agent');
+  assert.equal(saved.settings.defaultAgentKey, 'my-agent');
+  assert.equal(agent.skillLinks.some(link => link.skillKey === 'my-skill'), true);
+  const skill = saved.skills.find(item => item.nameKey === 'my-skill');
+  assert.ok(skill);
+  assert.equal(skill.name, 'my-skill');
+  const server = saved.mcpServers.find(item => item.nameKey === 'my-server');
+  assert.ok(server);
+  assert.equal(server.name, 'my-server');
 });

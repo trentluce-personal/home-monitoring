@@ -5,6 +5,7 @@ import {
   configDecisions,
   normalizeConfigBundle,
   validateHeaderTemplate,
+  validateKebabNameKey,
   validateModelKey,
   validateNameKey,
   validateProviderName,
@@ -173,7 +174,7 @@ export function parseSeedFiles(value: unknown): ConfigBundle {
     }
     const agentMatch = /^agents\/([^/]+)\.md$/.exec(path);
     if (agentMatch) {
-      const name = validateNameKey(agentMatch[1]!, `Agent filename ${path}`, { lowercase: true });
+      const name = validateKebabNameKey(agentMatch[1]!, `Agent filename ${path}`);
       const { data, body } = splitFrontmatter(content, path);
       if (typeof data.description !== 'string') throw new HttpError(400, `${path} frontmatter description must be a string.`);
       if (typeof data.mode !== 'string' || !configModes.includes(data.mode as (typeof configModes)[number])) {
@@ -208,7 +209,7 @@ export function parseSeedFiles(value: unknown): ConfigBundle {
     }
     const skillMainMatch = /^skills\/([^/]+)\/SKILL\.md$/.exec(path);
     if (skillMainMatch) {
-      const dir = validateNameKey(skillMainMatch[1]!, `Skill directory ${path}`, { lowercase: true });
+      const dir = validateKebabNameKey(skillMainMatch[1]!, `Skill directory ${path}`);
       const { data, body } = splitFrontmatter(content, path);
       if (typeof data.name !== 'string' || data.name !== dir) {
         throw new HttpError(400, `${path} frontmatter name must match the skill directory.`);
@@ -228,7 +229,7 @@ export function parseSeedFiles(value: unknown): ConfigBundle {
     }
     const resourceMatch = /^skills\/([^/]+)\/(.+)$/.exec(path);
     if (resourceMatch) {
-      const dir = validateNameKey(resourceMatch[1]!, `Skill directory ${path}`, { lowercase: true });
+      const dir = validateKebabNameKey(resourceMatch[1]!, `Skill directory ${path}`);
       const relative = validateResourcePath(resourceMatch[2]!, `Skill resource ${path}`);
       const list = skillResources.get(dir) ?? [];
       list.push({
@@ -395,7 +396,7 @@ export function parseSeedFiles(value: unknown): ConfigBundle {
     if (mcp.servers !== undefined) {
       const servers = asRecord(mcp.servers, 'mcp.servers');
       for (const [serverKeyRaw, serverValueRaw] of Object.entries(servers)) {
-        const serverKey = validateNameKey(serverKeyRaw, `mcp.servers.${serverKeyRaw}`, { lowercase: true });
+        const serverKey = validateKebabNameKey(serverKeyRaw, `mcp.servers.${serverKeyRaw}`);
         const server = asRecord(serverValueRaw, `mcp.servers.${serverKey}`);
         for (const key of Object.keys(server)) {
           if (!['type', 'url', 'command', 'oauth', 'headers'].includes(key)) {

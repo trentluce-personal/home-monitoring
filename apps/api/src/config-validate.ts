@@ -23,6 +23,7 @@ export const configModes = ['primary', 'subagent'] as const;
 export const mcpServerTypes = ['remote', 'local'] as const;
 
 const nameKeyPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const kebabNameKeyPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const modelKeyPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
 const providerPattern = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const headerTemplatePattern = /^(?:Bearer\s+)?(?:\{(?:env:[A-Za-z_][A-Za-z0-9_]*|file:[^}\s]+)\})+$/;
@@ -75,6 +76,13 @@ export function validateNameKey(value: unknown, field: string, options: { lowerc
   }
   if (options.lowercase && value !== value.toLowerCase()) {
     throw new HttpError(400, `${field} must be lowercase.`);
+  }
+  return value;
+}
+
+export function validateKebabNameKey(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.length > 128 || !kebabNameKeyPattern.test(value)) {
+    throw new HttpError(400, `${field} must be lowercase letters, digits, or dashes.`);
   }
   return value;
 }
@@ -237,8 +245,8 @@ function normalizeSettings(value: unknown): ConfigSettings {
 function normalizeAgent(value: unknown, index: number): AgentBundle {
   const field = `agents[${index}]`;
   const body = asObject(value, field);
-  const nameKey = validateNameKey(body.nameKey, `${field}.nameKey`, { lowercase: true });
-  const name = body.name === undefined ? nameKey : requiredString(body.name, `${field}.name`, 200);
+  const nameKey = validateKebabNameKey(body.nameKey, `${field}.nameKey`);
+  const name = nameKey;
   const description = optionalString(body.description, `${field}.description`, '', 5000);
   const modeValue = mode(body.mode, `${field}.mode`);
   const content = optionalString(body.body, `${field}.body`, '', 2_000_000);
@@ -274,8 +282,8 @@ function normalizeAgent(value: unknown, index: number): AgentBundle {
 function normalizeSkill(value: unknown, index: number): SkillBundle {
   const field = `skills[${index}]`;
   const body = asObject(value, field);
-  const nameKey = validateNameKey(body.nameKey, `${field}.nameKey`, { lowercase: true });
-  const name = body.name === undefined ? nameKey : requiredString(body.name, `${field}.name`, 200);
+  const nameKey = validateKebabNameKey(body.nameKey, `${field}.nameKey`);
+  const name = nameKey;
   const description = optionalString(body.description, `${field}.description`, '', 5000);
   const content = optionalString(body.body, `${field}.body`, '', 2_000_000);
   const seenPaths = new Set<string>();
@@ -378,8 +386,8 @@ function normalizeProvider(value: unknown, index: number): Provider {
 function normalizeMcpServer(value: unknown, index: number): McpServerBundle {
   const field = `mcpServers[${index}]`;
   const body = asObject(value, field);
-  const nameKey = validateNameKey(body.nameKey, `${field}.nameKey`, { lowercase: true });
-  const name = body.name === undefined ? nameKey : requiredString(body.name, `${field}.name`, 200);
+  const nameKey = validateKebabNameKey(body.nameKey, `${field}.nameKey`);
+  const name = nameKey;
   const type = serverType(body.type, `${field}.type`);
   let url: string | undefined;
   let command: string[] | undefined;

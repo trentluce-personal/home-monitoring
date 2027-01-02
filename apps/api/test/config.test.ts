@@ -44,6 +44,13 @@ async function expect400(action: () => unknown): Promise<void> {
   );
 }
 
+async function expect400Message(action: () => unknown, pattern: RegExp): Promise<void> {
+  await assert.rejects(
+    async () => action(),
+    (error: unknown) => error instanceof HttpError && error.status === 400 && pattern.test(error.message),
+  );
+}
+
 test('golden: seed from config/opencode fixtures and assemble byte-equal files', async () => {
   const files = await fixtureFiles();
   const persistence = new MemoryConfigPersistence();
@@ -225,6 +232,48 @@ test('validates bundle fields, references, resource paths, and header templates'
   valid.skills[0].resources.push({ path: 'nested/guide.md', content: 'guide' });
   const normalized = normalizeConfigBundle(valid);
   assert.equal(normalized.skills.find(skill => skill.nameKey === base.skills[0]!.nameKey)!.resources.some(resource => resource.path === 'nested/guide.md'), true);
+});
+
+test('enforces kebab-case agent, skill, and MCP name keys and derives display names', async () => {
+  const persistence = new MemoryConfigPersistence();
+  const service = new ConfigService(persistence);
+  await service.seed({ files: await fixtureFiles() });
+  const base = await service.getConfig();
+  const clone = () => JSON.parse(JSON.stringify(base)) as Record<string, any>;
+  const nameMessage = /must be lowercase letters, digits, or dashes\./;
+
+  for (const invalid of ['Bad', 'bad_name', 'bad.name', 'bad name']) {
+    const badAgent = clone();
+    badAgent.agents.push({ ...badAgent.agents[0], id: '', nameKey: invalid, name: 'Ignored', skillLinks: [], permissions: [] });
+    await expect400Message(() => normalizeConfigBundle(badAgent), nameMessage);
+
+    const badSkill = clone();
+    badSkill.skills.push({ ...badSkill.skills[0], id: '', nameKey: invalid, name: 'Ignored', resources: [] });
+    await expect400Message(() => normalizeConfigBundle(badSkill), nameMessage);
+
+    const badMcp = clone();
+    badMcp.mcpServers.push({ ...badMcp.mcpServers[0], id: '', nameKey: invalid, name: 'Ignored', headers: [] });
+    await expect400Message(() => normalizeConfigBundle(badMcp), nameMessage);
+  }
+
+  const valid = clone();
+  valid.agents.push({
+    id: '', nameKey: 'my-agent', name: 'Ignored display name', description: 'desc', mode: 'primary', body: 'body',
+    builtin: false, permissions: [], skillLinks: [], modelKey: null,
+  });
+  valid.skills.push({
+    id: '', nameKey: 'my-skill', name: 'Ignored display name', description: 'desc', body: 'body', resources: [],
+  });
+  valid.mcpServers.push({
+    id: '', nameKey: 'my-mcp', name: 'Ignored display name', type: 'remote', url: 'https://example.com/mcp',
+    oauth: false, headers: [],
+  });
+  const normalized = normalizeConfigBundle(valid);
+  assert.equal(normalized.agents.find(agent => agent.nameKey === 'my-agent')?.name, 'my-agent');
+  assert.equal(normalized.skills.find(skill => skill.nameKey === 'my-skill')?.name, 'my-skill');
+  assert.equal(normalized.mcpServers.find(server => server.nameKey === 'my-mcp')?.name, 'my-mcp');
+  assert.ok(normalized.workflows.some(workflow => workflow.nameKey === 'INDEX'));
+  assert.ok(normalized.instructions.some(instruction => instruction.nameKey === 'AGENTS'));
 });
 
 test('rejects non-allow skill permission decisions in seed and PUT validation', async () => {

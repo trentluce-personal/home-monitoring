@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Copy,
   FileText,
   LoaderCircle,
   Plus,
@@ -126,18 +127,35 @@ function deriveWorkflowTitle(body: string, nameKey: string) {
   return match ? match[1]!.trim() : nameKey;
 }
 
+const kebabNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function normalizeNameKey(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function nameValidationError(nameKey: string): string {
+  if (!nameKey.trim()) return 'Name required.';
+  if (!kebabNamePattern.test(nameKey)) return 'Name must be lowercase letters, digits, or dashes.';
+  return '';
+}
+
 function bundleValidationError(bundle: ConfigBundle): string {
   for (const agent of bundle.agents) {
     if (agent.builtin) continue;
-    if (!agent.nameKey.trim()) return 'Agent name key required.';
-    if (!agent.name.trim()) return 'Agent name required.';
+    const nameError = nameValidationError(agent.nameKey);
+    if (nameError) return nameError;
     if (agent.id === '' && !agent.description.trim()) return 'Agent description required.';
     if (agent.id === '' && !agent.mode) return 'Agent mode required.';
     if (agent.id === '' && !agent.body.trim()) return 'Agent body required.';
   }
   for (const skill of bundle.skills) {
-    if (!skill.nameKey.trim()) return 'Skill name key required.';
-    if (!skill.name.trim()) return 'Skill name required.';
+    const nameError = nameValidationError(skill.nameKey);
+    if (nameError) return nameError;
     if (skill.id === '' && !skill.description.trim()) return 'Skill description required.';
     if (skill.id === '' && !skill.body.trim()) return 'Skill body required.';
   }
@@ -160,8 +178,8 @@ function bundleValidationError(bundle: ConfigBundle): string {
     if (!provider.displayName.trim()) return 'Provider display name required.';
   }
   for (const server of bundle.mcpServers) {
-    if (!server.nameKey.trim()) return 'MCP name key required.';
-    if (!server.name.trim()) return 'MCP name required.';
+    const nameError = nameValidationError(server.nameKey);
+    if (nameError) return nameError;
     if (server.type === 'remote' && !(server.url ?? '').trim()) return 'MCP URL required.';
     if (server.type === 'local') {
       const command = server.command ?? [];
@@ -190,18 +208,49 @@ function BodyField({ id, ariaLabel, value, rows, onChange }: {
   rows: number;
   onChange: (value: string) => void;
 }) {
-  const [mode, setMode] = useState<'editor' | 'preview'>('editor');
+  const [mode, setMode] = useState<'editor' | 'preview'>('preview');
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const lineCount = value.split('\n').length;
   const editorHeight = `${rows * 17.6 + 26}px`;
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
+
+  async function copyMarkdown() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        copyTimer.current = null;
+        setCopied(false);
+      }, 1500);
+    } catch {
+      // Ignore clipboard failures; the draft body is unchanged.
+    }
+  }
 
   return (
     <div className="harness-field harness-body-field">
       <div className="harness-body-head">
         <label htmlFor={id}>Body</label>
-        <div className="harness-body-toggle" role="group" aria-label="Body mode">
-          <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
-          <button type="button" aria-pressed={mode === 'editor'} onClick={() => setMode('editor')}>Text Editor</button>
+        <div className="harness-body-actions">
+          <button
+            type="button"
+            className={`icon-button harness-copy-body${copied ? ' is-copied' : ''}`}
+            aria-label={copied ? 'Copied' : 'Copy markdown'}
+            title="Copy"
+            onClick={() => { void copyMarkdown(); }}
+          >
+            <Icon icon={copied ? Check : Copy} />
+          </button>
+          <div className="harness-body-toggle" role="group" aria-label="Body mode">
+            <button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>Preview</button>
+            <button type="button" aria-pressed={mode === 'editor'} onClick={() => setMode('editor')}>Text Editor</button>
+          </div>
         </div>
       </div>
       {mode === 'editor' ? (
@@ -738,7 +787,7 @@ export function HarnessWorkspace() {
     const agentPrefix = `agent-${agent.nameKey}`;
     return <div className="harness-panel harness-editor-panel">
         <div className="harness-editor-head">
-          <h2>{agent.name || 'Untitled'} <span className="harness-badge harness-mono">{agent.nameKey}</span>{agent.builtin && <span className="harness-badge">Builtin</span>}</h2>
+          <h2>{agent.name || 'Untitled'}{agent.builtin && <span className="harness-badge">Builtin</span>}</h2>
           {!agent.builtin && <button className="button secondary harness-delete" type="button" aria-label={`Delete ${agent.name.trim() || 'agent'}`} onClick={() => removeAgent(agent)}><Icon icon={Trash2} /> Delete</button>}
         </div>
         {agent.builtin ? (
@@ -759,35 +808,25 @@ export function HarnessWorkspace() {
           </div>
         ) : (
           <>
-            <div className="harness-grid-2">
-              <div className="harness-field">
-                <label htmlFor="harness-agent-name-key">Name key</label>
-                <input
-                  id="harness-agent-name-key"
-                  aria-label="Agent name key"
-                  value={agent.nameKey}
-                  onChange={event => {
-                    const previousKey = agent.nameKey;
-                    const nextKey = event.target.value;
-                    patchBundle(draft => {
-                      const item = draft.agents.find(entry => entry.id === agent.id && entry.nameKey === previousKey);
-                      if (!item) return;
-                      item.nameKey = nextKey;
-                      if (draft.settings.defaultAgentKey === previousKey) draft.settings.defaultAgentKey = nextKey;
-                    });
-                    setSelectedAgentKey(nextKey);
-                  }}
-                />
-              </div>
-              <div className="harness-field">
-                <label htmlFor="harness-agent-name">Name</label>
-                <input
-                  id="harness-agent-name"
-                  aria-label="Agent name"
-                  value={agent.name}
-                  onChange={event => updateAgent(agent.nameKey, item => { item.name = event.target.value; })}
-                />
-              </div>
+            <div className="harness-field">
+              <label htmlFor="harness-agent-name">Name</label>
+              <input
+                id="harness-agent-name"
+                aria-label="Agent name"
+                value={agent.nameKey}
+                onChange={event => {
+                  const previousKey = agent.nameKey;
+                  const nextKey = normalizeNameKey(event.target.value);
+                  patchBundle(draft => {
+                    const item = draft.agents.find(entry => entry.id === agent.id && entry.nameKey === previousKey);
+                    if (!item) return;
+                    item.nameKey = nextKey;
+                    item.name = nextKey;
+                    if (draft.settings.defaultAgentKey === previousKey) draft.settings.defaultAgentKey = nextKey;
+                  });
+                  setSelectedAgentKey(nextKey);
+                }}
+              />
             </div>
             <div className="harness-field">
               <label htmlFor="harness-agent-description">Description</label>
@@ -927,43 +966,33 @@ export function HarnessWorkspace() {
     const prefix = `skill-${skill.nameKey}`;
     return <div className="harness-panel harness-editor-panel">
         <div className="harness-editor-head">
-          <h2>{skill.name || 'Untitled'} <span className="harness-badge harness-mono">{skill.nameKey}</span></h2>
+          <h2>{skill.name || 'Untitled'}</h2>
           <button className="button secondary harness-delete" type="button" aria-label={`Delete ${skill.name.trim() || 'skill'}`} onClick={() => removeSkill(skill)}><Icon icon={Trash2} /> Delete</button>
         </div>
-        <div className="harness-grid-2">
-          <div className="harness-field">
-            <label htmlFor="harness-skill-name-key">Name key</label>
-            <input
-              id="harness-skill-name-key"
-              aria-label="Skill name key"
-              value={skill.nameKey}
-              onChange={event => {
-                const previousKey = skill.nameKey;
-                const nextKey = event.target.value;
-                patchBundle(draft => {
-                  const item = draft.skills.find(entry => entry.id === skill.id && entry.nameKey === previousKey);
-                  if (!item) return;
-                  item.nameKey = nextKey;
-                  for (const agent of draft.agents) {
-                    for (const link of agent.skillLinks) if (link.skillKey === previousKey) link.skillKey = nextKey;
-                    for (const permission of agent.permissions) {
-                      if (permission.tool === 'skill' && permission.pattern === previousKey) permission.pattern = nextKey;
-                    }
+        <div className="harness-field">
+          <label htmlFor="harness-skill-name">Name</label>
+          <input
+            id="harness-skill-name"
+            aria-label="Skill name"
+            value={skill.nameKey}
+            onChange={event => {
+              const previousKey = skill.nameKey;
+              const nextKey = normalizeNameKey(event.target.value);
+              patchBundle(draft => {
+                const item = draft.skills.find(entry => entry.id === skill.id && entry.nameKey === previousKey);
+                if (!item) return;
+                item.nameKey = nextKey;
+                item.name = nextKey;
+                for (const agent of draft.agents) {
+                  for (const link of agent.skillLinks) if (link.skillKey === previousKey) link.skillKey = nextKey;
+                  for (const permission of agent.permissions) {
+                    if (permission.tool === 'skill' && permission.pattern === previousKey) permission.pattern = nextKey;
                   }
-                });
-                setSelectedSkillKey(nextKey);
-              }}
-            />
-          </div>
-          <div className="harness-field">
-            <label htmlFor="harness-skill-name">Name</label>
-            <input
-              id="harness-skill-name"
-              aria-label="Skill name"
-              value={skill.name}
-              onChange={event => updateSkill(skill.nameKey, item => { item.name = event.target.value; })}
-            />
-          </div>
+                }
+              });
+              setSelectedSkillKey(nextKey);
+            }}
+          />
         </div>
         <div className="harness-field">
           <label htmlFor="harness-skill-description">Description</label>
@@ -1051,10 +1080,10 @@ export function HarnessWorkspace() {
           <button className="button secondary harness-delete" type="button" aria-label={`Delete ${previewTitle}`} onClick={() => removeWorkflow(workflow)}><Icon icon={Trash2} /> Delete</button>
         </div>
         <div className="harness-field">
-          <label htmlFor="harness-workflow-name-key">Name key</label>
+          <label htmlFor="harness-workflow-name">Name</label>
           <input
-            id="harness-workflow-name-key"
-            aria-label="Workflow name key"
+            id="harness-workflow-name"
+            aria-label="Workflow name"
             value={workflow.nameKey}
             onChange={event => {
               const previousKey = workflow.nameKey;
@@ -1097,10 +1126,10 @@ export function HarnessWorkspace() {
           <button className="button secondary harness-delete" type="button" aria-label={`Delete ${instruction.nameKey || 'instruction'}`} onClick={() => removeInstruction(instruction)}><Icon icon={Trash2} /> Delete</button>
         </div>
         <div className="harness-field">
-          <label htmlFor="harness-instruction-name-key">Name key</label>
+          <label htmlFor="harness-instruction-name">Name</label>
           <input
-            id="harness-instruction-name-key"
-            aria-label="Instruction name key"
+            id="harness-instruction-name"
+            aria-label="Instruction name"
             value={instruction.nameKey}
             onChange={event => {
               const previousKey = instruction.nameKey;
@@ -1285,30 +1314,19 @@ export function HarnessWorkspace() {
           <h2>{server.name || 'Untitled'} <span className="harness-badge">{server.type}</span></h2>
           <button className="button secondary harness-delete" type="button" aria-label={`Delete ${server.name.trim() || server.nameKey || 'MCP server'}`} onClick={() => removeMcp(server)}><Icon icon={Trash2} /> Delete</button>
         </div>
-        <div className="harness-grid-2">
-          <div className="harness-field">
-            <label htmlFor="harness-mcp-name-key">Name key</label>
-            <input
-              id="harness-mcp-name-key"
-              aria-label="MCP name key"
-              value={server.nameKey}
-              onChange={event => {
-                const previousKey = server.nameKey;
-                const nextKey = event.target.value;
-                updateMcp(previousKey, item => { item.nameKey = nextKey; });
-                setSelectedMcpKey(nextKey);
-              }}
-            />
-          </div>
-          <div className="harness-field">
-            <label htmlFor="harness-mcp-name">Name</label>
-            <input
-              id="harness-mcp-name"
-              aria-label="MCP name"
-              value={server.name}
-              onChange={event => updateMcp(server.nameKey, item => { item.name = event.target.value; })}
-            />
-          </div>
+        <div className="harness-field">
+          <label htmlFor="harness-mcp-name">Name</label>
+          <input
+            id="harness-mcp-name"
+            aria-label="MCP server name"
+            value={server.nameKey}
+            onChange={event => {
+              const previousKey = server.nameKey;
+              const nextKey = normalizeNameKey(event.target.value);
+              updateMcp(previousKey, item => { item.nameKey = nextKey; item.name = nextKey; });
+              setSelectedMcpKey(nextKey);
+            }}
+          />
         </div>
         <div className="harness-grid-2">
           <div className="harness-field">
