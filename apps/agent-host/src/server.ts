@@ -3,6 +3,8 @@ import { timingSafeEqual } from 'node:crypto';
 import type { AgentHostConfig } from './config.ts';
 import { Docker } from './docker.ts';
 import { HttpError, json, readJson } from './http.ts';
+import type { JobController } from './jobs/controller.ts';
+import { createJobController, handleJobs } from './jobs/index.ts';
 import { parseLogLines, readOpencodeLog, validateWorkspaceId } from './logs.ts';
 import { proxyHttp, proxyUpgrade } from './proxy.ts';
 import {
@@ -14,12 +16,14 @@ import {
 export interface AgentHostDependencies {
   docker?: Docker;
   service?: WorkspaceService;
+  jobs?: JobController | null;
 }
 
 export interface AgentHostServer {
   server: Server;
   service: WorkspaceService;
   docker: Docker;
+  jobs: JobController | null;
 }
 
 function authorized(request: IncomingMessage, token: string): boolean {
@@ -49,6 +53,7 @@ export function createAgentHostServer(
 ): AgentHostServer {
   const docker = dependencies.docker ?? new Docker();
   const service = dependencies.service ?? new DockerWorkspaceService(docker, config);
+  const jobs = dependencies.jobs === undefined ? createJobController(config) : dependencies.jobs;
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!authorized(request, config.token)) {
@@ -67,6 +72,8 @@ export function createAgentHostServer(
         json(response, 200, { ok: available, docker: available, workspaces });
         return;
       }
+
+      if (jobs && await handleJobs(jobs, request, response, path)) return;
 
       if (path === '/workspaces' && method === 'GET') {
         json(response, 200, { workspaces: await service.list() });
@@ -213,5 +220,5 @@ export function createAgentHostServer(
     })();
   });
 
-  return { server, service, docker };
+  return { server, service, docker, jobs };
 }
