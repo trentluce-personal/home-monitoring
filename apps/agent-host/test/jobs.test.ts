@@ -284,6 +284,23 @@ test('a setup cut short by a restart is redone, and a job cannot be removed mid-
   }
 });
 
+test('a job records its evidence, and cancel stops it without accepting it', async () => {
+  const f = await fixture();
+  try {
+    const first = await f.add('a');
+    const second = await f.add('b');
+    await f.pass();
+    f.opencode.reply(first.sessionId!, '12 tests pass.\nFORGE_JOB: ready');
+    await f.pass();
+    assert.equal(first.evidence, '12 tests pass.');
+    await f.controller.cancel(second.id);
+    assert.deepEqual([second.status, second.outcome, second.note], ['done', 'cancelled', 'Cancelled.']);
+    assert.deepEqual(f.opencode.aborted, [second.sessionId]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('only an explicit status line marks a job ready', () => {
   const reply = (text: string): SessionMessage => ({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
   assert.equal(finalStatus(reply('All good.\nFORGE_JOB: ready')).ready, true);

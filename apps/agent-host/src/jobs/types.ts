@@ -22,6 +22,9 @@ export interface Job {
   status: JobStatus;
   waitingOn: WaitingOn | null;
   note: string;
+  /** The last final reply, without its status line. */
+  evidence?: string;
+  outcome?: 'accepted' | 'cancelled';
   /** Task folder; `directory` is where the session is opened. */
   root: string;
   directory: string;

@@ -51,12 +51,13 @@ export async function handleJobs(
     json(response, 200, { jobs: await controller.resumeInterrupted() });
     return true;
   }
-  const match = /^\/jobs\/([A-Za-z0-9-]+)(?:\/(next|answer|done))?$/.exec(path);
+  const match = /^\/jobs\/([A-Za-z0-9-]+)(?:\/(next|answer|done|cancel))?$/.exec(path);
   if (!match) return false;
   const [, id, action] = match as unknown as [string, string, string | undefined];
   if (method === 'GET' && !action) json(response, 200, { job: controller.get(id) });
   else if (method === 'POST' && action === 'next') json(response, 200, { job: await controller.doNext(id) });
   else if (method === 'POST' && action === 'done') json(response, 200, { job: await controller.done(id) });
+  else if (method === 'POST' && action === 'cancel') json(response, 200, { job: await controller.cancel(id) });
   else if (method === 'POST' && action === 'answer') {
     const body = await readJson(request) as { text?: unknown } | null;
     json(response, 200, { job: await controller.answer(id, body?.text) });

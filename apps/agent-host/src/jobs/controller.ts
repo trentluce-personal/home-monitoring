@@ -45,6 +45,12 @@ export function finalStatus(reply: SessionMessage): { ready: boolean; note: stri
   return { ready, note: (match[2] || lines.at(-2) || (ready ? 'Ready to try.' : 'Needs you.')).slice(0, 300) };
 }
 
+/** What the job said about its work, without the trailing status line. */
+export function evidenceOf(reply: SessionMessage): string {
+  return reply.parts.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n')
+    .replace(/\n?FORGE_JOB:[^\n]*\s*$/i, '').trim().slice(-2000);
+}
+
 const replies = (messages: SessionMessage[]) => messages.filter(message => message.info.role === 'assistant');
 
 /**
@@ -172,6 +178,7 @@ export class JobController {
 
   private async requeue(job: Job, prompt: string | null, note: string): Promise<void> {
     job.nextPrompt = prompt;
+    delete job.evidence;
     job.tier = 1;
     job.queuedAt = this.now();
     await this.set(job, 'waiting', note);
@@ -205,13 +212,23 @@ export class JobController {
     });
   }
 
-  async done(id: string): Promise<Job> {
+  done(id: string): Promise<Job> {
+    return this.finish(id, 'accepted', 'Done.');
+  }
+
+  /** Stops a job without accepting its work. The folder is kept. */
+  cancel(id: string): Promise<Job> {
+    return this.finish(id, 'cancelled', 'Cancelled.');
+  }
+
+  private async finish(id: string, outcome: 'accepted' | 'cancelled', note: string): Promise<Job> {
     return this.exclusive(async () => {
       const job = this.find(id);
       if (job.status === 'done') return job;
       const live = job.status === 'working' || job.waitingOn === 'question' || job.waitingOn === 'permission';
       if (live && job.sessionId) await this.options.opencode.abort(job.directory, job.sessionId);
-      await this.set(job, 'done', 'Done.');
+      job.outcome = outcome;
+      await this.set(job, 'done', note);
       return job;
     });
   }
@@ -300,6 +317,7 @@ export class JobController {
       await this.set(job, 'needs_you', `The turn failed: ${reply.info.error.name ?? 'unknown error'}.`, 'error');
     } else if (reply?.info.time?.completed) {
       const result = finalStatus(reply);
+      job.evidence = evidenceOf(reply);
       await this.set(job, result.ready ? 'ready' : 'needs_you', result.note, result.ready ? null : 'answer');
     } else {
       // Idle without a finished reply: either not started yet, or the server restarted.

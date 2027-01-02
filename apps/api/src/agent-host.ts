@@ -85,6 +85,29 @@ export interface AgentHostOpencodeLog {
   empty: boolean;
 }
 
+export interface AgentHostJobInput {
+  taskId: string;
+  slug: string;
+  title: string;
+  prompt: string;
+  repos: Array<{ fullName: string }>;
+}
+
+export interface AgentHostJob {
+  id: string;
+  taskId: string;
+  slug: string;
+  title: string;
+  repos: Array<{ fullName: string }>;
+  status: 'waiting' | 'working' | 'needs_you' | 'ready' | 'done';
+  waitingOn: string | null;
+  outcome?: 'accepted' | 'cancelled';
+  note: string;
+  evidence?: string;
+  createdAt: string;
+  statusSince: string;
+}
+
 export class AgentHostClient {
   private readonly base: string;
   private readonly token: string;
@@ -127,6 +150,30 @@ export class AgentHostClient {
 
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
+  }
+
+  private async jobRequest<T>(path: string, init?: RequestInit): Promise<T> {
+    try {
+      return await this.request<T>(path, init, 15_000);
+    } catch (error) {
+      // The host answers a bare "Not found." when its own flag is off.
+      if (error instanceof HttpError && error.status === 404 && error.message === 'Not found.') {
+        throw new HttpError(503, 'Central jobs are not enabled on the agent host.');
+      }
+      throw error;
+    }
+  }
+
+  async listJobs(): Promise<AgentHostJob[]> {
+    return (await this.jobRequest<{ jobs: AgentHostJob[] }>('/jobs')).jobs;
+  }
+
+  async createJob(input: AgentHostJobInput): Promise<AgentHostJob> {
+    return (await this.jobRequest<{ job: AgentHostJob }>('/jobs', { method: 'POST', body: JSON.stringify(input) })).job;
+  }
+
+  async cancelJob(id: string): Promise<AgentHostJob> {
+    return (await this.jobRequest<{ job: AgentHostJob }>(`/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })).job;
   }
 
   health(): Promise<AgentHostHealth> {

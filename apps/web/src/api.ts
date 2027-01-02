@@ -6,6 +6,7 @@ export interface AppStatus {
   graph: 'connected' | 'disconnected' | 'not-applicable';
   publicAccess?: boolean;
   environment?: string;
+  centralJobs?: boolean;
 }
 
 export class ApiError extends Error {

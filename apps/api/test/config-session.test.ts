@@ -283,3 +283,22 @@ test('session config routes reject non-kebab agent, skill, and MCP name keys and
   assert.equal(saved.data.config.workflows.some((item: { nameKey: string }) => item.nameKey === 'INDEX'), true);
   assert.equal(saved.data.config.instructions.some((item: { nameKey: string }) => item.nameKey === 'AGENTS'), true);
 });
+
+test('central job routes need an owner or admin session', async (t) => {
+  const previous = process.env.AGENT_CENTRAL_JOBS;
+  process.env.AGENT_CENTRAL_JOBS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_CENTRAL_JOBS;
+    else process.env.AGENT_CENTRAL_JOBS = previous;
+  });
+  const f = await fixture(t);
+  const ownerCookie = await setupOwner(f);
+  const adminCookie = await createUserSession(f, ownerCookie, 'admin1', 'admin');
+  const memberCookie = await createUserSession(f, ownerCookie, 'member1', 'member');
+  assert.equal((await f.request('/api/jobs')).status, 401);
+  assert.equal((await f.request('/api/jobs', 'GET', undefined, memberCookie)).status, 403);
+  assert.equal((await f.request('/api/jobs', 'POST', {}, memberCookie)).status, 403);
+  // Past authorization: no agent host is configured in this fixture.
+  assert.equal((await f.request('/api/jobs', 'GET', undefined, ownerCookie)).status, 503);
+  assert.equal((await f.request('/api/jobs', 'GET', undefined, adminCookie)).status, 503);
+});
