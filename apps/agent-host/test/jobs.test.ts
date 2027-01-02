@@ -263,6 +263,27 @@ test('a failed setup needs you, and an existing folder is never adopted or delet
   }
 });
 
+test('a setup cut short by a restart is redone, and a job cannot be removed mid-setup', async () => {
+  const f = await fixture();
+  try {
+    const job = await f.add('a');
+    await f.controller.tick();
+    await f.controller.done(job.id);
+    await assert.rejects(f.controller.remove(job.id), /still being set up/);
+    await f.controller.settled();
+    await f.controller.remove(job.id);
+
+    const cut = await f.add('b');
+    git('init', '-q', cut.root);
+    await writeFile(join(cut.root, '.forge-task.json'), JSON.stringify({ owner: `job:${cut.id}` }));
+    await f.pass();
+    assert.equal(cut.status, 'working', cut.note);
+    assert.equal(existsSync(join(cut.root, '.git')), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('only an explicit status line marks a job ready', () => {
   const reply = (text: string): SessionMessage => ({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
   assert.equal(finalStatus(reply('All good.\nFORGE_JOB: ready')).ready, true);

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, rm, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -63,6 +63,12 @@ export class JobFolders {
   /** Creates the task folder with an independent clone per repo on the task branch. */
   async prepare(job: Job): Promise<void> {
     await mkdir(this.options.root, { recursive: true });
+    const branch = taskBranch(job);
+    const meta = join(job.root, META);
+    const owner = `job:${job.id}`;
+    // A setup that a restart cut short left our own marker; nothing has run in it yet.
+    const previous = await readFile(meta, 'utf8').then(text => JSON.parse(text) as { owner?: string }).catch(() => null);
+    if (previous?.owner === owner) await rm(job.root, { recursive: true, force: true });
     // Fails if the folder exists: never adopt or overwrite another writer's files.
     try {
       await mkdir(job.root);
@@ -71,7 +77,15 @@ export class JobFolders {
       throw new HttpError(409, `The task folder already exists: ${job.root}`);
     }
     try {
-      const branch = taskBranch(job);
+      await writeFile(meta, `${JSON.stringify({
+        taskId: job.taskId,
+        slug: job.slug,
+        branch,
+        owner,
+        status: 'active',
+        createdAt: job.createdAt,
+        repos: job.repos.map(repo => ({ ...repo, branch, path: join(job.root, repo.name) })),
+      }, null, 2)}\n`, { mode: 0o600 });
       for (const repo of job.repos) {
         const path = join(job.root, repo.name);
         const mirror = this.options.repoCacheRoot
@@ -87,15 +101,6 @@ export class JobFolders {
         await this.git(['-C', path, 'switch', '--quiet', '-c', branch,
           ...(remote ? ['--track', `origin/${branch}`] : ['--no-track', `origin/${repo.baseBranch}`])]);
       }
-      await writeFile(join(job.root, META), `${JSON.stringify({
-        taskId: job.taskId,
-        slug: job.slug,
-        branch,
-        owner: `job:${job.id}`,
-        status: 'active',
-        createdAt: job.createdAt,
-        repos: job.repos.map(repo => ({ ...repo, branch, path: join(job.root, repo.name) })),
-      }, null, 2)}\n`, { mode: 0o600 });
     } catch (error) {
       await rm(job.root, { recursive: true, force: true });
       if (error instanceof HttpError) throw error;

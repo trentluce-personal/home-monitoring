@@ -57,6 +57,7 @@ export class JobController {
   private readonly activity = new Map<string, { mark: string; since: number }>();
   private readonly idleSince = new Map<string, number>();
   private readonly dispatches = new Set<Promise<void>>();
+  private readonly preparing = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
@@ -220,6 +221,7 @@ export class JobController {
     await this.exclusive(async () => {
       const job = this.find(id);
       if (job.status !== 'done') throw new HttpError(409, 'Mark the job done before removing it.');
+      if (this.preparing.has(id)) throw new HttpError(409, 'The task folder is still being set up; try again shortly.');
       // A job that never got its folder must not delete one someone else made.
       if (job.prepared) await this.options.folders.remove(job);
       await this.options.store.remove(id);
@@ -336,11 +338,16 @@ export class JobController {
     const current = () => job.attempt === attempt && job.status === 'working' && this.jobs.has(job.id);
     try {
       if (!job.prepared) {
-        await this.options.folders.prepare(job);
-        await this.exclusive(async () => {
-          job.prepared = true;
-          await this.options.store.save(job);
-        });
+        this.preparing.add(job.id);
+        try {
+          await this.options.folders.prepare(job);
+          await this.exclusive(async () => {
+            job.prepared = true;
+            await this.options.store.save(job);
+          });
+        } finally {
+          this.preparing.delete(job.id);
+        }
       }
       await this.exclusive(async () => {
         if (!current()) return;
